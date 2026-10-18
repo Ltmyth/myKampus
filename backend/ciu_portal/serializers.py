@@ -427,6 +427,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
         
         user = User.objects.create(**validated_data)
         user.set_password(password)
+        user.must_change_password = True
         if user.role == 'student' and not user.reg_number:
             user.reg_number = user.registration_number
         user.save()
@@ -521,6 +522,8 @@ class ExamSerializer(serializers.ModelSerializer):
     faculty_code = serializers.SerializerMethodField()
     course_unit_name = serializers.CharField(source='course_unit.name', read_only=True, allow_null=True)
     course_unit_code = serializers.CharField(source='course_unit.code', read_only=True, allow_null=True)
+    course_unit_course = serializers.IntegerField(source='course_unit.course_id', read_only=True, allow_null=True)
+    course_unit_course_code = serializers.CharField(source='course_unit.course.code', read_only=True, allow_null=True)
     course_unit_year = serializers.IntegerField(source='course_unit.year_of_study', read_only=True, allow_null=True)
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
@@ -531,6 +534,30 @@ class ExamSerializer(serializers.ModelSerializer):
     additional_course_unit_details = serializers.SerializerMethodField()
     special_students_details = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
+
+    def to_internal_value(self, data):
+        mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
+        target_course_ids = mutable_data.get('target_course_ids')
+        primary_course = mutable_data.get('course')
+        if target_course_ids and isinstance(target_course_ids, list):
+            existing_add = list(mutable_data.get('additional_courses') or [])
+            combined = set(str(x) for x in existing_add)
+            for cid in target_course_ids:
+                if str(cid) != str(primary_course):
+                    combined.add(str(cid))
+            mutable_data['additional_courses'] = [int(x) for x in combined if str(x).isdigit()]
+
+        target_unit_ids = mutable_data.get('target_course_unit_ids')
+        primary_unit = mutable_data.get('course_unit')
+        if target_unit_ids and isinstance(target_unit_ids, list):
+            existing_units = list(mutable_data.get('additional_course_units') or [])
+            combined_units = set(str(x) for x in existing_units)
+            for uid in target_unit_ids:
+                if str(uid) != str(primary_unit):
+                    combined_units.add(str(uid))
+            mutable_data['additional_course_units'] = [int(x) for x in combined_units if str(x).isdigit()]
+
+        return super().to_internal_value(mutable_data)
 
     class Meta:
         model = Exam
@@ -704,6 +731,8 @@ class TestSerializer(serializers.ModelSerializer):
     faculty_code = serializers.SerializerMethodField()
     course_unit_name = serializers.CharField(source='course_unit.name', read_only=True, allow_null=True)
     course_unit_code = serializers.CharField(source='course_unit.code', read_only=True, allow_null=True)
+    course_unit_course = serializers.IntegerField(source='course_unit.course_id', read_only=True, allow_null=True)
+    course_unit_course_code = serializers.CharField(source='course_unit.course.code', read_only=True, allow_null=True)
     course_unit_year = serializers.IntegerField(source='course_unit.year_of_study', read_only=True, allow_null=True)
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
@@ -715,6 +744,30 @@ class TestSerializer(serializers.ModelSerializer):
     additional_course_unit_details = serializers.SerializerMethodField()
     special_students_details = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
+
+    def to_internal_value(self, data):
+        mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
+        target_course_ids = mutable_data.get('target_course_ids')
+        primary_course = mutable_data.get('course')
+        if target_course_ids and isinstance(target_course_ids, list):
+            existing_add = list(mutable_data.get('additional_courses') or [])
+            combined = set(str(x) for x in existing_add)
+            for cid in target_course_ids:
+                if str(cid) != str(primary_course):
+                    combined.add(str(cid))
+            mutable_data['additional_courses'] = [int(x) for x in combined if str(x).isdigit()]
+
+        target_unit_ids = mutable_data.get('target_course_unit_ids')
+        primary_unit = mutable_data.get('course_unit')
+        if target_unit_ids and isinstance(target_unit_ids, list):
+            existing_units = list(mutable_data.get('additional_course_units') or [])
+            combined_units = set(str(x) for x in existing_units)
+            for uid in target_unit_ids:
+                if str(uid) != str(primary_unit):
+                    combined_units.add(str(uid))
+            mutable_data['additional_course_units'] = [int(x) for x in combined_units if str(x).isdigit()]
+
+        return super().to_internal_value(mutable_data)
 
     class Meta:
         model = Test

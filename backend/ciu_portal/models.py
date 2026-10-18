@@ -59,7 +59,7 @@ class User(AbstractUser):
         ('December Intake', 'December Intake'),
     )
     intake = models.CharField(max_length=50, choices=INTAKE_CHOICES, default='August Intake', blank=True, null=True, db_index=True, help_text="Admission Intake (all year round intakes from January to December)")
-    must_change_password = models.BooleanField(default=False, help_text="Flag indicating student must change one-time password on login")
+    must_change_password = models.BooleanField(default=True, help_text="Flag indicating user must change one-time password on login")
 
     @property
     def registration_number(self):

@@ -411,21 +411,43 @@ export default function ExamsPage() {
 
   // Filter assigned courses and course units based on user role
   const assignedCourses = isLecturer
-    ? courses.filter(c => courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))))
+    ? courses.filter(c =>
+        (user?.assigned_courses || []).includes(c.id) ||
+        (user?.assigned_course_codes || []).includes(c.code) ||
+        courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) ||
+        (user?.assigned_faculties || []).includes(c.faculty) ||
+        (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)))
+      )
     : user?.role === 'student'
     ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
     : courses;
 
   const assignedCourseUnits = isLecturer
-    ? courseUnits.filter(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))
+    ? courseUnits.filter(u =>
+        u.lecturer_details?.some(l => l.id === user.id) ||
+        u.lecturers?.includes(user.id) ||
+        (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course)
+      )
     : isAdmin
     ? courseUnits
     : courseUnits.filter(u => (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course));
 
   const scopedFaculties = isLecturer
-    ? faculties.filter(f => (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code) || (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) || (user?.faculty_code && f.code === user.faculty_code))
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code)
+      )
     : user?.role === 'student'
-    ? faculties.filter(f => (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) || (user?.faculty_code && f.code === user.faculty_code) || (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code))
+    ? faculties.filter(f =>
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code)
+      )
     : faculties;
 
   // Filtered Exam Submissions Logic
@@ -686,9 +708,13 @@ export default function ExamsPage() {
         finalTitle = `${finalTitle} - ${unitObj.name}`;
       }
 
+      const primaryCourseId = selectedCourse ? parseInt(selectedCourse) : (finalCourseIds[0] || null);
+      const extraCourses = finalCourseIds.filter(id => parseInt(id) !== primaryCourseId).map(id => parseInt(id));
+
       const payload = {
         title: finalTitle,
-        course: selectedCourse ? parseInt(selectedCourse) : (finalCourseIds[0] || null),
+        course: primaryCourseId,
+        additional_courses: extraCourses,
         target_course_ids: finalCourseIds.map(id => parseInt(id)),
         course_unit: selectedCourseUnit ? parseInt(selectedCourseUnit) : null,
         additional_course_units: targetCourseUnitIds.map(id => parseInt(id)),
@@ -1009,14 +1035,22 @@ ANSWER: C`;
   const examsFiltered = exams.filter(e => {
     const fCode = e.faculty_code || (courses.find(c => c.id === e.course)?.faculty_code);
     if (user?.role === 'student') {
-      const studentFacCode = user?.faculty_code;
-      if (studentFacCode && fCode && fCode !== studentFacCode) return false;
       const assignedIds = user?.assigned_courses || [];
       const assignedCodes = user?.assigned_course_codes || [];
-      if (assignedIds.length > 0 || assignedCodes.length > 0) {
-        const matchesPrimaryOrExtra = assignedIds.includes(e.course) ||
+      const isDesignatedSpecial = e.is_special && (
+        (e.special_students && e.special_students.includes(user.id)) ||
+        (e.special_students_details && e.special_students_details.some(s => s.id === user.id))
+      );
+
+      if (!isDesignatedSpecial && (assignedIds.length > 0 || assignedCodes.length > 0)) {
+        const matchesPrimaryOrExtra =
+          assignedIds.includes(e.course) ||
           assignedCodes.includes(e.course_code) ||
-          (e.additional_courses && e.additional_courses.some(id => assignedIds.includes(id)));
+          (e.course_unit_course && assignedIds.includes(e.course_unit_course)) ||
+          (e.course_unit_course_code && assignedCodes.includes(e.course_unit_course_code)) ||
+          (e.additional_courses && e.additional_courses.some(id => assignedIds.includes(id))) ||
+          (e.additional_course_details && e.additional_course_details.some(cd => assignedIds.includes(cd.id) || assignedCodes.includes(cd.code))) ||
+          (e.additional_course_unit_details && e.additional_course_unit_details.some(ud => assignedIds.includes(ud.course_id) || assignedCodes.includes(ud.course_code)));
         if (!matchesPrimaryOrExtra) return false;
       }
     }

@@ -146,6 +146,10 @@ export default function DashboardLayout({ children }) {
       setOtpError('New password must be at least 6 characters long.');
       return;
     }
+    if (newOtpPass === currentOtpPass) {
+      setOtpError('New password cannot be identical to your initial one-time password. Please choose a new secure password.');
+      return;
+    }
 
     setOtpError('');
     setOtpSuccess('');
