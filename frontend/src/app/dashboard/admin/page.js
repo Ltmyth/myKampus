@@ -147,9 +147,11 @@ export default function AdminPage() {
   const [staffGender, setStaffGender] = useState('other');
   const [staffPhone, setStaffPhone] = useState('');
   const [staffPasswordMode, setStaffPasswordMode] = useState('auto');
-  const [staffCustomPassword, setStaffCustomPassword] = useState('');
   const [createdStaffCredentials, setCreatedStaffCredentials] = useState(null);
+  const [createdStudentCredentials, setCreatedStudentCredentials] = useState(null);
   const [submittingStaff, setSubmittingStaff] = useState(false);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [loadingInvites, setLoadingInvites] = useState(false);
 
   // Cleared Faculty Data & API Stream Segment Filter
   const [clearedFacultyData, setClearedFacultyData] = useState(null);
@@ -236,18 +238,14 @@ export default function AdminPage() {
   async function loadAdminData() {
     try {
       setLoading(true);
-      const [usersData, invitesData, logsData, facsData, crsData, unitsData, procData] = await Promise.all([
+      const [usersData, facsData, crsData, unitsData, procData] = await Promise.all([
         api.get('/admin/users/').catch(() => []),
-        api.get('/invitations/').catch(() => []),
-        api.get('/system-logs/').catch(() => []),
         api.get('/faculties/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
         api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true }))
       ]);
       setUsers(Array.isArray(usersData) ? usersData : (usersData?.results || []));
-      setInvitations(Array.isArray(invitesData) ? invitesData : (invitesData?.results || []));
-      setSystemLogs(Array.isArray(logsData) ? logsData : (logsData?.results || []));
       setFaculties(Array.isArray(facsData) ? facsData : (facsData?.results || []));
       setCourses(Array.isArray(crsData) ? crsData : (crsData?.results || []));
       setCourseUnits(Array.isArray(unitsData) ? unitsData : (unitsData?.results || []));
@@ -258,6 +256,40 @@ export default function AdminPage() {
       setLoading(false);
     }
   }
+
+  const loadSystemLogs = async () => {
+    setLoadingLogs(true);
+    try {
+      const logsData = await api.get('/system-logs/').catch(() => []);
+      setSystemLogs(Array.isArray(logsData) ? logsData : (logsData?.results || []));
+    } catch (err) {
+      console.error('Failed to load system logs:', err);
+    } finally {
+      setLoadingLogs(false);
+    }
+  };
+
+  const loadInvitations = async () => {
+    setLoadingInvites(true);
+    try {
+      const invitesData = await api.get('/invitations/').catch(() => []);
+      setInvitations(Array.isArray(invitesData) ? invitesData : (invitesData?.results || []));
+    } catch (err) {
+      console.error('Failed to load invitations:', err);
+    } finally {
+      setLoadingInvites(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'logs' && systemLogs.length === 0) {
+      loadSystemLogs();
+    } else if (activeTab === 'invites' && invitations.length === 0) {
+      loadInvitations();
+    } else if (activeTab === 'temp_clearance' && tempClearances.length === 0) {
+      loadTemporaryClearances();
+    }
+  }, [activeTab]);
 
   const loadTemporaryClearances = async () => {
     setLoadingTempClearances(true);
@@ -410,13 +442,14 @@ export default function AdminPage() {
 
       const res = await api.post('/admin/users/onboard_single_staff/', payload);
       setSuccessMsg(res.detail || 'Staff member onboarded successfully!');
+      const creds = res.credentials || {};
       setCreatedStaffCredentials({
-        user: res.user,
-        initial_password: res.initial_password,
+        user: res.staff || res.user,
+        initial_password: creds.temporary_password || creds.initial_password || res.initial_password || (staffPasswordMode === 'custom' ? staffCustomPassword : 'Kampus@2026'),
         role: staffRole,
         full_name: staffFullName.trim(),
-        email: staffEmail.trim(),
-        username: res.user?.username
+        email: creds.email || staffEmail.trim(),
+        username: creds.username || res.user?.username || res.staff?.username
       });
       setShowSingleStaffModal(false);
       setStaffFullName('');
@@ -709,50 +742,47 @@ export default function AdminPage() {
     setSubmitting(true);
 
     try {
-      const formData = new FormData();
-      const csvHeader = "Registration No,Full Name,Email,Gender,Faculty,Entry Year,Intake,Year of Study,Semester,One Time Password\n";
-      const csvRow = `"${singleRegNumber.trim()}","${singleFullName.trim()}","${singleEmail.trim() || `student_${Date.now()}@ciu.ac.ug`}","${singleGender || 'other'}","${singleFaculty || (faculties[0]?.code || '')}","${singleEntryYear}","${singleIntake}","${singleYearOfStudy || 1}","${singleSemester || 1}","${singleInitialPassword.trim()}"\n`;
-      const blob = new Blob([csvHeader + csvRow], { type: 'text/csv' });
-      formData.append('file', blob, 'single_student.csv');
-      formData.append('entry_year', singleEntryYear);
-      formData.append('intake', singleIntake);
-      if (singleInitialPassword.trim()) {
-        formData.append('default_password', singleInitialPassword.trim());
-      }
+      const payload = {
+        reg_number: singleRegNumber.trim(),
+        full_name: singleFullName.trim(),
+        email: singleEmail.trim(),
+        gender: singleGender || 'other',
+        faculty: singleFaculty || (faculties[0]?.code || ''),
+        entry_year: singleEntryYear,
+        intake: singleIntake,
+        year_of_study: singleYearOfStudy || 1,
+        semester: singleSemester || 1,
+        password: singleInitialPassword.trim() || 'Kampus@2026'
+      };
 
-      const API_BASE_URL = getApiBaseUrl();
-      const tokensStr = localStorage.getItem('ciu_tokens');
-      let token = '';
-      if (tokensStr) {
-        try { token = JSON.parse(tokensStr).access; } catch (e) {}
-      }
-
-      const res = await fetch(`${API_BASE_URL}/admin/users/upload_students/`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        },
-        body: formData
+      const res = await api.post('/admin/users/onboard_single_student/', payload);
+      setSuccessMsg(`Single student '${singleFullName}' onboarded successfully!`);
+      const creds = res.credentials || {};
+      setCreatedStudentCredentials({
+        student: res.student || {},
+        full_name: singleFullName.trim(),
+        reg_number: creds.reg_number || singleRegNumber.trim(),
+        username: creds.username || singleRegNumber.trim(),
+        email: creds.email || singleEmail.trim(),
+        faculty: creds.faculty || singleFaculty || 'N/A',
+        year_of_study: singleYearOfStudy || 1,
+        semester: singleSemester || 1,
+        initial_password: creds.temporary_password || creds.initial_password || payload.password
       });
 
-      const data = await res.json();
-      if (res.ok) {
-        setSuccessMsg(`Single student '${singleFullName}' onboarded successfully with One-Time Password!`);
-        setOnboardingSummary(data);
-        setOnboardingResults(data.students || []);
-        setSingleRegNumber('');
-        setSingleFullName('');
-        setSingleEmail('');
-        setSingleGender('other');
-        setSingleYearOfStudy(1);
-        setSingleSemester(1);
-        setSingleInitialPassword('');
-        loadAdminData();
-      } else {
-        setErrorMsg(data.detail || 'Failed to onboard single student.');
-      }
+      setSingleRegNumber('');
+      setSingleFullName('');
+      setSingleEmail('');
+      setSingleGender('other');
+      setSingleYearOfStudy(1);
+      setSingleSemester(1);
+      setSingleInitialPassword('');
+
+      api.get('/admin/users/').then(data => {
+        setUsers(Array.isArray(data) ? data : (data?.results || []));
+      }).catch(() => {});
     } catch (err) {
-      setErrorMsg('Failed to process single student onboarding.');
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to onboard single student.');
     } finally {
       setSubmitting(false);
     }
@@ -1776,9 +1806,34 @@ export default function AdminPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-700">
-                    {paginatedUsers.length === 0 ? (
+                    {loading ? (
+                      Array.from({ length: 6 }).map((_, idx) => (
+                        <tr key={`skel-user-${idx}`} className="animate-pulse">
+                          <td className="px-3 py-3 text-center">
+                            <div className="w-4 h-4 bg-slate-200 rounded mx-auto"></div>
+                          </td>
+                          <td className="px-4 py-3 space-y-1.5">
+                            <div className="w-36 h-3.5 bg-slate-200 rounded"></div>
+                            <div className="w-24 h-2.5 bg-slate-100 rounded"></div>
+                          </td>
+                          <td className="px-4 py-3 space-y-1">
+                            <div className="w-20 h-3 bg-slate-200 rounded"></div>
+                            <div className="w-28 h-2 bg-slate-100 rounded"></div>
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <div className="w-16 h-5 bg-slate-200 rounded-full mx-auto"></div>
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <div className="w-20 h-5 bg-slate-200 rounded-full mx-auto"></div>
+                          </td>
+                          <td className="px-4 py-3 text-center">
+                            <div className="w-24 h-6 bg-slate-200 rounded-lg mx-auto"></div>
+                          </td>
+                        </tr>
+                      ))
+                    ) : paginatedUsers.length === 0 ? (
                       <tr>
-                        <td colSpan="5" className="px-4 py-8 text-center text-slate-500 font-medium">
+                        <td colSpan="6" className="px-4 py-8 text-center text-slate-500 font-medium">
                           No users match the selected group, filters, or search criteria.
                         </td>
                       </tr>
@@ -4314,6 +4369,88 @@ export default function AdminPage() {
                 type="button"
                 onClick={() => setCreatedStaffCredentials(null)}
                 className="px-5 py-2 bg-brand-dark hover:bg-slate-850 text-white font-bold rounded-xl transition-all shadow-sm cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Student Credentials Modal (Displays generated OTP) */}
+      {createdStudentCredentials && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => setCreatedStudentCredentials(null)}
+        >
+          <div
+            className="bg-white rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl border border-emerald-200"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="flex items-center space-x-3 text-emerald-600">
+              <span className="text-3xl p-2.5 rounded-2xl bg-emerald-50 border border-emerald-200">🎓</span>
+              <div>
+                <h3 className="font-bold text-slate-900 text-base">Student Onboarded Successfully</h3>
+                <p className="text-slate-500 text-xs">Share these credentials with the student securely.</p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2.5 text-xs">
+              <div className="flex justify-between items-center py-1 border-b border-slate-200">
+                <span className="text-slate-500 font-semibold">Student Name:</span>
+                <span className="font-bold text-slate-900">{createdStudentCredentials.full_name}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-200">
+                <span className="text-slate-500 font-semibold">Registration Number:</span>
+                <span className="font-mono font-bold text-emerald-700">{createdStudentCredentials.reg_number}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-200">
+                <span className="text-slate-500 font-semibold">Portal Username:</span>
+                <span className="font-mono font-bold text-slate-800">{createdStudentCredentials.username}</span>
+              </div>
+              <div className="flex justify-between items-center py-1 border-b border-slate-200">
+                <span className="text-slate-500 font-semibold">Faculty / Level:</span>
+                <span className="font-medium text-slate-800">[{createdStudentCredentials.faculty}] Year {createdStudentCredentials.year_of_study} Sem {createdStudentCredentials.semester}</span>
+              </div>
+              <div className="flex justify-between items-center py-2 bg-emerald-100/50 px-2.5 rounded-xl border border-emerald-300">
+                <div>
+                  <span className="text-emerald-900 font-bold block">One-Time Password (OTP):</span>
+                  <span className="font-mono text-sm font-black text-emerald-950">{createdStudentCredentials.initial_password}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(createdStudentCredentials.initial_password);
+                    setSuccessMsg('Student OTP copied to clipboard!');
+                  }}
+                  className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs transition-all shadow-sm cursor-pointer"
+                >
+                  📋 Copy
+                </button>
+              </div>
+              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-800 font-medium">
+                🔒 The student will be strictly required to change this One-Time Password upon their first login.
+              </div>
+            </div>
+
+            <div className="flex justify-between items-center pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const copyText = `CIU Student Portal Credentials\nName: ${createdStudentCredentials.full_name}\nReg Number: ${createdStudentCredentials.reg_number}\nTemporary Password: ${createdStudentCredentials.initial_password}\nPortal Link: ${window.location.origin}/login/student`;
+                  navigator.clipboard?.writeText(copyText);
+                  setSuccessMsg('All student credentials copied to clipboard!');
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs transition-all"
+              >
+                📋 Copy All Details
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreatedStudentCredentials(null)}
+                className="px-5 py-2 bg-brand-dark hover:bg-slate-850 text-white font-bold rounded-xl transition-all shadow-sm cursor-pointer text-xs"
               >
                 Done
               </button>

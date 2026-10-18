@@ -16,6 +16,9 @@ export default function DashboardLayout({ children }) {
   const [currentOtpPass, setCurrentOtpPass] = useState('');
   const [newOtpPass, setNewOtpPass] = useState('');
   const [confirmOtpPass, setConfirmOtpPass] = useState('');
+  const [showCurrentOtp, setShowCurrentOtp] = useState(false);
+  const [showNewOtp, setShowNewOtp] = useState(false);
+  const [showConfirmOtp, setShowConfirmOtp] = useState(false);
   const [otpError, setOtpError] = useState('');
   const [otpSuccess, setOtpSuccess] = useState('');
   const [submittingOtp, setSubmittingOtp] = useState(false);
@@ -28,6 +31,7 @@ export default function DashboardLayout({ children }) {
   // 10-Minute Idle Session Lock for All Users (including students)
   const [isIdleLocked, setIsIdleLocked] = useState(false);
   const [idlePassword, setIdlePassword] = useState('');
+  const [showIdlePassword, setShowIdlePassword] = useState(false);
   const [idleError, setIdleError] = useState('');
   const [verifyingIdle, setVerifyingIdle] = useState(false);
   const idleTimerRef = useRef(null);
@@ -557,38 +561,95 @@ export default function DashboardLayout({ children }) {
             <form onSubmit={handleChangeOneTimePassword} className="space-y-4 text-xs">
               <div>
                 <label className="block text-slate-700 font-bold uppercase mb-1">Current One-Time Password</label>
-                <input
-                  type="password"
-                  value={currentOtpPass}
-                  onChange={(e) => setCurrentOtpPass(e.target.value)}
-                  placeholder="e.g. CIU-123456"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showCurrentOtp ? "text" : "password"}
+                    value={currentOtpPass}
+                    onChange={(e) => setCurrentOtpPass(e.target.value)}
+                    placeholder="e.g. CIU-123456"
+                    className="w-full px-4 py-2.5 pr-11 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-800"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentOtp(!showCurrentOtp)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1"
+                    title={showCurrentOtp ? "Hide password" : "Show password"}
+                  >
+                    {showCurrentOtp ? (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+                      </svg>
+                    ) : (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div>
                 <label className="block text-slate-700 font-bold uppercase mb-1">New Password</label>
-                <input
-                  type="password"
-                  value={newOtpPass}
-                  onChange={(e) => setNewOtpPass(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showNewOtp ? "text" : "password"}
+                    value={newOtpPass}
+                    onChange={(e) => setNewOtpPass(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-4 py-2.5 pr-11 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewOtp(!showNewOtp)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1"
+                    title={showNewOtp ? "Hide password" : "Show password"}
+                  >
+                    {showNewOtp ? (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+                      </svg>
+                    ) : (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div>
                 <label className="block text-slate-700 font-bold uppercase mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  value={confirmOtpPass}
-                  onChange={(e) => setConfirmOtpPass(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
-                  required
-                />
+                <div className="relative">
+                  <input
+                    type={showConfirmOtp ? "text" : "password"}
+                    value={confirmOtpPass}
+                    onChange={(e) => setConfirmOtpPass(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full px-4 py-2.5 pr-11 bg-slate-50 border border-slate-200 rounded-xl text-slate-800"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmOtp(!showConfirmOtp)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1"
+                    title={showConfirmOtp ? "Hide password" : "Show password"}
+                  >
+                    {showConfirmOtp ? (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+                      </svg>
+                    ) : (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <button
@@ -644,15 +705,34 @@ export default function DashboardLayout({ children }) {
             <form onSubmit={handleUnlockSession} className="space-y-4 text-xs text-left">
               <div>
                 <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Your Account Password</label>
-                <input
-                  type="password"
-                  value={idlePassword}
-                  onChange={(e) => setIdlePassword(e.target.value)}
-                  placeholder="Enter your password to unlock..."
-                  autoFocus
-                  required
-                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:bg-white focus:ring-2 focus:ring-brand-light/30 focus:border-brand-light outline-none"
-                />
+                <div className="relative">
+                  <input
+                    type={showIdlePassword ? "text" : "password"}
+                    value={idlePassword}
+                    onChange={(e) => setIdlePassword(e.target.value)}
+                    placeholder="Enter your password to unlock..."
+                    autoFocus
+                    required
+                    className="w-full px-4 py-3 pr-11 bg-slate-50 border border-slate-200 rounded-xl font-medium text-slate-900 focus:bg-white focus:ring-2 focus:ring-brand-light/30 focus:border-brand-light outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowIdlePassword(!showIdlePassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 focus:outline-none p-1"
+                    title={showIdlePassword ? "Hide password" : "Show password"}
+                  >
+                    {showIdlePassword ? (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+                      </svg>
+                    ) : (
+                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div className="flex space-x-2">

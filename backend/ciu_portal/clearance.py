@@ -314,8 +314,12 @@ def batch_preload_clearance(users, acad="2026/2027", sem="1"):
     for tc in active_tcs:
         tcs_by_student[tc.student_id].append(tc)
 
-    exams_data = fetch_external_cleared_students(examtype="EXAMS", acad=acad, sem=sem) or []
-    tests_data = fetch_external_cleared_students(examtype="TESTS", acad=acad, sem=sem) or []
+    import concurrent.futures
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        f_exams = executor.submit(fetch_external_cleared_students, examtype="EXAMS", acad=acad, sem=sem)
+        f_tests = executor.submit(fetch_external_cleared_students, examtype="TESTS", acad=acad, sem=sem)
+        exams_data = f_exams.result() or []
+        tests_data = f_tests.result() or []
 
     exam_keys = _build_payload_lookup_set(exams_data)
     test_keys = _build_payload_lookup_set(tests_data)

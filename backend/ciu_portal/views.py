@@ -67,6 +67,9 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
         username_input = attrs.get(self.username_field, '').strip()
         password = attrs.get('password')
 
+        clean_norm = lambda x: re.sub(r'[\s/_-]+', '', str(x or '')).upper()
+        norm_input = clean_norm(username_input)
+
         # Match user by reg_number, username, or email
         user_obj = User.objects.filter(
             models.Q(reg_number__iexact=username_input) |
@@ -74,9 +77,11 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
             models.Q(email__iexact=username_input)
         ).first()
 
-        if not user_obj:
+        if not user_obj and norm_input:
             for s in User.objects.filter(role='student'):
-                if s.registration_number and s.registration_number.upper() == username_input.upper():
+                s_reg = clean_norm(s.reg_number or s.registration_number or '')
+                s_user = clean_norm(s.username or '')
+                if s_reg == norm_input or s_user == norm_input:
                     user_obj = s
                     break
 
@@ -87,7 +92,9 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
                 })
             if user_obj.role == 'student':
                 student_reg = (user_obj.reg_number or user_obj.registration_number or '').upper()
-                if username_input.upper() != student_reg:
+                norm_student_reg = clean_norm(student_reg)
+                norm_user = clean_norm(user_obj.username)
+                if norm_input not in [norm_student_reg, norm_user]:
                     raise serializers.ValidationError({
                         "detail": f"Students must log in using their official Registration Number (e.g. {student_reg or '2026/CIU/FST/001'}). Username login is not permitted for students."
                     })
@@ -699,7 +706,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             return [permissions.IsAuthenticated(), (IsAdmin | IsPlatformCoordinator | IsLecturer | IsFacultyAdmin | IsDean)()]
         if self.action in ['sample_student_file', 'sample_staff_file', 'sample_allocation_csv', 'sample_student_csv', 'sample_student_excel', 'sample_staff_csv', 'sample_staff_excel']:
             return [permissions.AllowAny()]
-        if self.action in ['upload_students', 'bulk_allocate_csv']:
+        if self.action in ['upload_students', 'bulk_allocate_csv', 'onboard_single_student']:
             return [permissions.IsAuthenticated(), (IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsRegistrar)()]
         if self.action in ['toggle_suspend', 'bulk_suspend']:
             return [permissions.IsAuthenticated(), IsStrictSystemAdmin()]
@@ -717,7 +724,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = User.objects.all().select_related('faculty').prefetch_related('assigned_faculties', 'assigned_courses', 'assigned_course_units__course').order_by('-date_joined')
+        qs = User.objects.all().select_related('faculty').prefetch_related('assigned_faculties', 'assigned_courses__faculty', 'assigned_course_units__course__faculty').order_by('-date_joined')
         role_param = self.request.query_params.get('role')
         if role_param:
             qs = qs.filter(role=role_param)
@@ -1264,6 +1271,139 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 'temporary_password': raw_password,
                 'role': new_staff.role,
                 'role_display': new_staff.get_role_display(),
+                'faculty': faculty.code if faculty else None
+            }
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, (IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsRegistrar)])
+    def onboard_single_student(self, request):
+        reg_number = (request.data.get('reg_number') or request.data.get('registration_number') or request.data.get('reg_no') or '').strip()
+        full_name = (request.data.get('full_name') or request.data.get('name') or '').strip()
+        email = (request.data.get('email') or '').strip().lower()
+        gender = normalize_gender(request.data.get('gender'))
+        phone = (request.data.get('phone') or '').strip()[:30]
+        faculty_val = request.data.get('faculty_id') or request.data.get('faculty')
+        entry_year_raw = request.data.get('entry_year') or 2026
+        intake_raw = (request.data.get('intake') or 'January Intake').strip()
+        year_of_study_raw = request.data.get('year_of_study') or 1
+        semester_raw = request.data.get('semester') or 1
+        raw_password = (request.data.get('password') or request.data.get('default_password') or request.data.get('one_time_password') or 'Kampus@2026').strip()
+
+        if not reg_number:
+            return Response({'detail': 'Registration Number is required to onboard a student.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not full_name:
+            return Response({'detail': 'Student Full Name is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Parse name
+        name_parts = full_name.split(' ', 1)
+        first_name = name_parts[0] if name_parts else 'Student'
+        last_name = name_parts[1] if len(name_parts) > 1 else ''
+
+        # Parse entry year
+        try:
+            entry_year = int(re.sub(r'[^\d]', '', str(entry_year_raw)))
+        except Exception:
+            entry_year = 2026
+
+        # Parse year of study
+        try:
+            year_of_study = int(re.sub(r'[^\d]', '', str(year_of_study_raw)))
+            if year_of_study not in [1, 2, 3, 4, 5]:
+                year_of_study = 1
+        except Exception:
+            year_of_study = 1
+
+        # Parse semester
+        try:
+            semester = int(re.sub(r'[^\d]', '', str(semester_raw)))
+            if semester not in [1, 2]:
+                semester = 1
+        except Exception:
+            semester = 1
+
+        intake = normalize_intake(intake_raw) or intake_raw
+
+        # Username generation: clean reg_number to alphanumeric
+        username = re.sub(r'[^a-zA-Z0-9]', '', reg_number).lower()
+        if not username:
+            username = f"std{random.randint(10000, 99999)}"
+
+        if not email:
+            email = f"{username}@ciu.ac.ug"
+
+        # Check existing student
+        clean_norm = lambda x: re.sub(r'[\s/_-]+', '', str(x or '')).upper()
+        norm_reg = clean_norm(reg_number)
+        
+        for existing in User.objects.filter(models.Q(role='student') | models.Q(reg_number__isnull=False)):
+            if clean_norm(existing.reg_number or existing.registration_number or '') == norm_reg:
+                return Response({
+                    'detail': f"A student with Registration Number '{reg_number}' already exists in the system ({existing.username})."
+                }, status=status.HTTP_400_BAD_REQUEST)
+
+        if User.objects.filter(username__iexact=username).exists():
+            base_un = username
+            cnt = 1
+            while User.objects.filter(username__iexact=f"{base_un}{cnt}").exists():
+                cnt += 1
+            username = f"{base_un}{cnt}"
+
+        faculty = None
+        if faculty_val:
+            faculty = Faculty.objects.filter(
+                models.Q(id=int(faculty_val) if str(faculty_val).isdigit() else 0) |
+                models.Q(code__iexact=str(faculty_val).strip()) |
+                models.Q(name__icontains=str(faculty_val).strip())
+            ).first()
+
+        new_student = User(
+            username=username,
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+            phone=phone,
+            role='student',
+            gender=gender,
+            reg_number=reg_number,
+            faculty=faculty,
+            entry_year=entry_year,
+            intake=intake,
+            year_of_study=year_of_study,
+            semester=semester,
+            tuition_paid_percentage=0.0,
+            must_change_password=True,
+            is_active=True
+        )
+        new_student.set_password(raw_password)
+        new_student.save()
+
+        # Handle optional assigned courses
+        assigned_courses_data = request.data.get('assigned_courses') or request.data.get('courses') or []
+        if isinstance(assigned_courses_data, str):
+            try:
+                import json
+                assigned_courses_data = json.loads(assigned_courses_data)
+            except Exception:
+                assigned_courses_data = [assigned_courses_data]
+        if assigned_courses_data:
+            course_objs = Course.objects.filter(
+                models.Q(id__in=[int(x) for x in assigned_courses_data if str(x).isdigit()]) |
+                models.Q(code__in=[str(x).strip() for x in assigned_courses_data if not str(x).isdigit()])
+            )
+            new_student.assigned_courses.set(course_objs)
+
+        msg = f"Successfully onboarded student {new_student.get_full_name() or new_student.reg_number} ({new_student.reg_number})."
+        log_system_event(request.user, "SINGLE_STUDENT_ONBOARDED", level="AUDIT", details=msg)
+        return Response({
+            'detail': msg,
+            'student': AdminUserSerializer(new_student).data,
+            'credentials': {
+                'username': new_student.username,
+                'reg_number': new_student.reg_number,
+                'email': new_student.email,
+                'temporary_password': raw_password,
+                'role': 'student',
+                'must_change_password': True,
                 'faculty': faculty.code if faculty else None
             }
         }, status=status.HTTP_201_CREATED)
@@ -3520,7 +3660,15 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(lecturer__last_name__icontains=s_val)
             )
 
-        return qs
+        return qs.select_related(
+            'course', 'course__faculty',
+            'course_unit', 'course_unit__course', 'course_unit__course__faculty',
+            'lecturer'
+        ).prefetch_related(
+            'additional_courses', 'additional_course_units__course', 'special_students'
+        ).annotate(
+            _annotated_questions_count=models.Count('questions', distinct=True)
+        )
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -4420,7 +4568,16 @@ class TestViewSet(viewsets.ModelViewSet):
                 models.Q(lecturer__last_name__icontains=s_val)
             )
 
-        return qs
+        return qs.select_related(
+            'course', 'course__faculty',
+            'course_unit', 'course_unit__course', 'course_unit__course__faculty',
+            'lecturer'
+        ).prefetch_related(
+            'additional_courses', 'additional_course_units__course', 'special_students'
+        ).annotate(
+            _annotated_questions_count=models.Count('questions', distinct=True),
+            _annotated_attempts_count=models.Count('attempts', distinct=True)
+        )
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -5756,7 +5913,7 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
                 return qs.filter(models.Q(faculty=sec_faculty) | models.Q(course__faculty=sec_faculty)).distinct()
         elif user.role == 'lecturer':
             assigned_units = CourseUnit.objects.filter(lecturers=user)
-            assigned_courses = Course.objects.filter(course_units__in=assigned_units).distinct()
+            assigned_courses = Course.objects.filter(units__in=assigned_units).distinct()
             return qs.filter(models.Q(lecturer=user) | models.Q(course_unit__in=assigned_units) | models.Q(course__in=assigned_courses)).distinct()
 
         return qs
@@ -5821,7 +5978,7 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
 
         elif user.role == 'lecturer':
             assigned_units = CourseUnit.objects.filter(lecturers=user)
-            assigned_courses = Course.objects.filter(course_units__in=assigned_units).distinct()
+            assigned_courses = Course.objects.filter(units__in=assigned_units).distinct()
             return qs.filter(models.Q(invigilator=user) | models.Q(course_unit__in=assigned_units) | models.Q(course__in=assigned_courses)).distinct()
 
         return qs

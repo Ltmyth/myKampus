@@ -11,25 +11,52 @@ from .models import (
 def resolve_user_faculty(user):
     if not user:
         return None
+    if hasattr(user, '_resolved_faculty'):
+        return user._resolved_faculty
+
+    fac = None
     if getattr(user, 'faculty_id', None):
-        return user.faculty
-    if getattr(user, 'role', '') == 'student':
-        course = user.assigned_courses.select_related('faculty').filter(faculty__isnull=False).first()
-        if course and course.faculty:
-            return course.faculty
-        app = user.course_applications.filter(status='approved').select_related('course__faculty').first()
-        if app and app.course and app.course.faculty:
-            return app.course.faculty
+        fac = user.faculty
+    elif getattr(user, 'role', '') == 'student':
+        # Check in-memory prefetched assigned_courses if available
+        if hasattr(user, '_prefetched_objects_cache') and 'assigned_courses' in user._prefetched_objects_cache:
+            for c in user.assigned_courses.all():
+                if getattr(c, 'faculty', None):
+                    fac = c.faculty
+                    break
+        if not fac:
+            course = user.assigned_courses.select_related('faculty').filter(faculty__isnull=False).first()
+            if course and course.faculty:
+                fac = course.faculty
+            else:
+                app = user.course_applications.filter(status='approved').select_related('course__faculty').first()
+                if app and app.course and app.course.faculty:
+                    fac = app.course.faculty
     elif getattr(user, 'role', '') == 'lecturer':
-        if hasattr(user, 'assigned_faculties') and user.assigned_faculties.exists():
-            return user.assigned_faculties.first()
-        unit = user.assigned_course_units.select_related('course__faculty').filter(course__faculty__isnull=False).first()
-        if unit and unit.course and unit.course.faculty:
-            return unit.course.faculty
-        course = user.assigned_courses.select_related('faculty').filter(faculty__isnull=False).first()
-        if course and course.faculty:
-            return course.faculty
-    return None
+        if hasattr(user, '_prefetched_objects_cache') and 'assigned_faculties' in user._prefetched_objects_cache:
+            facs = list(user.assigned_faculties.all())
+            if facs:
+                fac = facs[0]
+        elif hasattr(user, 'assigned_faculties') and user.assigned_faculties.exists():
+            fac = user.assigned_faculties.first()
+
+        if not fac:
+            if hasattr(user, '_prefetched_objects_cache') and 'assigned_course_units' in user._prefetched_objects_cache:
+                for u in user.assigned_course_units.all():
+                    if getattr(u, 'course', None) and getattr(u.course, 'faculty', None):
+                        fac = u.course.faculty
+                        break
+            else:
+                unit = user.assigned_course_units.select_related('course__faculty').filter(course__faculty__isnull=False).first()
+                if unit and unit.course and unit.course.faculty:
+                    fac = unit.course.faculty
+        if not fac:
+            course = user.assigned_courses.select_related('faculty').filter(faculty__isnull=False).first()
+            if course and course.faculty:
+                fac = course.faculty
+
+    user._resolved_faculty = fac
+    return fac
 
 
 class UserListSerializer(serializers.ListSerializer):
@@ -217,7 +244,7 @@ class AdminUserSerializer(serializers.ModelSerializer):
     def get_assigned_course_unit_details(self, obj):
         if obj.role != 'lecturer':
             return []
-        units = list(obj.assigned_course_units.select_related('course', 'course__faculty').all())
+        units = list(obj.assigned_course_units.all())
         return [{
             'id': u.id,
             'code': u.code,
@@ -286,8 +313,8 @@ class AdminUserSerializer(serializers.ModelSerializer):
     def get_assigned_course_codes(self, obj):
         codes = set(c.code for c in obj.assigned_courses.all())
         if obj.role == 'lecturer':
-            for unit in obj.assigned_course_units.select_related('course').all():
-                if unit.course:
+            for unit in obj.assigned_course_units.all():
+                if unit.course and unit.course.code:
                     codes.add(unit.course.code)
         return sorted(list(codes))
 
@@ -298,10 +325,11 @@ class AdminUserSerializer(serializers.ModelSerializer):
             if fac:
                 data['faculty'] = fac.id
         if instance.role == 'lecturer':
-            unit_course_ids = list(instance.assigned_course_units.filter(course__isnull=False).values_list('course_id', flat=True).distinct())
+            units = list(instance.assigned_course_units.all())
+            unit_course_ids = sorted(list(set(u.course_id for u in units if u.course_id)))
             existing = set(data.get('assigned_courses') or [])
             data['assigned_courses'] = sorted(list(existing.union(unit_course_ids)))
-            data['assigned_course_units'] = list(instance.assigned_course_units.values_list('id', flat=True))
+            data['assigned_course_units'] = [u.id for u in units]
         return data
 
     def _get_clearance(self, obj):
@@ -496,7 +524,7 @@ class ExamSerializer(serializers.ModelSerializer):
     course_unit_year = serializers.IntegerField(source='course_unit.year_of_study', read_only=True, allow_null=True)
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
-    questions_count = serializers.IntegerField(source='questions.count', read_only=True)
+    questions_count = serializers.SerializerMethodField()
     additional_courses = serializers.PrimaryKeyRelatedField(many=True, queryset=Course.objects.all(), required=False)
     additional_course_units = serializers.PrimaryKeyRelatedField(many=True, queryset=CourseUnit.objects.all(), required=False)
     additional_course_details = serializers.SerializerMethodField()
@@ -550,11 +578,17 @@ class ExamSerializer(serializers.ModelSerializer):
             return obj.course_unit.course.faculty.code
         return None
 
+    def get_questions_count(self, obj):
+        count = getattr(obj, '_annotated_questions_count', None)
+        if count is not None:
+            return count
+        return obj.questions.count()
+
     def get_additional_course_details(self, obj):
         return [{'id': c.id, 'name': c.name, 'code': c.code} for c in obj.additional_courses.all()]
 
     def get_additional_course_unit_details(self, obj):
-        return [{'id': u.id, 'name': u.name, 'code': u.code, 'course_id': u.course_id, 'course_code': u.course.code if u.course else ''} for u in obj.additional_course_units.select_related('course').all()]
+        return [{'id': u.id, 'name': u.name, 'code': u.code, 'course_id': u.course_id, 'course_code': u.course.code if u.course else ''} for u in obj.additional_course_units.all()]
 
 class ExamAttemptSerializer(serializers.ModelSerializer):
     student_name = serializers.SerializerMethodField()
@@ -673,8 +707,8 @@ class TestSerializer(serializers.ModelSerializer):
     course_unit_year = serializers.IntegerField(source='course_unit.year_of_study', read_only=True, allow_null=True)
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
-    questions_count = serializers.IntegerField(source='questions.count', read_only=True)
-    attempts_count = serializers.IntegerField(source='attempts.count', read_only=True)
+    questions_count = serializers.SerializerMethodField()
+    attempts_count = serializers.SerializerMethodField()
     additional_courses = serializers.PrimaryKeyRelatedField(many=True, queryset=Course.objects.all(), required=False)
     additional_course_units = serializers.PrimaryKeyRelatedField(many=True, queryset=CourseUnit.objects.all(), required=False)
     additional_course_details = serializers.SerializerMethodField()
@@ -728,11 +762,23 @@ class TestSerializer(serializers.ModelSerializer):
             return obj.course_unit.course.faculty.code
         return None
 
+    def get_questions_count(self, obj):
+        count = getattr(obj, '_annotated_questions_count', None)
+        if count is not None:
+            return count
+        return obj.questions.count()
+
+    def get_attempts_count(self, obj):
+        count = getattr(obj, '_annotated_attempts_count', None)
+        if count is not None:
+            return count
+        return obj.attempts.count()
+
     def get_additional_course_details(self, obj):
         return [{'id': c.id, 'name': c.name, 'code': c.code} for c in obj.additional_courses.all()]
 
     def get_additional_course_unit_details(self, obj):
-        return [{'id': u.id, 'name': u.name, 'code': u.code, 'course_id': u.course_id, 'course_code': u.course.code if u.course else ''} for u in obj.additional_course_units.select_related('course').all()]
+        return [{'id': u.id, 'name': u.name, 'code': u.code, 'course_id': u.course_id, 'course_code': u.course.code if u.course else ''} for u in obj.additional_course_units.all()]
 
 class TestAttemptSerializer(serializers.ModelSerializer):
     student_name = serializers.SerializerMethodField()
