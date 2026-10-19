@@ -4,7 +4,11 @@ module.exports = {
       name: "mykampus-frontend",
       cwd: "/var/www/myKampus/frontend",
       script: ".next/standalone/server.js",
+<<<<<<< HEAD
       instances: "max",
+=======
+      instances: "max",       // Spawn 1 worker per CPU core
+>>>>>>> v1_ft
       exec_mode: "cluster",
       env: {
         NODE_ENV: "production",

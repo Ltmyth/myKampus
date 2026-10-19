@@ -2,65 +2,69 @@
 ## High-Concurrency Blueprint for 5,000+ Simultaneous Users
 
 **Target System**: Clarke International University (CIU) Academic & Examination Portal  
-**Document Classification**: Senior Engineering, DevOps & QA Runbook  
-**Target Concurrency**: 5,000+ simultaneous students, lecturers, and invigilators (Peak Midterm / Final Exam Load)
+**Document Classification**: Senior DevOps, Engineering & Production Runbook  
+**Target Concurrency**: 5,000+ simultaneous students, lecturers, and invigilators (Peak Midterm / Final Exam Load)  
+**Standard Server Working Directory**: `/var/www/myKampus`
 
 ---
 
 ## 1. Concurrency Math & Capacity Planning
 
-During semester exam windows, system load is not evenly distributed; it exhibits severe burst spikes:
+During semester examination windows, system traffic exhibits severe, non-linear burst patterns:
 - **08:50 – 09:05 EAT**: 5,000 simultaneous logins and question paper downloads (~1,500–2,500 Requests/sec).
-- **09:05 – 10:55 EAT**: Steady-state exam answering, continuous timer syncs, and periodic webcam proctor snapshots (~300–600 Requests/sec).
-- **10:55 – 11:05 EAT**: Countdown expiration and mass submission of exam answer sheets (~2,000+ write Requests/sec).
+- **09:05 – 10:55 EAT**: Steady-state examination answering, continuous timer syncs, and periodic webcam proctor snapshots (~300–600 Requests/sec).
+- **10:55 – 11:05 EAT**: Countdown expiration and mass submission wave of examination answer sheets (~2,000+ write Requests/sec).
 
 ### Ingress & Bandwidth Model
 | Traffic Component | Frequency per User | Payload Size | Total Aggregated Bandwidth (5,000 Users) |
 |---|---|---|---|
 | **Timer / Server Time Sync** | Every 60s | 0.4 KB | ~33 KB/s |
 | **System Notice Polling** | Every 45s | 0.8 KB | ~88 KB/s |
-| **Proctoring Webcam Snapshots** | Every 30s | ~18 KB (optimized) | ~3.0 MB/s (~24 Mbps) |
+| **Proctoring Webcam Snapshots** | Every 30s | ~18 KB (client compressed) | ~3.0 MB/s (~24 Mbps) |
 | **Exam Paper Auto-save** | Every 60s | 2 KB | ~166 KB/s |
 | **Final Submission Wave** | Once at deadline | ~15 KB | ~75 MB burst over 30s (~20 Mbps) |
 | **Total Recommended Uplink** | | | **Min. 250 Mbps Dedicated Symmetrical Link** |
 
 ### Recommended Production Hardware Topology
-For 5,000 simultaneous users without degraded response times:
 
 ```
-                              [ Cloudflare / CIU Edge CDN ]
+                              [ Cloudflare / CIU Edge CDN / WAF ]
+                                              │
+                                     (Port 443 HTTPS / WSS)
+                                              ▼
+                          ┌───────────────────────────────────────┐
+                          │    Nginx High-Performance Gateway     │
+                          │  - SSL Termination (TLS 1.2 / 1.3)    │
+                          │  - Upstream Keepalive Pooling         │
+                          │  - Direct Static & Media File Serving │
+                          │  - Campus NAT Rate Limit Whitelisting │
+                          └───────────────┬───────────────────────┘
                                           │
-                                 (Port 443 HTTPS / WSS)
-                                          ▼
-                      ┌───────────────────────────────────────┐
-                      │    Nginx High-Performance Gateway     │
-                      │  - SSL Termination (TLS 1.3)          │
-                      │  - Upstream Keepalive Pooling         │
-                      │  - Direct Static Asset Serving        │
-                      └───────────────┬───────────────────────┘
-                                      │
-              ┌───────────────────────┴───────────────────────┐
-              ▼                                               ▼
-┌───────────────────────────┐                   ┌───────────────────────────┐
-│ Next.js Node.js Cluster   │                   │ Gunicorn / Uvicorn Pool   │
-│ - PM2 Cluster (4 Cores)   │                   │ - 9–17 Gevent/Async Work. │
-│ - SSR / Client Bundles    │                   │ - Django REST API         │
-└───────────────────────────┘                   └─────────────┬─────────────┘
-                                                              │
-                                                ┌─────────────┴─────────────┐
-                                                ▼                           ▼
-                                  ┌───────────────────────────┐   ┌───────────────────┐
-                                  │ PgBouncer Connection Pool │   │ Redis Server      │
-                                  │ - Transaction-mode pool   │   │ - Session Store   │
-                                  │ - 10,000 client conns     │   │ - Notice Cache    │
-                                  └─────────────┬─────────────┘   │ - Celery Queue    │
-                                                │                 └───────────────────┘
-                                                ▼
-                                  ┌───────────────────────────┐
-                                  │ PostgreSQL Primary (SSD)  │
-                                  │ - 8–16 vCPU, 32GB RAM     │
-                                  │ - NVMe Storage (PCIe 4.0) │
-                                  └───────────────────────────┘
+                  ┌───────────────────────┴───────────────────────┐
+                  ▼                                               ▼
+    ┌───────────────────────────┐                   ┌───────────────────────────┐
+    │ Next.js Node.js Cluster   │                   │ Gunicorn + Gevent Pool    │
+    │ - PM2 Cluster Mode        │                   │ - 9–17 Gevent Workers     │
+    │ - SSR & Client Bundles    │                   │ - Psycogreen async driver │
+    │ - Host: 127.0.0.1:3000    │                   │ - Host: 127.0.0.1:8000    │
+    └───────────────────────────┘                   └─────────────┬─────────────┘
+                                                                  │
+                                                    ┌─────────────┴─────────────┐
+                                                    ▼                           ▼
+                                      ┌───────────────────────────┐   ┌───────────────────┐
+                                      │ PgBouncer Connection Pool │   │ Redis Server      │
+                                      │ - Transaction-mode pool   │   │ - Session Store   │
+                                      │ - Port 6432               │   │ - Notice Cache    │
+                                      │ - 10,000 client conns     │   │ - Celery Queue    │
+                                      └─────────────┬─────────────┘   └───────────────────┘
+                                                    │
+                                                    ▼
+                                      ┌───────────────────────────┐
+                                      │ PostgreSQL Primary (SSD)  │
+                                      │ - Port 5432               │
+                                      │ - 8–16 vCPU, 32GB RAM     │
+                                      │ - NVMe Storage (PCIe 4.0) │
+                                      └───────────────────────────┘
 ```
 
 #### Production Server Specs
@@ -72,11 +76,11 @@ For 5,000 simultaneous users without degraded response times:
 
 ## 2. Linux Kernel & Socket Limit Optimization
 
-By default, Linux limits file descriptors to 1024 per process, which immediately throws `502 Bad Gateway` or `504 Gateway Timeout` when 5,000 connections open sockets simultaneously.
+By default, Linux limits file descriptors to 1024 per process. At 5,000 simultaneous connections, workers quickly exhaust file descriptors, producing `502 Bad Gateway` and `504 Gateway Timeout` errors.
 
 Apply these kernel parameters on the host server:
 
-### `/etc/security/limits.conf`
+### 2.1 `/etc/security/limits.conf`
 ```conf
 * soft nofile 65535
 * hard nofile 65535
@@ -86,7 +90,7 @@ www-data soft nofile 65535
 www-data hard nofile 65535
 ```
 
-### `/etc/sysctl.d/99-ciu-highperf.conf`
+### 2.2 `/etc/sysctl.d/99-ciu-highperf.conf`
 ```ini
 # Maximum socket receive/send buffers
 net.core.rmem_max = 16777216
@@ -112,56 +116,79 @@ fs.file-max = 2097152
 
 ## 3. Nginx High-Concurrency Reverse Proxy Tuning
 
-Create or replace `/etc/nginx/sites-available/ciu_portal.conf`:
+Create or replace `/etc/nginx/sites-available/ciu_portal.conf` (symlinked to `/etc/nginx/sites-enabled/`):
 
 ```nginx
-# Upstream for Next.js Frontend
+# Map for proper WebSocket upgrade headers without breaking standard HTTP keep-alive
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Whitelist CIU Campus Public IPs and LAN subnets from strict rate limiting
+geo $limit_exempt {
+    default        0;
+    127.0.0.1/32   1;   # Loopback
+    10.0.0.0/8     1;   # CIU Internal Subnet
+    172.16.0.0/12  1;   # Internal Docker/NAT
+    192.168.0.0/16 1;   # Campus LAN
+    102.34.27.0/24 1;   # CIU Dedicated Range
+}
+
+map $limit_exempt $limit_key {
+    0 $binary_remote_addr;
+    1 "";
+}
+
+# Upstream for Next.js Frontend (PM2 Cluster)
 upstream nextjs_upstream {
-    # Keepalive pool avoids TCP 3-way handshake on every internal request
     server 127.0.0.1:3000 max_fails=3 fail_timeout=10s;
     keepalive 64;
 }
 
-# Upstream for Django Gunicorn Backend
+# Upstream for Django Gunicorn Backend (Gevent Pool)
 upstream django_backend {
     server 127.0.0.1:8000 max_fails=3 fail_timeout=10s;
     keepalive 64;
 }
 
-# Rate limiting zones to protect auth and submission endpoints
-limit_req_zone $binary_remote_addr zone=login_limit:10m rate=10r/s;
-limit_req_zone $binary_remote_addr zone=submit_limit:10m rate=30r/s;
+# Rate limiting zones (protect against distributed brute force while exempting campus LAN)
+limit_req_zone $limit_key zone=login_limit:10m rate=20r/s;
+limit_req_zone $limit_key zone=submit_limit:10m rate=40r/s;
 
+# Redirect HTTP to HTTPS
 server {
     listen 80;
+    listen [::]:80;
     server_name examiner.ciu.ac.ug mykampus.ciu.ac.ug;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name examiner.ciu.ac.ug mykampus.ciu.ac.ug;
 
     # SSL Configuration (Modern TLS 1.2 / 1.3)
     ssl_certificate /etc/letsencrypt/live/examiner.ciu.ac.ug/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/examiner.ciu.ac.ug/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_ciphers HIGH:!aNULL:!MD5;
-    ssl_session_cache shared:SSL:20m;
+    ssl_ciphers HIGH:!aNULL:!MD5:!3DES;
+    ssl_session_cache shared:SSL:30m;
     ssl_session_timeout 4h;
     ssl_session_tickets off;
 
-    # Maximum upload for student submission attachments & webcam snapshots
-    client_max_body_size 30M;
-    client_body_buffer_size 512k;
+    # Maximum payload size for submission attachments & proctoring snapshots
+    client_max_body_size 50M;
+    client_body_buffer_size 1M;
 
-    # Buffer tuning to prevent 502/504 under heavy response payloads
+    # Buffer tuning to prevent 502/504 errors on large payloads
     proxy_buffers 16 32k;
     proxy_buffer_size 64k;
     proxy_busy_buffers_size 128k;
 
-    # Timeout hardening: prevent workers from staying stuck on stalled clients
-    proxy_connect_timeout 10s;
+    # Timeouts tuned for high concurrency
+    proxy_connect_timeout 15s;
     proxy_send_timeout 60s;
     proxy_read_timeout 60s;
     send_timeout 60s;
@@ -173,41 +200,85 @@ server {
     gzip_proxied any;
     gzip_types text/plain text/css text/xml application/json application/javascript application/xml+rss image/svg+xml;
 
-    # 1. Direct Static File Serving (Bypasses Python & Node completely)
+    # Security Headers
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # =========================================================================
+    # 1. DIRECT STATIC & MEDIA ASSETS (Bypasses Python and Node.js completely)
+    # =========================================================================
+
+    # Django Collected Static Files (Admin, REST framework, Portal static)
     location /static/ {
-        alias /var/www/mykampus/backend/staticfiles/;
+        alias /var/www/myKampus/backend/staticfiles/;
         expires 30d;
         add_header Cache-Control "public, no-transform";
         access_log off;
     }
 
+    # User & Exam Media Uploads (Attachments, exam question sheets, student submissions)
     location /media/ {
-        alias /var/www/mykampus/backend/media/;
+        alias /var/www/myKampus/backend/media/;
         expires 7d;
         add_header Cache-Control "public, no-transform";
         access_log off;
     }
 
+    # Next.js Build Assets (Immutable hashed files)
     location /_next/static/ {
-        alias /var/www/mykampus/frontend/.next/static/;
+        alias /var/www/myKampus/frontend/.next/static/;
         expires 365d;
         add_header Cache-Control "public, immutable";
         access_log off;
     }
 
-    # 2. Django REST API Routing
-    location /api/ {
+    # Next.js Public Directory (Logos, favicons, branding)
+    location /public/ {
+        alias /var/www/myKampus/frontend/public/;
+        expires 30d;
+        add_header Cache-Control "public, no-transform";
+        access_log off;
+    }
+
+    location = /favicon.ico {
+        alias /var/www/myKampus/frontend/public/favicon.ico;
+        access_log off;
+        log_not_found off;
+    }
+
+    # =========================================================================
+    # 2. DJANGO REST API & ADMIN ROUTING
+    # =========================================================================
+
+    # Django Admin Portal
+    location /admin/ {
         proxy_pass http://django_backend;
         proxy_http_version 1.1;
-        proxy_set_header Connection ""; # Required for HTTP/1.1 keepalive
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+    }
 
-        # Protect login endpoints against brute force
+    # Django REST API Endpoints
+    location /api/ {
+        proxy_pass http://django_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+
+        # Rate limiting on student authentication endpoint
         location /api/auth/login/ {
-            limit_req zone=login_limit burst=20 nodelay;
+            limit_req zone=login_limit burst=100 nodelay;
             proxy_pass http://django_backend;
             proxy_http_version 1.1;
             proxy_set_header Connection "";
@@ -217,7 +288,7 @@ server {
             proxy_set_header X-Forwarded-Proto $scheme;
         }
 
-        # Fast pass for health checks (No buffering)
+        # Fast pass for health check probes (Buffering disabled)
         location /api/health/ {
             proxy_pass http://django_backend;
             proxy_http_version 1.1;
@@ -226,12 +297,14 @@ server {
         }
     }
 
-    # 3. Next.js Frontend Routing
+    # =========================================================================
+    # 3. NEXT.JS FRONTEND ROUTING (PM2 Cluster)
+    # =========================================================================
     location / {
         proxy_pass http://nextjs_upstream;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -240,37 +313,48 @@ server {
 }
 ```
 
+Test and reload Nginx:
+```bash
+sudo nginx -t
+sudo systemctl reload nginx
+```
+
 ---
 
 ## 4. Gunicorn + Gevent Worker Configuration
 
-Traditional synchronous Gunicorn workers handle 1 request per worker. With 8 CPU cores, 17 synchronous workers can only handle 17 concurrent requests simultaneously—leading to queued backlogs and 504 timeouts.
+Synchronous Gunicorn workers handle only 1 request per worker. With 8 CPU cores, 17 synchronous workers can only handle 17 concurrent requests, rapidly causing backlogs and 504 timeouts.
 
-By using **Gevent async greenlet workers**, each Gunicorn worker handles **1,000 concurrent I/O connections**.
+By using **Gevent async greenlet workers** paired with `psycogreen` for non-blocking PostgreSQL queries, each Gunicorn worker handles **1,000 concurrent I/O connections**.
 
-### Install Gevent in Backend Virtualenv
+### 4.1 Install High-Concurrency Backend Packages
+Ensure the backend virtual environment has all required production drivers:
 ```bash
-pip install gevent psutil
+cd /var/www/myKampus/backend
+source venv/bin/activate
+pip install gunicorn gevent psycogreen psutil psycopg2-binary>=2.9.9
 ```
 
-### Production Gunicorn Config (`/var/www/mykampus/backend/gunicorn.conf.py`)
+### 4.2 Production Gunicorn Configuration (`/var/www/myKampus/backend/gunicorn.conf.py`)
+Create or update this file:
+
 ```python
 import multiprocessing
 
-# Bind to localhost port 8000
+# Bind to loopback port 8000
 bind = "127.0.0.1:8000"
 
-# Formula: (2 * CPU Cores) + 1 (e.g., 9 workers on 4-core, 17 on 8-core)
+# Formula: (2 * CPU Cores) + 1 (e.g. 9 workers on 4 cores, 17 on 8 cores)
 workers = (multiprocessing.cpu_count() * 2) + 1
 
-# Gevent async worker class allows thousands of concurrent idle/IO connections
+# Gevent async greenlets handle thousands of concurrent idle and I/O connections
 worker_class = "gevent"
 worker_connections = 1000
 
-# Keepalive for connection reuse with Nginx
+# Keepalive for upstream connection pooling with Nginx
 keepalive = 65
 
-# Worker lifecycle recycling (prevents memory creep over long examination days)
+# Worker recycling: prevent memory creep during continuous examination shifts
 max_requests = 5000
 max_requests_jitter = 500
 
@@ -278,33 +362,65 @@ max_requests_jitter = 500
 timeout = 60
 graceful_timeout = 30
 
-# Logging
-accesslog = "/var/log/mykampus/gunicorn_access.log"
-errorlog = "/var/log/mykampus/gunicorn_error.log"
+# Logging paths (owned by www-data)
+accesslog = "/var/log/myKampus/gunicorn_access.log"
+errorlog = "/var/log/myKampus/gunicorn_error.log"
 loglevel = "info"
+
+def post_fork(server, worker):
+    """
+    Ensure psycopg2 database queries cooperate with Gevent greenlets
+    without blocking the entire OS worker process.
+    """
+    try:
+        from psycogreen.gevent import patch_psycopg
+        patch_psycopg()
+        server.log.info("psycogreen applied successfully: PostgreSQL queries are non-blocking.")
+    except ImportError:
+        server.log.warning("psycogreen not found; proceeding with standard psycopg2.")
 ```
 
-### Systemd Service Unit (`/etc/systemd/system/mykampus-backend.service`)
+### 4.3 Systemd Service Unit (`/etc/systemd/system/mykampus-backend.service`)
+Create `/etc/systemd/system/mykampus-backend.service`:
+
 ```ini
 [Unit]
 Description=MyKampus CIU Django Gunicorn Service
 After=network.target postgresql.service redis.service
+Wants=postgresql.service redis.service
 
 [Service]
 Type=notify
 User=www-data
 Group=www-data
-WorkingDirectory=/var/www/mykampus/backend
-EnvironmentFile=/var/www/mykampus/backend/.env
-ExecStart=/var/www/mykampus/backend/venv/bin/gunicorn -c gunicorn.conf.py mykampus_backend.wsgi:application
+WorkingDirectory=/var/www/myKampus/backend
+EnvironmentFile=/var/www/myKampus/backend/.env
+
+# Pre-execution: ensure log, static, and media directories exist with correct permissions
+PermissionsStartOnly=true
+ExecStartPre=/bin/mkdir -p /var/log/myKampus /var/www/myKampus/backend/media /var/www/myKampus/backend/staticfiles
+ExecStartPre=/bin/chown -R www-data:www-data /var/log/myKampus /var/www/myKampus/backend/media /var/www/myKampus/backend/staticfiles
+
+ExecStart=/var/www/myKampus/backend/venv/bin/gunicorn -c gunicorn.conf.py mykampus_backend.wsgi:application
 ExecReload=/bin/kill -s HUP $MAINPID
 KillMode=mixed
 TimeoutStopSec=30
 Restart=always
 RestartSec=3
 
+# Resource Limits
+LimitNOFILE=65535
+
 [Install]
 WantedBy=multi-user.target
+```
+
+Enable and start the service:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable mykampus-backend
+sudo systemctl start mykampus-backend
+sudo systemctl status mykampus-backend
 ```
 
 ---
@@ -320,12 +436,12 @@ When deploying the portal to the production server (e.g. `ciu@102.34.27.136`), t
 In `backend/mykampus_backend/settings.py`, Django dynamically checks for the PostgreSQL database adapter (`psycopg2` or `psycopg`). If this driver is missing or if `USE_SQLITE=True`, Django **silently falls back to a blank `db.sqlite3`** database.
 
 > [!CAUTION]
-> **Always ensure `psycopg2-binary` is installed in the production virtualenv!**  
+> **Always ensure `psycopg2-binary` is installed in the production virtualenv!**
 > If `psycopg2-binary` is missing, Gunicorn will start with a brand new, empty SQLite database, giving the impression that all student records, faculties, and exams have vanished!
 
-Ensure `psycopg2-binary` is installed inside `/var/www/mykampus/backend/venv`:
+Ensure `psycopg2-binary` is installed inside `/var/www/myKampus/backend/venv`:
 ```bash
-cd /var/www/mykampus/backend
+cd /var/www/myKampus/backend
 source venv/bin/activate
 pip install psycopg2-binary>=2.9.9
 ```
@@ -452,9 +568,9 @@ Ensure that local socket and loopback TCP connections permit password authentica
 
 ---
 
-### 5.4 Backend Environment File Configuration (`/var/www/mykampus/backend/.env`)
+### 5.4 Backend Environment File Configuration (`/var/www/myKampus/backend/.env`)
 
-Create or update `/var/www/mykampus/backend/.env` with the exact connection parameters:
+Create or update `/var/www/myKampus/backend/.env` with the exact connection parameters:
 
 ```ini
 # ==============================================================================
@@ -478,22 +594,26 @@ DB_PORT=5432
 # Database Connection Persistence
 # 600 seconds (10 min) for direct PostgreSQL; 0 when using PgBouncer on port 6432
 CONN_MAX_AGE=600
+
+# Email backend configuration
+EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"
+DEFAULT_FROM_EMAIL="CIU Academic Portal <noreply@ciu.ac.ug>"
 ```
 
 Secure the `.env` file so only `www-data` and root can read it:
 ```bash
-sudo chown www-data:www-data /var/www/mykampus/backend/.env
-sudo chmod 600 /var/www/mykampus/backend/.env
+sudo chown www-data:www-data /var/www/myKampus/backend/.env
+sudo chmod 600 /var/www/myKampus/backend/.env
 ```
 
 ---
 
 ### 5.5 Database Connection & Data Integrity Verification (Mandatory Step)
 
-Before restarting Gunicorn or running migrations, execute this automated audit script from `/var/www/mykampus/backend` to verify that the existing database connects and that existing data is intact:
+Before restarting Gunicorn or running migrations, execute this automated audit script from `/var/www/myKampus/backend` to verify that the existing database connects and that existing data is intact:
 
 ```bash
-cd /var/www/mykampus/backend
+cd /var/www/myKampus/backend
 source venv/bin/activate
 python -c "
 import os, sys, django
@@ -574,7 +694,7 @@ sudo -u postgres pg_dump -d mykampus_db -F c -b -v -f /var/backups/mykampus_db_p
 
 #### 2. Check Pending Migrations
 ```bash
-cd /var/www/mykampus/backend
+cd /var/www/myKampus/backend
 source venv/bin/activate
 python manage.py showmigrations
 ```
@@ -628,7 +748,7 @@ max_client_conn = 10000
 default_pool_size = 50
 min_pool_size = 20
 reserve_pool_size = 20
-reserve_reserver_timeout = 5
+reserve_pool_timeout = 5
 
 # Timeouts
 server_idle_timeout = 600
@@ -658,7 +778,7 @@ PGPASSWORD='examiner@c1u' psql -h 127.0.0.1 -p 6432 -U mykampus_user -d mykampus
 ```
 
 #### Step 5: Switch Backend `.env` to PgBouncer
-Once PgBouncer is verified on port 6432, update `/var/www/mykampus/backend/.env`:
+Once PgBouncer is verified on port 6432, update `/var/www/myKampus/backend/.env`:
 ```ini
 DB_PORT=6432
 CONN_MAX_AGE=0
@@ -711,15 +831,14 @@ min_wal_size = 1GB
 | `could not connect to server: Connection refused (port 6432)` | PgBouncer is not running or not installed. | Start PgBouncer with `sudo systemctl start pgbouncer`, or switch `DB_PORT=5432` in `.env` for direct PostgreSQL connection. |
 | `OperationalError: no such table: ciu_portal_user` | Django fell back to a blank `db.sqlite3` file! | `psycopg2-binary` is missing from venv. Run `pip install psycopg2-binary>=2.9.9` and verify with the audit script in Section 5.5. |
 
-
 ---
 
 ## 6. Next.js Frontend Production Deployment (PM2 Cluster)
 
-Build the Next.js frontend into optimized production assets and run in cluster mode across all CPU cores.
+The Next.js frontend (Next.js 16 with React 19) is built into optimized production assets and executed in PM2 cluster mode across all available CPU cores.
 
-### `frontend/next.config.js`
-Ensure standalone output is enabled:
+### 6.1 `frontend/next.config.mjs`
+Ensure `output: 'standalone'` is enabled in `frontend/next.config.mjs`:
 ```javascript
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -729,17 +848,42 @@ const nextConfig = {
   poweredByHeader: false,
 };
 
-module.exports = nextConfig;
+export default nextConfig;
 ```
 
-### Production PM2 Ecosystem (`frontend/ecosystem.config.js`)
+### 6.2 Production Environment File (`/var/www/myKampus/frontend/.env.production`)
+Create `/var/www/myKampus/frontend/.env.production`:
+```ini
+NEXT_PUBLIC_API_URL=https://examiner.ciu.ac.ug/api
+NODE_ENV=production
+PORT=3000
+HOSTNAME=127.0.0.1
+```
+
+### 6.3 Standalone Build & Static Assets Sync
+When using `output: 'standalone'`, Next.js creates a lightweight self-contained server bundle in `.next/standalone`. To ensure static and public assets are correctly available to the Node.js process and Nginx:
+```bash
+cd /var/www/myKampus/frontend
+npm ci --omit=dev
+npm run build
+
+# Crucial step: Copy public and static assets into the standalone directory
+cp -r public .next/standalone/
+mkdir -p .next/standalone/.next
+cp -r .next/static .next/standalone/.next/
+```
+
+### 6.4 Production PM2 Ecosystem (`/var/www/myKampus/frontend/ecosystem.config.cjs`)
+Create `/var/www/myKampus/frontend/ecosystem.config.cjs`:
+
 ```javascript
 module.exports = {
   apps: [
     {
-      name: "ciu-frontend",
+      name: "mykampus-frontend",
+      cwd: "/var/www/myKampus/frontend",
       script: ".next/standalone/server.js",
-      instances: "max",       // Spawn 1 instance per CPU core
+      instances: "max",       // Spawn 1 worker per CPU core
       exec_mode: "cluster",
       env: {
         NODE_ENV: "production",
@@ -748,10 +892,21 @@ module.exports = {
       },
       max_memory_restart: "1G",
       listen_timeout: 10000,
-      kill_timeout: 5000
+      kill_timeout: 5000,
+      exp_backoff_restart_delay: 100
     }
   ]
 };
+```
+
+### 6.5 Launching and Persisting PM2 Service
+```bash
+cd /var/www/myKampus/frontend
+pm2 start ecosystem.config.cjs
+pm2 save
+
+# Ensure PM2 resurrects after server reboots:
+pm2 startup systemd -u www-data --hp /var/www/myKampus
 ```
 
 ---
@@ -771,7 +926,7 @@ function captureOptimizedSnapshot(videoElement) {
   canvas.height = 360;
   const ctx = canvas.getContext('2d');
   ctx.drawImage(videoElement, 0, 0, 640, 360);
-  
+
   // Compress as WebP or JPEG at 0.65 quality (~15-18 KB output)
   return canvas.toDataURL('image/jpeg', 0.65);
 }
@@ -782,7 +937,7 @@ This reduces network bandwidth by **99.1%**, keeping ingress below **3 MB/s** to
 
 ## 8. High-Concurrency Stress Test Script (Locust)
 
-Run this load test from an external runner to validate 5,000 concurrent user performance before live exam day.
+Run this load test from an external runner or secondary server to validate 5,000 concurrent user performance before live examination day.
 
 ### `locustfile.py`
 ```python
@@ -845,7 +1000,7 @@ class StudentExamUser(HttpUser):
 
 ### Run Locust with 5,000 Users
 ```bash
-locust -f locustfile.py --headless -u 5000 -r 100 --host http://examiner.ciu.ac.ug --run-time 15m --html locust_report_5000_users.html
+locust -f locustfile.py --headless -u 5000 -r 100 --host https://examiner.ciu.ac.ug --run-time 15m --html locust_report_5000_users.html
 ```
 
 ### Target QA Pass Criteria
@@ -860,52 +1015,175 @@ locust -f locustfile.py --headless -u 5000 -r 100 --host http://examiner.ciu.ac.
 
 ## 9. Zero-Downtime Maintenance & Deployment Protocol
 
-When pushing hotfixes or database migrations during active university terms:
+When deploying hotfixes, updates, or schema migrations during active academic terms:
 
-1. **Broadcast Maintenance Warning**:
-   * Navigate to **Admin Dashboard -> System Update Notice**.
-   * Toggle **Broadcast Notice to Users Before Login** to **ON**.
-   * Select **Routine 15-Min Update** preset.
-   * Click **Save & Broadcast Notice to Portals**.
-   * *Students on login pages immediately receive the golden amber update notice without needing to refresh.*
+### Step 1: Broadcast Maintenance Warning
+1. Navigate to **Admin Dashboard -> System Update Notice**.
+2. Toggle **Broadcast Notice to Users Before Login** to **ON**.
+3. Select **Routine 15-Min Update** preset.
+4. Click **Save & Broadcast Notice to Portals**.
+*(Students on login pages immediately receive the amber banner without needing to refresh).*
 
-2. **Lock Regular Logins (if applying structural schema migrations)**:
-   * Toggle **Restrict Logins During Maintenance [CRITICAL]** to **ON**.
-   * Only System Admins and Platform Coordinators can sign in; students receive a polite notification explaining that the portal is undergoing scheduled maintenance.
+### Step 2: Lock Regular Logins (For schema changes)
+1. Toggle **Restrict Logins During Maintenance [CRITICAL]** to **ON**.
+2. Only System Admins can log in; students receive a courteous maintenance message.
 
-3. **Deploy Code via Rolling Reload**:
-   ```bash
-   cd /var/www/mykampus/backend
-   git pull origin main
-   source venv/bin/activate
-   pip install -r requirements.txt
+### Step 3: Execute Production Deployment
+Run the deployment steps within `/var/www/myKampus`:
 
-   # Verify existing PostgreSQL database connection before applying migrations
-   python -c "
-   import os, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings'); django.setup()
-   from django.conf import settings; from django.db import connection
-   assert 'postgresql' in settings.DATABASES['default']['ENGINE'], 'ABORT: Not using PostgreSQL!'
-   with connection.cursor() as c: c.execute('SELECT current_database(), current_user;'); print('✓ Connected to:', c.fetchone())
-   "
+```bash
+cd /var/www/myKampus
 
-   # Apply migrations safely
-   python manage.py migrate --noinput
-   python manage.py collectstatic --noinput
+# 1. Create a timestamped database backup before any code change
+sudo -u postgres pg_dump -d mykampus_db -F c -b -v -f /var/backups/mykampus_predeploy_$(date +%Y%m%d_%H%M%S).dump
 
-   # Zero-downtime Gunicorn graceful reload
-   sudo systemctl reload mykampus-backend
+# 2. Pull latest code
+git pull origin production
 
-   # Rebuild frontend
-   cd ../frontend
-   npm run build
-   pm2 reload ciu-frontend
-   ```
+# 3. Backend update
+cd /var/www/myKampus/backend
+source venv/bin/activate
+pip install -r requirements.txt
+pip install gunicorn gevent psycogreen psutil
 
-4. **Verify Live Health**:
-   * Inspect `https://examiner.ciu.ac.ug/api/health/`.
-   * Confirm `"status": "healthy"`, `"database": "connected"`, and database latency `< 5ms`.
+# 4. Verify existing database connection
+python -c "
+import os, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings'); django.setup()
+from django.conf import settings; from django.db import connection
+assert 'postgresql' in settings.DATABASES['default']['ENGINE'], 'ABORT: Not using PostgreSQL!'
+with connection.cursor() as c:
+    c.execute('SELECT current_database(), current_user;')
+    print('✓ Connected to:', c.fetchone())
+"
 
-5. **Deactivate Notice**:
-   * Return to **Admin Dashboard -> System Update Notice**.
-   * Click **Reset / Turn Off** and save.
-   * Portal immediately resumes normal sign-ins.
+# 5. Non-destructive database migrations & static assets collection
+python manage.py migrate --noinput
+python manage.py collectstatic --noinput
+
+# 6. Ensure directory permissions
+sudo chown -R www-data:www-data /var/www/myKampus/backend/media /var/www/myKampus/backend/staticfiles /var/log/myKampus
+sudo chmod -R 775 /var/www/myKampus/backend/media /var/www/myKampus/backend/staticfiles
+
+# 7. Graceful reload of Gunicorn (zero dropped requests)
+sudo systemctl reload mykampus-backend
+
+# 8. Frontend rebuild and PM2 reload
+cd /var/www/myKampus/frontend
+npm ci --omit=dev
+npm run build
+cp -r public .next/standalone/
+mkdir -p .next/standalone/.next
+cp -r .next/static .next/standalone/.next/
+
+pm2 reload mykampus-frontend
+```
+
+### Step 4: Verify Live Health
+Execute health check curl:
+```bash
+curl -s https://examiner.ciu.ac.ug/api/health/ | jq .
+```
+Expected output:
+```json
+{
+  "status": "healthy",
+  "database": "connected",
+  "response_time_ms": 1.45
+}
+```
+
+### Step 5: Deactivate Notice
+1. Return to **Admin Dashboard -> System Update Notice**.
+2. Click **Reset / Turn Off** and save.
+3. System resumes normal student operations.
+
+---
+
+## 10. Automated Zero-Downtime Deployment Script (`deploy.sh`)
+
+Save this production deployment script as `/var/www/myKampus/deploy.sh` and make it executable (`chmod +x /var/www/myKampus/deploy.sh`):
+
+```bash
+#!/usr/bin/env bash
+# ==============================================================================
+# MyKampus CIU Portal - Zero-Downtime Production Deployment Script
+# Working Directory: /var/www/myKampus
+# ==============================================================================
+set -euo pipefail
+
+BASE_DIR="/var/www/myKampus"
+BACKEND_DIR="${BASE_DIR}/backend"
+FRONTEND_DIR="${BASE_DIR}/frontend"
+LOG_DIR="/var/log/myKampus"
+BACKUP_DIR="/var/backups"
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+
+echo "=================================================================="
+echo "🚀 STARTING MYKAMPUS ZERO-DOWNTIME DEPLOYMENT: ${TIMESTAMP}"
+echo "=================================================================="
+
+# 1. Create essential directories
+sudo mkdir -p "${LOG_DIR}" "${BACKUP_DIR}" "${BACKEND_DIR}/media" "${BACKEND_DIR}/staticfiles"
+sudo chown -R www-data:www-data "${LOG_DIR}" "${BACKEND_DIR}/media" "${BACKEND_DIR}/staticfiles"
+
+# 2. Database Backup
+echo "📦 Backing up existing PostgreSQL database..."
+sudo -u postgres pg_dump -d mykampus_db -F c -b -v -f "${BACKUP_DIR}/mykampus_db_${TIMESTAMP}.dump"
+echo "✓ Database backup saved to ${BACKUP_DIR}/mykampus_db_${TIMESTAMP}.dump"
+
+# 3. Pull latest Git updates
+echo "📥 Pulling latest git updates..."
+cd "${BASE_DIR}"
+git pull origin production
+
+# 4. Backend Dependencies & Environment Verification
+echo "🐍 Updating Python backend environment..."
+cd "${BACKEND_DIR}"
+source venv/bin/activate
+pip install -q -r requirements.txt
+pip install -q gunicorn gevent psycogreen psutil
+
+# 5. Database Connection Audit
+echo "🔍 Auditing live database connection..."
+python -c "
+import os, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings'); django.setup()
+from django.conf import settings; from django.db import connection
+assert 'postgresql' in settings.DATABASES['default']['ENGINE'], 'CRITICAL: Engine is not PostgreSQL!'
+with connection.cursor() as c:
+    c.execute('SELECT current_database(), current_user;')
+    db, user = c.fetchone()
+    print(f'✓ Verified DB: {db} as {user}')
+"
+
+# 6. Database Migrations & Static Files
+echo "🗄️ Running migrations..."
+python manage.py migrate --noinput
+echo "🎨 Collecting static assets..."
+python manage.py collectstatic --noinput
+
+# 7. Reload Backend Service Gracefully
+echo "🔄 Reloading Gunicorn backend workers..."
+sudo systemctl reload mykampus-backend
+
+# 8. Frontend Build & Reload
+echo "⚛️ Building Next.js frontend standalone bundle..."
+cd "${FRONTEND_DIR}"
+npm ci --omit=dev
+npm run build
+cp -r public .next/standalone/
+mkdir -p .next/standalone/.next
+cp -r .next/static .next/standalone/.next/
+
+echo "🔄 Reloading PM2 frontend cluster..."
+pm2 reload mykampus-frontend || pm2 start ecosystem.config.cjs
+
+# 9. Verify System Health
+echo "🩺 Verifying endpoint health..."
+sleep 2
+HEALTH_STATUS=$(curl -k -s https://127.0.0.1/api/health/ || true)
+echo "Health Response: ${HEALTH_STATUS}"
+
+echo "=================================================================="
+echo "✅ MYKAMPUS DEPLOYMENT COMPLETED SUCCESSFULLY!"
+echo "=================================================================="
+```
