@@ -159,6 +159,7 @@ export default function TestPortalPage() {
   const [passPercentage, setPassPercentage] = useState(50);
   const [allowedAttempts, setAllowedAttempts] = useState(1);
   const [yearOfStudy, setYearOfStudy] = useState(0); // 0 = All Years, 1-4 = Year X
+  const [targetYears, setTargetYears] = useState([]);
   const [description, setDescription] = useState('');
   const [scheduledStart, setScheduledStart] = useState('');
   const [dueDate, setDueDate] = useState('');
