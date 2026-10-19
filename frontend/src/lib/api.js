@@ -1,17 +1,55 @@
 export function getApiBaseUrl() {
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '');
-  }
   if (typeof window !== 'undefined') {
     const { hostname, origin } = window.location;
+    // In browser on a hosted domain or remote IP (not localhost / 127.0.0.1)
     if (hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
+      // If NEXT_PUBLIC_API_URL is set to an external/remote domain (not localhost), use it
+      if (process.env.NEXT_PUBLIC_API_URL && !process.env.NEXT_PUBLIC_API_URL.includes('localhost') && !process.env.NEXT_PUBLIC_API_URL.includes('127.0.0.1')) {
+        return process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '');
+      }
+      // Otherwise in hosted production, route via the reverse proxy at origin/api
       return `${origin}/api`;
     }
+  }
+
+  // Local development fallback
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL.replace(/\/$/, '');
   }
   return 'http://localhost:8000/api';
 }
 
 export const API_BASE_URL = getApiBaseUrl();
+
+/**
+ * Format raw HTML error pages (e.g. from Nginx 502/504) into clean human-readable text
+ */
+function cleanErrorMessage(rawText, status) {
+  if (!rawText || typeof rawText !== 'string') {
+    if (status === 504) return 'Gateway Timeout (504): The server took too long to respond under high load. Please retry in a moment.';
+    if (status === 502) return 'Bad Gateway (502): The backend application server is momentarily restarting or updating. Please retry shortly.';
+    if (status === 503) return 'Service Unavailable (503): High traffic or scheduled maintenance. Please retry in a few moments.';
+    return `Server Error (${status || 'Unknown'}). Please try again.`;
+  }
+
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('<html') || trimmed.startsWith('<!DOCTYPE') || trimmed.includes('<body')) {
+    const titleMatch = trimmed.match(/<title>(.*?)<\/title>/i);
+    const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '';
+    if (status === 504 || title.toLowerCase().includes('timeout')) {
+      return 'Gateway Timeout (504): The server took too long to respond under heavy load. Please retry in a moment.';
+    }
+    if (status === 502 || title.toLowerCase().includes('bad gateway')) {
+      return 'Bad Gateway (502): The backend application server is momentarily restarting or updating. Please retry shortly.';
+    }
+    if (status === 503) {
+      return 'Service Unavailable (503): High traffic or scheduled maintenance. Please retry in a moment.';
+    }
+    return title ? `${title} (${status})` : `Server Error (${status}). Please try again shortly.`;
+  }
+
+  return trimmed;
+}
 
 export async function apiRequest(endpoint, options = {}) {
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
@@ -42,47 +80,113 @@ export async function apiRequest(endpoint, options = {}) {
     }
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  const method = (options.method || 'GET').toUpperCase();
+  const maxRetries = options.retries !== undefined ? options.retries : (method === 'GET' ? 2 : 0);
+  const timeoutMs = options.timeout || (isFormData ? 90000 : 25000);
 
-  const text = await response.text();
-  let data = null;
-  if (text) {
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeoutTimer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+
+    // Merge consumer signal if passed
+    if (options.signal) {
+      options.signal.addEventListener('abort', () => controller.abort());
+    }
+
     try {
-      data = JSON.parse(text);
-    } catch (e) {
-      data = { detail: text };
-    }
-  }
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        signal: controller.signal,
+      });
 
-  if (!response.ok) {
-    let errorMessage = 'Request failed';
-    if (data?.detail) {
-      errorMessage = Array.isArray(data.detail) ? data.detail.join(' ') : data.detail;
-    } else if (data?.message) {
-      errorMessage = Array.isArray(data.message) ? data.message.join(' ') : data.message;
-    } else if (data?.non_field_errors) {
-      errorMessage = Array.isArray(data.non_field_errors) ? data.non_field_errors.join(' ') : data.non_field_errors;
-    } else if (typeof data === 'object' && data !== null) {
-      const values = Object.values(data).flat();
-      errorMessage = values.length ? values.join(' ') : JSON.stringify(data);
-    }
+      clearTimeout(timeoutTimer);
 
-    if (response.status === 401 && typeof window !== 'undefined') {
-      if (!endpoint.includes('/auth/login/')) {
-        localStorage.removeItem('ciu_tokens');
-        localStorage.removeItem('ciu_user');
-        if (errorMessage.toLowerCase().includes('session') || errorMessage.toLowerCase().includes('device')) {
-          sessionStorage.setItem('ciu_session_termination_reason', errorMessage);
+      const text = await response.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch (e) {
+          data = { detail: text };
         }
       }
+
+      if (!response.ok) {
+        // Handle transient 502/503/504 retries for idempotent GET requests
+        if ([502, 503, 504].includes(response.status) && attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, 600 * (attempt + 1)));
+          continue;
+        }
+
+        let errorMessage = 'Request failed';
+        if (data?.detail) {
+          errorMessage = Array.isArray(data.detail) ? data.detail.join(' ') : cleanErrorMessage(data.detail, response.status);
+        } else if (data?.message) {
+          errorMessage = Array.isArray(data.message) ? data.message.join(' ') : cleanErrorMessage(data.message, response.status);
+        } else if (data?.non_field_errors) {
+          errorMessage = Array.isArray(data.non_field_errors) ? data.non_field_errors.join(' ') : data.non_field_errors;
+        } else if (typeof data === 'object' && data !== null) {
+          const values = Object.values(data).flat();
+          errorMessage = values.length ? values.join(' ') : JSON.stringify(data);
+        } else {
+          errorMessage = cleanErrorMessage(text, response.status);
+        }
+
+        if (response.status === 401 && typeof window !== 'undefined') {
+          if (!endpoint.includes('/auth/login/')) {
+            localStorage.removeItem('ciu_tokens');
+            localStorage.removeItem('ciu_user');
+            if (errorMessage.toLowerCase().includes('session') || errorMessage.toLowerCase().includes('device')) {
+              sessionStorage.setItem('ciu_session_termination_reason', errorMessage);
+            }
+          }
+        }
+
+        if ([502, 503, 504].includes(response.status) && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ciu:network-alert', {
+            detail: { status: response.status, message: errorMessage, isTimeout: response.status === 504 }
+          }));
+        }
+
+        throw new Error(errorMessage);
+      }
+
+      return data;
+    } catch (err) {
+      clearTimeout(timeoutTimer);
+
+      const isAbort = err.name === 'AbortError' || err.message?.includes('aborted');
+      const isNetworkErr = err.name === 'TypeError' || err.message?.includes('Failed to fetch') || err.message?.includes('NetworkError');
+
+      if ((isAbort || isNetworkErr) && attempt < maxRetries) {
+        await new Promise(r => setTimeout(r, 600 * (attempt + 1)));
+        continue;
+      }
+
+      let formattedMessage = err.message || 'Request failed';
+      if (isAbort) {
+        formattedMessage = 'Request Timeout (Gateway / Connection): The server took longer than expected to respond under heavy traffic. Please retry.';
+      } else if (isNetworkErr) {
+        formattedMessage = 'Network Connection Error: Unable to reach the server. Please check your internet connectivity or retry.';
+      }
+
+      if ((isAbort || isNetworkErr) && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ciu:network-alert', {
+          detail: { status: isAbort ? 504 : 0, message: formattedMessage, isTimeout: isAbort }
+        }));
+      }
+
+      lastError = new Error(formattedMessage);
+      break;
     }
-    throw new Error(errorMessage);
   }
 
-  return data;
+  throw lastError || new Error('Request could not be completed.');
 }
 
 export const api = {
@@ -104,6 +208,23 @@ export const api = {
   }),
   delete: (endpoint, options) => apiRequest(endpoint, { method: 'DELETE', ...options }),
 };
+
+// System Notice API Helpers
+export async function getSystemNotice() {
+  try {
+    return await api.get('/system-notice/', { retries: 1 });
+  } catch (e) {
+    return { is_active: false };
+  }
+}
+
+export async function updateSystemNotice(payload) {
+  return await api.post('/system-notice/', payload);
+}
+
+export async function checkSystemHealth() {
+  return await api.get('/health/', { timeout: 8000, retries: 1 });
+}
 
 export function formatUgandanTime(dateString) {
   if (!dateString) return 'Open Anytime';

@@ -155,6 +155,19 @@ export default function AdminPage() {
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [loadingInvites, setLoadingInvites] = useState(false);
 
+  // System Notice & Pre-Login Maintenance Broadcast State
+  const [noticeData, setNoticeData] = useState(null);
+  const [noticeActive, setNoticeActive] = useState(false);
+  const [noticeTitle, setNoticeTitle] = useState('System Update in Progress');
+  const [noticeMessage, setNoticeMessage] = useState(
+    'The myKampus portal is currently undergoing scheduled system updates and maintenance. You may experience brief intermittent connectivity. All exam and test submissions are safely preserved.'
+  );
+  const [noticeType, setNoticeType] = useState('warning');
+  const [noticeBlocking, setNoticeBlocking] = useState(false);
+  const [savingNotice, setSavingNotice] = useState(false);
+  const [noticeSuccessMsg, setNoticeSuccessMsg] = useState('');
+  const [noticeErrorMsg, setNoticeErrorMsg] = useState('');
+
   // Cleared Faculty Data & API Stream Segment Filter
   const [clearedFacultyData, setClearedFacultyData] = useState(null);
   const [loadingCleared, setLoadingCleared] = useState(false);
@@ -240,18 +253,27 @@ export default function AdminPage() {
   async function loadAdminData() {
     try {
       setLoading(true);
-      const [usersData, facsData, crsData, unitsData, procData] = await Promise.all([
+      const [usersData, facsData, crsData, unitsData, procData, noticeRes] = await Promise.all([
         api.get('/admin/users/').catch(() => []),
         api.get('/faculties/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
-        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true }))
+        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true })),
+        api.get('/system-notice/').catch(() => null)
       ]);
       setUsers(Array.isArray(usersData) ? usersData : (usersData?.results || []));
       setFaculties(Array.isArray(facsData) ? facsData : (facsData?.results || []));
       setCourses(Array.isArray(crsData) ? crsData : (crsData?.results || []));
       setCourseUnits(Array.isArray(unitsData) ? unitsData : (unitsData?.results || []));
       setProctoringSetting(procData || { is_proctoring_enabled: true });
+      if (noticeRes) {
+        setNoticeData(noticeRes);
+        setNoticeActive(Boolean(noticeRes.is_active));
+        if (noticeRes.title) setNoticeTitle(noticeRes.title);
+        if (noticeRes.message) setNoticeMessage(noticeRes.message);
+        if (noticeRes.notice_type) setNoticeType(noticeRes.notice_type);
+        setNoticeBlocking(Boolean(noticeRes.is_blocking));
+      }
     } catch (err) {
       setErrorMsg('Failed to load admin resources.');
     } finally {
@@ -292,6 +314,64 @@ export default function AdminPage() {
       loadTemporaryClearances();
     }
   }, [activeTab]);
+
+  const handleSaveNotice = async (overrideData = null) => {
+    setSavingNotice(true);
+    setNoticeSuccessMsg('');
+    setNoticeErrorMsg('');
+    try {
+      const payload = overrideData || {
+        is_active: noticeActive,
+        title: noticeTitle.trim() || 'System Update in Progress',
+        message: noticeMessage.trim(),
+        notice_type: noticeType,
+        is_blocking: noticeBlocking
+      };
+      const res = await api.post('/system-notice/', payload);
+      setNoticeData(res);
+      setNoticeActive(Boolean(res.is_active));
+      setNoticeTitle(res.title);
+      setNoticeMessage(res.message);
+      setNoticeType(res.notice_type);
+      setNoticeBlocking(Boolean(res.is_blocking));
+      setNoticeSuccessMsg(
+        res.is_active
+          ? `📢 System Update Notice ACTIVATED & broadcast to all login portals (${res.notice_type.toUpperCase()})!`
+          : '✓ System Notice deactivated. Normal portal operations resumed.'
+      );
+    } catch (err) {
+      setNoticeErrorMsg(err.message || 'Failed to save system notice.');
+    } finally {
+      setSavingNotice(false);
+    }
+  };
+
+  const applyNoticePreset = (presetKey) => {
+    setNoticeSuccessMsg('');
+    setNoticeErrorMsg('');
+    if (presetKey === 'quick_update') {
+      setNoticeActive(true);
+      setNoticeTitle('System Update in Progress');
+      setNoticeMessage('The myKampus portal is currently undergoing scheduled platform updates and performance optimizations. Some pages may take a few moments to load. All ongoing exam and test submissions are safely preserved.');
+      setNoticeType('warning');
+      setNoticeBlocking(false);
+    } else if (presetKey === 'db_maintenance') {
+      setNoticeActive(true);
+      setNoticeTitle('Database Maintenance Underway');
+      setNoticeMessage('Routine database indexing and maintenance is currently in progress. Portal services will remain accessible with potential momentary delays.');
+      setNoticeType('warning');
+      setNoticeBlocking(false);
+    } else if (presetKey === 'lockout') {
+      setNoticeActive(true);
+      setNoticeTitle('Critical System Maintenance - Logins Restricted');
+      setNoticeMessage('The portal is currently undergoing essential infrastructure upgrades. Regular student and staff logins are temporarily paused to protect data integrity. We will be back online shortly.');
+      setNoticeType('critical');
+      setNoticeBlocking(true);
+    } else if (presetKey === 'off') {
+      setNoticeActive(false);
+      setNoticeBlocking(false);
+    }
+  };
 
   const loadTemporaryClearances = async () => {
     setLoadingTempClearances(true);
@@ -1470,6 +1550,18 @@ export default function AdminPage() {
               className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'logs' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
             >
               🛡️ Audit Logs ({systemLogs.length})
+            </button>
+            <button
+              onClick={() => setActiveTab('system_notice')}
+              className={`pb-3 text-xs font-bold border-b-2 transition-all flex items-center space-x-1.5 ${activeTab === 'system_notice' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+            >
+              <span>📢 System Update Notice</span>
+              {noticeActive && (
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                </span>
+              )}
             </button>
           </>
         )}
@@ -3168,6 +3260,317 @@ export default function AdminPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: SYSTEM UPDATE NOTICE & PRE-LOGIN BROADCAST CONTROL */}
+      {activeTab === 'system_notice' && (
+        <div className="space-y-6 animate-fade-in">
+          {/* Header Card */}
+          <div className="bg-gradient-to-r from-slate-900 via-brand-dark to-slate-900 rounded-2xl p-6 text-white shadow-xl flex flex-wrap items-center justify-between gap-4 border border-white/10">
+            <div>
+              <div className="flex items-center space-x-2 mb-1">
+                <span className="text-xl">📢</span>
+                <h3 className="text-lg font-bold">System Update & Maintenance Broadcast</h3>
+              </div>
+              <p className="text-white/70 text-xs max-w-2xl leading-relaxed">
+                Configure and trigger global announcement banners displayed to students and staff across all login pages before sign-in. Use during platform upgrades, server restarts, or scheduled maintenance windows.
+              </p>
+            </div>
+            <div className="flex items-center space-x-3">
+              <span className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center space-x-2 ${
+                noticeActive
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse'
+                  : 'bg-white/10 text-white/60 border-white/10'
+              }`}>
+                <span className={`h-2 w-2 rounded-full ${noticeActive ? 'bg-amber-400' : 'bg-slate-400'}`}></span>
+                <span>{noticeActive ? 'BROADCAST ACTIVE' : 'INACTIVE / NORMAL'}</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Success / Error alerts */}
+          {noticeSuccessMsg && (
+            <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-2xl text-emerald-800 text-xs font-semibold animate-fade-in flex items-center justify-between">
+              <span>{noticeSuccessMsg}</span>
+              <button onClick={() => setNoticeSuccessMsg('')} className="text-emerald-700 font-bold ml-2 cursor-pointer">✕</button>
+            </div>
+          )}
+          {noticeErrorMsg && (
+            <div className="p-4 bg-red-50 border border-red-300 rounded-2xl text-red-800 text-xs font-semibold animate-fade-in flex items-center justify-between">
+              <span>{noticeErrorMsg}</span>
+              <button onClick={() => setNoticeErrorMsg('')} className="text-red-700 font-bold ml-2 cursor-pointer">✕</button>
+            </div>
+          )}
+
+          {/* Two-Column Grid: Form & Live Preview */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            
+            {/* Configuration Form (7 cols) */}
+            <div className="lg:col-span-7 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <h4 className="text-sm font-bold text-slate-800 uppercase tracking-wider">
+                  🛠️ Notice Parameters & Broadcast State
+                </h4>
+              </div>
+
+              {/* Broadcast Toggle Switch */}
+              <div className="flex items-center justify-between p-4 bg-slate-50 border border-slate-200 rounded-xl">
+                <div>
+                  <label className="text-xs font-bold text-slate-900 block">
+                    Broadcast Notice to Users Before Login
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    When active, this banner is displayed immediately at the top of Student, Staff, and Registration login portals.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNoticeActive(!noticeActive)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    noticeActive ? 'bg-amber-500' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      noticeActive ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Maintenance Lockout Toggle Switch */}
+              <div className="flex items-center justify-between p-4 bg-rose-50/70 border border-rose-200/80 rounded-xl">
+                <div>
+                  <label className="text-xs font-bold text-rose-950 block flex items-center gap-1.5">
+                    <span>🛑 Restrict Logins During Maintenance</span>
+                    <span className="text-[10px] bg-rose-200 text-rose-800 px-1.5 py-0.2 rounded font-extrabold uppercase">Critical</span>
+                  </label>
+                  <p className="text-[11px] text-rose-700/90 mt-0.5">
+                    If enabled, prevents student and lecturer sign-ins while platform updates are applied. System Administrators and Platform Coordinators retain access.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNoticeBlocking(!noticeBlocking)}
+                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                    noticeBlocking ? 'bg-rose-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                      noticeBlocking ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Notice Type Selector */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Notice Severity & Category
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNoticeType('warning')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center cursor-pointer ${
+                      noticeType === 'warning'
+                        ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    ⚠️ Update / Maintenance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNoticeType('critical')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center cursor-pointer ${
+                      noticeType === 'critical'
+                        ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    🚨 Critical Alert
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNoticeType('info')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold transition-all text-center cursor-pointer ${
+                      noticeType === 'info'
+                        ? 'bg-sky-600 text-white border-sky-700 shadow-sm'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    ℹ️ Information
+                  </button>
+                </div>
+              </div>
+
+              {/* Notice Title */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Notice Heading / Title
+                </label>
+                <input
+                  type="text"
+                  value={noticeTitle}
+                  onChange={(e) => setNoticeTitle(e.target.value)}
+                  placeholder="e.g. System Update in Progress"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:ring-2 focus:ring-brand-light/30 transition-all"
+                  required
+                />
+              </div>
+
+              {/* Notice Message */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Message Body (Displayed prominently before login)
+                </label>
+                <textarea
+                  rows={4}
+                  value={noticeMessage}
+                  onChange={(e) => setNoticeMessage(e.target.value)}
+                  placeholder="Describe the update status or maintenance window..."
+                  className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:bg-white focus:ring-2 focus:ring-brand-light/30 transition-all leading-relaxed"
+                  required
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Formatting tip: Line breaks are preserved in the user-facing alert card.
+                </p>
+              </div>
+
+              {/* Quick Presets */}
+              <div>
+                <span className="block text-[10px] font-extrabold uppercase tracking-widest text-slate-400 mb-2">
+                  Quick Action Presets
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => applyNoticePreset('quick_update')}
+                    className="text-[11px] font-bold px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors cursor-pointer"
+                  >
+                    ⚡ Routine 15-Min Update
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticePreset('db_maintenance')}
+                    className="text-[11px] font-bold px-3 py-1.5 rounded-lg bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 transition-colors cursor-pointer"
+                  >
+                    🛠️ Database Maintenance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticePreset('lockout')}
+                    className="text-[11px] font-bold px-3 py-1.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 transition-colors cursor-pointer"
+                  >
+                    🛑 Full Maintenance Lockout
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyNoticePreset('off')}
+                    className="text-[11px] font-bold px-3 py-1.5 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 transition-colors cursor-pointer"
+                  >
+                    ⚪ Reset / Turn Off
+                  </button>
+                </div>
+              </div>
+
+              {/* Save / Broadcast Button */}
+              <div className="pt-2">
+                <button
+                  type="button"
+                  disabled={savingNotice}
+                  onClick={() => handleSaveNotice()}
+                  className="w-full py-3 px-6 bg-gradient-to-r from-brand-dark via-emerald-800 to-brand-dark text-white text-xs font-bold rounded-xl shadow-lg hover:shadow-xl hover:opacity-95 transition-all cursor-pointer flex items-center justify-center space-x-2"
+                >
+                  {savingNotice ? (
+                    <>
+                      <span className="animate-spin text-sm">⏳</span>
+                      <span>Broadcasting Notice...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>📡</span>
+                      <span>{noticeActive ? 'Save & Broadcast Notice to Portals' : 'Save Notice Settings (Currently Inactive)'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Live Visual Preview (5 cols) */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="bg-slate-900 rounded-2xl p-6 text-white shadow-xl border border-slate-800 space-y-4">
+                <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span>Live User Preview</span>
+                  </h4>
+                  <span className="text-[10px] text-white/50 font-mono">Real-time simulation</span>
+                </div>
+
+                <p className="text-[11px] text-white/60 leading-relaxed">
+                  This preview renders the notification banner exactly as students, staff, and applicants will see it above the login box:
+                </p>
+
+                {/* Simulated Login Box & Banner */}
+                <div className="p-4 rounded-xl bg-slate-950/80 border border-white/10 space-y-3">
+                  {noticeActive ? (
+                    <div className={`rounded-xl p-4 border text-xs ${
+                      noticeType === 'critical'
+                        ? 'bg-rose-950/90 border-rose-500/50 text-rose-100'
+                        : noticeType === 'info'
+                        ? 'bg-sky-950/90 border-sky-500/50 text-sky-100'
+                        : 'bg-amber-950/90 border-amber-500/50 text-amber-100'
+                    }`}>
+                      <div className="flex items-start space-x-2.5">
+                        <span className="text-lg">
+                          {noticeType === 'critical' ? '🚨' : noticeType === 'info' ? 'ℹ️' : '⚠️'}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 mb-1">
+                            <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-white/10">
+                              {noticeType === 'critical' ? 'Restricted' : noticeType === 'info' ? 'Announcement' : 'System Updating'}
+                            </span>
+                            {noticeBlocking && (
+                              <span className="text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-red-500/20 text-red-300">
+                                Logins Locked
+                              </span>
+                            )}
+                          </div>
+                          <h5 className="font-bold text-xs text-white">
+                            {noticeTitle || 'System Update in Progress'}
+                          </h5>
+                          <p className="text-[11px] opacity-90 mt-1 whitespace-pre-line leading-relaxed">
+                            {noticeMessage || 'No message configured.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-6 rounded-xl border border-dashed border-white/20 text-center text-white/40 text-xs">
+                      <span>⚪ Notice is currently INACTIVE. No banner will be displayed to users.</span>
+                    </div>
+                  )}
+
+                  {/* Mock form fields */}
+                  <div className="opacity-40 pointer-events-none space-y-2 pt-2">
+                    <div className="h-7 bg-white/10 rounded-lg"></div>
+                    <div className="h-7 bg-white/10 rounded-lg"></div>
+                    <div className="h-8 bg-brand-light/30 rounded-lg"></div>
+                  </div>
+                </div>
+
+                <div className="pt-2 text-[10px] text-white/40 border-t border-white/5 space-y-1">
+                  <p>• Polled dynamically every 45s on login pages without requiring manual browser refresh.</p>
+                  <p>• Also appears inside the authenticated dashboard layout if active.</p>
+                </div>
+              </div>
+            </div>
+
           </div>
         </div>
       )}

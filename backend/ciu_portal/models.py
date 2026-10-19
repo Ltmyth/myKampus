@@ -455,6 +455,25 @@ class ProctoringSetting(models.Model):
     def __str__(self):
         return f"Proctoring Active: {self.is_proctoring_enabled}"
 
+class SystemNoticeSetting(models.Model):
+    NOTICE_TYPE_CHOICES = (
+        ('warning', 'Update / Maintenance in Progress'),
+        ('info', 'General Notice / Information'),
+        ('critical', 'Critical Maintenance (Access Restricted)'),
+    )
+    is_active = models.BooleanField(default=False, help_text="Broadcast system update notice before login")
+    title = models.CharField(max_length=255, default="System Update in Progress", blank=True)
+    message = models.TextField(default="The myKampus portal is currently undergoing scheduled system updates and maintenance. You may experience brief intermittent connectivity. All exam and test submissions are safely preserved.", blank=True)
+    notice_type = models.CharField(max_length=20, choices=NOTICE_TYPE_CHOICES, default='warning')
+    is_blocking = models.BooleanField(default=False, help_text="Block regular student and staff logins while maintenance is underway")
+    start_time = models.DateTimeField(null=True, blank=True)
+    end_time = models.DateTimeField(null=True, blank=True)
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"System Notice: {self.title} (Active: {self.is_active})"
+
 def log_system_event(user, action, level='INFO', details='', ip_address=None):
     try:
         SystemLog.objects.create(

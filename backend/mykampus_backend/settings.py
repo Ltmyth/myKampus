@@ -15,11 +15,25 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = 'django-insecure-e0=x0ac25p21jxo+#ufdtn-)8lgon*js4fbor6rg!t7o9ghsfk'
 DEBUG = False
 ALLOWED_HOSTS = ['*']
-# 2. Trusted origins for CSRF security over HTTPS
+# 2. Trusted origins for CSRF security over HTTPS and local/hosted setups
 CSRF_TRUSTED_ORIGINS = [
     'https://examiner.ciu.ac.ug',
     'http://examiner.ciu.ac.ug',
+    'https://mykampus.ciu.ac.ug',
+    'http://mykampus.ciu.ac.ug',
+    'https://*.ciu.ac.ug',
+    'http://*.ciu.ac.ug',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:8000',
+    'http://127.0.0.1:8000',
 ]
+extra_csrf = os.getenv('CSRF_TRUSTED_ORIGINS', '')
+if extra_csrf:
+    for origin in extra_csrf.split(','):
+        cleaned = origin.strip()
+        if cleaned and cleaned not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(cleaned)
 # 3. Tell Django to trust Nginx reverse proxy headers for HTTPS detection
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 USE_X_FORWARDED_HOST = True

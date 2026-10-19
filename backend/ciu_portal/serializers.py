@@ -3,7 +3,7 @@ from rest_framework import serializers
 from .models import (
     User, Faculty, Invitation, Course, CourseUnit, Application, Exam, Question, ExamAttempt, 
     Test, TestQuestion, TestAttempt, ClassContent, AttendanceSession, AttendanceRecord,
-    ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting,
+    ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting, SystemNoticeSetting,
     TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot
 )
 
@@ -1000,6 +1000,16 @@ class ProctoringSettingSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProctoringSetting
+        fields = '__all__'
+
+class SystemNoticeSettingSerializer(serializers.ModelSerializer):
+    title = serializers.CharField(required=False, allow_blank=True, default="System Update in Progress")
+    message = serializers.CharField(required=False, allow_blank=True, default="")
+    updated_by_name = serializers.CharField(source='updated_by.get_full_name', read_only=True, allow_null=True)
+    updated_by_username = serializers.CharField(source='updated_by.username', read_only=True, allow_null=True)
+
+    class Meta:
+        model = SystemNoticeSetting
         fields = '__all__'
 
 

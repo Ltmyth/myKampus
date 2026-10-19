@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import SystemNoticeBanner from '@/components/SystemNoticeBanner';
 
 export default function DashboardLayout({ children }) {
   const { user, loading, logout } = useAuth();
@@ -467,6 +468,7 @@ export default function DashboardLayout({ children }) {
 
         {/* Page Content */}
         <main className="flex-1 p-6 md:p-8 overflow-y-auto custom-scrollbar">
+          <SystemNoticeBanner variant="dashboard" />
           {children}
         </main>
       </div>

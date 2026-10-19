@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import Link from 'next/link';
+import SystemNoticeBanner from '@/components/SystemNoticeBanner';
 
 export default function LoginPage() {
   const { register } = useAuth();
@@ -113,6 +114,9 @@ export default function LoginPage() {
       <div className="absolute inset-0 opacity-5 pointer-events-none" style={{ backgroundImage: 'radial-gradient(circle at 2px 2px, white 1px, transparent 0)', backgroundSize: '32px 32px' }}></div>
       
       <div className="relative w-full max-w-xl animate-slide-up space-y-6">
+        {/* Pre-login System Update / Maintenance Notice */}
+        <SystemNoticeBanner />
+
         {/* Header */}
         <div className="bg-white rounded-2xl shadow-2xl overflow-hidden border border-white/10 p-8 text-center">
           <div className="flex justify-center mb-3">

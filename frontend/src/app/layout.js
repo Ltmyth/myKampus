@@ -1,5 +1,6 @@
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
+import NetworkStatusNotifier from "@/components/NetworkStatusNotifier";
 
 export const metadata = {
   title: "My Kampus Portal",
@@ -14,6 +15,7 @@ export default function RootLayout({ children }) {
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full bg-slate-50 text-slate-900 custom-scrollbar selection:bg-brand-emerald/30 selection:text-brand-dark flex flex-col">
         <AuthProvider>
+          <NetworkStatusNotifier />
           {children}
         </AuthProvider>
       </body>

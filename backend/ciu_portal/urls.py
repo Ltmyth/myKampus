@@ -8,7 +8,7 @@ from .views import (
     ClassContentViewSet, AttendanceSessionViewSet, ReportsViewSet,
     ClassTimetableViewSet, ExamTimetableViewSet, SystemLogViewSet, ProctoringSettingViewSet,
     TemporaryClearanceViewSet, QuestionBankViewSet, QuestionBankItemViewSet, ProctoringMonitorViewSet,
-    TestQuestionViewSet, QuestionViewSet, DashboardOverviewView
+    TestQuestionViewSet, QuestionViewSet, DashboardOverviewView, SystemNoticeView, HealthCheckView
 )
 
 router = DefaultRouter()
@@ -44,6 +44,8 @@ urlpatterns = [
     path('auth/change_password/', ChangePasswordView.as_view(), name='auth_change_password'),
     path('auth/verify_password/', VerifyPasswordView.as_view(), name='auth_verify_password'),
     path('server-time/', ServerTimeView.as_view(), name='server_time'),
+    path('system-notice/', SystemNoticeView.as_view(), name='system_notice'),
+    path('health/', HealthCheckView.as_view(), name='health_check'),
     path('dashboard/overview/', DashboardOverviewView.as_view(), name='dashboard_overview'),
     path('auth/change-password/', ChangePasswordView.as_view()),
     path('change-password/', ChangePasswordView.as_view()),

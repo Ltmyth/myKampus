@@ -5,6 +5,7 @@ import random
 from django.db import models
 from django.utils import timezone
 from django.http import HttpResponse
+from django.conf import settings
 from rest_framework import viewsets, status, permissions, generics, serializers
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -15,7 +16,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView
 from .models import (
     User, Faculty, Invitation, Course, CourseUnit, Application, Exam, Question, 
     ExamAttempt, Test, TestQuestion, TestAttempt, ClassContent, AttendanceSession, AttendanceRecord,
-    ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting, log_system_event,
+    ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting, SystemNoticeSetting, log_system_event,
     TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot
 )
 from .serializers import (
@@ -26,6 +27,7 @@ from .serializers import (
     TestSerializer, TestQuestionLecturerSerializer, TestQuestionStudentSerializer, TestAttemptSerializer,
     ClassContentSerializer, AttendanceSessionSerializer, AttendanceRecordSerializer,
     ClassTimetableSerializer, ExamTimetableSerializer, SystemLogSerializer, ProctoringSettingSerializer,
+    SystemNoticeSettingSerializer,
     TemporaryClearanceSerializer, QuestionBankSerializer, QuestionBankItemSerializer, ProctorSnapshotSerializer
 )
 
@@ -90,6 +92,18 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
                 raise serializers.ValidationError({
                     "detail": f"Account Suspended: This account ({user_obj.username}) has been suspended by the System Administrator. Access is temporarily revoked."
                 })
+            try:
+                notice = SystemNoticeSetting.objects.first()
+                if notice and notice.is_active and notice.is_blocking:
+                    if user_obj.role not in ['admin', 'platform_coordinator']:
+                        raise serializers.ValidationError({
+                            "detail": f"System Maintenance in Progress: {notice.message or 'The portal is currently undergoing critical updates and is temporarily closed for regular sign-in. Please try again shortly.'}"
+                        })
+            except serializers.ValidationError:
+                raise
+            except Exception:
+                pass
+
             if user_obj.role == 'student':
                 student_reg = (user_obj.reg_number or user_obj.registration_number or '').upper()
                 norm_student_reg = clean_norm(student_reg)
@@ -6148,6 +6162,72 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
             'detail': f"Global live assessment proctoring system {'ACTIVATED' if setting.is_proctoring_enabled else 'DEACTIVATED'}.",
             'is_proctoring_enabled': setting.is_proctoring_enabled
         })
+
+
+# 17b. Pre-login System Notice & Maintenance Setting API
+class SystemNoticeView(APIView):
+    """
+    Public GET endpoint to view active system update notices before login.
+    Authenticated POST/PATCH endpoint for Admins & Platform Coordinators to update/toggle.
+    """
+    def get_permissions(self):
+        if self.request.method == 'GET':
+            return [permissions.AllowAny()]
+        return [permissions.IsAuthenticated(), (IsAdmin | IsPlatformCoordinator)()]
+
+    def get(self, request):
+        setting, _ = SystemNoticeSetting.objects.get_or_create(id=1)
+        serializer = SystemNoticeSettingSerializer(setting)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        setting, _ = SystemNoticeSetting.objects.get_or_create(id=1)
+        serializer = SystemNoticeSettingSerializer(setting, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save(updated_by=request.user)
+            log_system_event(
+                request.user, 
+                f"SYSTEM_NOTICE_UPDATED: Active={setting.is_active}, Type={setting.notice_type}", 
+                level='AUDIT',
+                details=f"Title: {setting.title} | Blocking: {setting.is_blocking}"
+            )
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def patch(self, request):
+        return self.post(request)
+
+
+# 17c. High-Availability Health Check & Gateway Ping API
+class HealthCheckView(APIView):
+    """
+    Lightweight health check endpoint for reverse proxies (Nginx), load balancers,
+    and uptime monitoring services to verify system status, database connectivity, and Ugandan time.
+    """
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request):
+        from django.db import connection
+        db_ok = True
+        db_latency_ms = None
+        t0 = timezone.now()
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                cursor.fetchone()
+            db_latency_ms = round((timezone.now() - t0).total_seconds() * 1000, 2)
+        except Exception:
+            db_ok = False
+
+        status_code = status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+        return Response({
+            'status': 'healthy' if db_ok else 'unhealthy',
+            'database': 'connected' if db_ok else 'disconnected',
+            'db_latency_ms': db_latency_ms,
+            'server_time_eat': timezone.now().strftime('%Y-%m-%d %H:%M:%S %Z'),
+            'portal_version': '1.2.0',
+            'environment': 'development' if settings.DEBUG else 'production'
+        }, status=status_code)
 
 
 # 18. Temporary Clearance Management ViewSet
