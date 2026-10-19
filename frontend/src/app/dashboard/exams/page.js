@@ -156,6 +156,7 @@ export default function ExamsPage() {
   const [targetCourseIds, setTargetCourseIds] = useState([]);
   const [targetYears, setTargetYears] = useState([]);
   const [selectedCourseUnit, setSelectedCourseUnit] = useState('');
+  const [unitSearchQuery, setUnitSearchQuery] = useState('');
   const [targetCourseUnitIds, setTargetCourseUnitIds] = useState([]);
   const [duration, setDuration] = useState(60);
   const [examYearOfStudy, setExamYearOfStudy] = useState(0); // 0 = All Years, 1-4 = Year X
@@ -256,6 +257,7 @@ export default function ExamsPage() {
   const [examTxtText, setExamTxtText] = useState('');
   const [examTxtTitle, setExamTxtTitle] = useState('');
   const [examTxtCourseUnit, setExamTxtCourseUnit] = useState('');
+  const [examTxtUnitSearchQuery, setExamTxtUnitSearchQuery] = useState('');
   const [examTxtDuration, setExamTxtDuration] = useState(120);
   const [examTxtType, setExamTxtType] = useState('final');
   const [examTxtScheduledStart, setExamTxtScheduledStart] = useState('');
@@ -422,6 +424,9 @@ export default function ExamsPage() {
     ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
     : courses;
 
+  const studentYear = user?.year_of_study || 1;
+  const studentSem = user?.semester || 1;
+
   const assignedCourseUnits = isLecturer
     ? courseUnits.filter(u =>
         u.lecturer_details?.some(l => l.id === user.id) ||
@@ -430,7 +435,25 @@ export default function ExamsPage() {
       )
     : isAdmin
     ? courseUnits
+    : user?.role === 'student'
+    ? courseUnits.filter(u =>
+        (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course) &&
+        (u.year_of_study === studentYear || u.year_of_study === 0 || !u.year_of_study) &&
+        (u.semester === studentSem || u.semester === 0 || !u.semester)
+      )
     : courseUnits.filter(u => (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course));
+
+  const filteredAssignedCourseUnits = assignedCourseUnits.filter(u => {
+    if (!unitSearchQuery.trim()) return true;
+    const q = unitSearchQuery.toLowerCase().trim();
+    return (u.code || '').toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q);
+  });
+
+  const filteredTxtCourseUnits = assignedCourseUnits.filter(u => {
+    if (!examTxtUnitSearchQuery.trim()) return true;
+    const q = examTxtUnitSearchQuery.toLowerCase().trim();
+    return (u.code || '').toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q);
+  });
 
   const scopedFaculties = isLecturer
     ? faculties.filter(f =>
@@ -1409,8 +1432,9 @@ ANSWER: C`;
                             <table className="w-full text-left text-xs border-collapse">
                               <thead>
                                 <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-semibold">
-                                  <th className="px-4 py-3">Exam Title & Unit</th>
-                                  <th className="px-3 py-3">Program & Faculty</th>
+                                  <th className="px-4 py-3">Exam Name & Type</th>
+                                  <th className="px-3 py-3">Course Unit</th>
+                                  <th className="px-3 py-3 text-center">Semester & Year</th>
                                   <th className="px-3 py-3">Schedule (EAT)</th>
                                   <th className="px-3 py-3 text-center">Duration</th>
                                   <th className="px-3 py-3 text-center">Questions</th>
@@ -1439,24 +1463,61 @@ ANSWER: C`;
                                           <div className="space-y-0.5">
                                             <div className="flex items-center space-x-1.5">
                                               <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                                {examItem.course_code}
+                                                {examItem.exam_type ? examItem.exam_type.replace('_', ' ') : 'Final'}
                                               </span>
+                                              {examItem.is_special && (
+                                                <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                                                  ⭐ SPECIAL
+                                                </span>
+                                              )}
                                               <span className="font-extrabold text-slate-900 leading-tight block">
                                                 {examItem.title}
                                               </span>
                                             </div>
                                             <span className="text-[11px] text-slate-500 block">
-                                              Unit: <strong className="text-slate-700">{examItem.course_unit_name || examItem.course_code}</strong> · Lecturer: <strong className="text-slate-700">{examItem.lecturer_name || 'Assigned Lecturer'}</strong>
+                                              Lecturer: <strong className="text-slate-700">{examItem.lecturer_name || 'Assigned Lecturer'}</strong>
                                             </span>
                                           </div>
                                         </td>
                                         <td className="px-3 py-3">
-                                          <span className="font-mono font-bold text-brand-dark block">
-                                            [{examItem.course_code}]
-                                          </span>
-                                          <span className="text-[11px] text-slate-600 truncate max-w-[150px] block">
-                                            Faculty: {examItem.faculty_code || 'General'}
-                                          </span>
+                                          {examItem.course_unit_name ? (
+                                            <div className="space-y-0.5">
+                                              <span className="font-mono font-black text-xs text-brand-dark block">
+                                                [{examItem.course_unit_code || examItem.course_code}]
+                                              </span>
+                                              <span className="text-xs font-bold text-slate-800 block leading-tight">
+                                                {examItem.course_unit_name}
+                                              </span>
+                                              <span className="text-[10.5px] text-slate-500 block truncate max-w-[170px]">
+                                                Prog: [{examItem.course_code}] {examItem.course_name}
+                                              </span>
+                                            </div>
+                                          ) : (
+                                            <div className="space-y-0.5">
+                                              <span className="font-mono font-bold text-brand-dark block">
+                                                [{examItem.course_code}]
+                                              </span>
+                                              <span className="text-xs font-semibold text-slate-800 block truncate max-w-[170px]">
+                                                {examItem.course_name}
+                                              </span>
+                                              <span className="text-[10px] text-slate-400 italic block">Faculty: {examItem.faculty_code || 'General'}</span>
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="px-3 py-3 text-center">
+                                          <div className="flex flex-col items-center gap-1">
+                                            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-blue-50 text-blue-800 border border-blue-200 block whitespace-nowrap">
+                                              {examItem.semester === 1 ? 'Semester 1' : examItem.semester === 2 ? 'Semester 2' : (examItem.course_unit_semester === 1 ? 'Semester 1' : examItem.course_unit_semester === 2 ? 'Semester 2' : 'All Semesters')}
+                                            </span>
+                                            <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 block whitespace-nowrap">
+                                              {examItem.year_of_study ? `Year ${examItem.year_of_study}` : (examItem.course_unit_year ? `Year ${examItem.course_unit_year}` : 'All Years')}
+                                            </span>
+                                            {examItem.academic_year && examItem.academic_year !== 'All' && (
+                                              <span className="text-[9.5px] text-slate-500 font-semibold">
+                                                {examItem.academic_year}
+                                              </span>
+                                            )}
+                                          </div>
                                         </td>
                                         <td className="px-3 py-3 text-[11px]">
                                           <div className="space-y-1">
@@ -1488,7 +1549,7 @@ ANSWER: C`;
                                               </span>
                                             ) : (
                                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 block">
-                                                ⏳ Pending Review
+                                                ⏳ Pending
                                               </span>
                                             )}
                                             {myAttempt ? (
@@ -1568,15 +1629,18 @@ ANSWER: C`;
                                       {/* Expand / Preview Drawer */}
                                       {isExpanded && (
                                         <tr className="bg-slate-50/70 border-b border-emerald-100 animate-fade-in">
-                                          <td colSpan={7} className="px-6 py-4">
+                                          <td colSpan={8} className="px-6 py-4">
                                             <div className="bg-white rounded-2xl p-4 border border-emerald-200/80 shadow-xs space-y-3 text-xs">
                                               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 pb-2">
                                                 <div>
                                                   <h5 className="font-extrabold text-slate-900 text-sm">
                                                     {examItem.title}
                                                   </h5>
-                                                  <p className="text-slate-500 text-[11px]">
-                                                    Unit: [{examItem.course_code}] {examItem.course_unit_name || examItem.course_code}
+                                                  <p className="text-slate-600 text-[11px] font-medium">
+                                                    Course Unit: <strong className="text-brand-dark">[{examItem.course_unit_code || examItem.course_code}]</strong> {examItem.course_unit_name || examItem.course_name}
+                                                  </p>
+                                                  <p className="text-slate-500 text-[10.5px]">
+                                                    Semester: {examItem.semester === 1 ? 'Semester 1' : examItem.semester === 2 ? 'Semester 2' : 'All Semesters'} · Year: {examItem.year_of_study ? `Year ${examItem.year_of_study}` : (examItem.course_unit_year ? `Year ${examItem.course_unit_year}` : 'All Years')} · Academic Year: {examItem.academic_year || 'Current'}
                                                   </p>
                                                 </div>
                                                 <span className="px-2.5 py-1 rounded-xl text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -1721,8 +1785,9 @@ ANSWER: C`;
                                 />
                               </th>
                             )}
-                            <th className="px-4 py-3">Exam Title & Unit</th>
-                            <th className="px-3 py-3">Course & Faculty</th>
+                            <th className="px-4 py-3">Exam Name & Type</th>
+                            <th className="px-3 py-3">Course Unit</th>
+                            <th className="px-3 py-3 text-center">Semester & Year</th>
                             <th className="px-3 py-3">Schedule (EAT)</th>
                             <th className="px-3 py-3 text-center">Duration</th>
                             <th className="px-3 py-3 text-center">Questions</th>
@@ -1765,16 +1830,8 @@ ANSWER: C`;
                                     <div className="space-y-0.5">
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                          {examItem.course_code}
+                                          {examItem.exam_type ? examItem.exam_type.replace('_', ' ') : 'Final'}
                                         </span>
-                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-50 text-purple-800 border border-purple-200">
-                                          {examItem.semester === 1 ? 'Sem 1' : examItem.semester === 2 ? 'Sem 2' : 'All Sems'}
-                                        </span>
-                                        {examItem.academic_year && examItem.academic_year !== 'All' && (
-                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
-                                            {examItem.academic_year}
-                                          </span>
-                                        )}
                                         {examItem.is_special && (
                                           <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1 shadow-xs" title={`Special Assessment restricted to ${examItem.special_students?.length || 0} designated student(s)`}>
                                             ⭐ SPECIAL ({examItem.special_students?.length || 0})
@@ -1785,17 +1842,54 @@ ANSWER: C`;
                                         </span>
                                       </div>
                                       <span className="text-[11px] text-slate-500 block">
-                                        Unit: <strong className="text-slate-700">{examItem.course_unit_name || examItem.course_code}</strong> · Lecturer: <strong className="text-slate-700">{examItem.lecturer_name || 'Unassigned'}</strong>
+                                        Lecturer: <strong className="text-slate-700">{examItem.lecturer_name || 'Unassigned'}</strong>
                                       </span>
                                     </div>
                                   </td>
                                   <td className="px-3 py-3">
-                                    <span className="font-mono font-bold text-brand-dark block">
-                                      [{examItem.course_code}]
-                                    </span>
-                                    <span className="text-[11px] text-slate-600 truncate max-w-[160px] block">
-                                      Faculty: {examItem.faculty_code || 'General'}
-                                    </span>
+                                    {examItem.course_unit_name ? (
+                                      <div className="space-y-0.5">
+                                        <span className="font-mono font-black text-xs text-brand-dark block">
+                                          [{examItem.course_unit_code || examItem.course_code}]
+                                        </span>
+                                        <span className="text-xs font-bold text-slate-800 block leading-tight">
+                                          {examItem.course_unit_name}
+                                        </span>
+                                        <span className="text-[10.5px] text-slate-500 block truncate max-w-[170px]">
+                                          Prog: [{examItem.course_code}] {examItem.course_name}
+                                        </span>
+                                        {examItem.additional_course_unit_details?.length > 0 && (
+                                          <span className="text-[9.5px] text-indigo-700 font-semibold block">
+                                            +{examItem.additional_course_unit_details.length} additional unit(s)
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="space-y-0.5">
+                                        <span className="font-mono font-bold text-brand-dark block">
+                                          [{examItem.course_code}]
+                                        </span>
+                                        <span className="text-xs font-semibold text-slate-800 block truncate max-w-[170px]">
+                                          {examItem.course_name}
+                                        </span>
+                                        <span className="text-[10px] text-slate-400 italic block">Faculty: {examItem.faculty_code || 'General'}</span>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-3 text-center">
+                                    <div className="flex flex-col items-center gap-1">
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-blue-50 text-blue-800 border border-blue-200 block whitespace-nowrap">
+                                        {examItem.semester === 1 ? 'Semester 1' : examItem.semester === 2 ? 'Semester 2' : (examItem.course_unit_semester === 1 ? 'Semester 1' : examItem.course_unit_semester === 2 ? 'Semester 2' : 'All Semesters')}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200 block whitespace-nowrap">
+                                        {examItem.year_of_study ? `Year ${examItem.year_of_study}` : (examItem.course_unit_year ? `Year ${examItem.course_unit_year}` : 'All Years')}
+                                      </span>
+                                      {examItem.academic_year && examItem.academic_year !== 'All' && (
+                                        <span className="text-[9.5px] text-slate-500 font-semibold">
+                                          {examItem.academic_year}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="px-3 py-3 text-[11px]">
                                     <div className="space-y-1">
@@ -1957,7 +2051,7 @@ ANSWER: C`;
                                 {/* Expand / Preview Drawer */}
                                 {isExpanded && (
                                   <tr className="bg-slate-50/70 border-b border-emerald-100 animate-fade-in">
-                                    <td colSpan={!isExecutiveReadOnly ? 8 : 7} className="px-6 py-4">
+                                    <td colSpan={!isExecutiveReadOnly ? 9 : 8} className="px-6 py-4">
                                       <div className="bg-white rounded-2xl p-4 border border-emerald-200/80 shadow-xs space-y-3 text-xs">
                                         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 pb-2.5">
                                           <div className="space-y-0.5">
@@ -1967,8 +2061,11 @@ ANSWER: C`;
                                                 {examItem.questions_count} Questions · {examSubmissionsCount} Submissions
                                               </span>
                                             </h5>
-                                            <p className="text-slate-500 text-[11px]">
-                                              Course Unit: [{examItem.course_code}] {examItem.course_unit_name || examItem.course_code} · Faculty: {examItem.faculty_code || 'N/A'}
+                                            <p className="text-slate-600 text-[11px] font-semibold">
+                                              Course Unit: <strong className="text-brand-dark">[{examItem.course_unit_code || examItem.course_code}]</strong> {examItem.course_unit_name || examItem.course_name}
+                                            </p>
+                                            <p className="text-slate-500 text-[10.5px]">
+                                              Semester: {examItem.semester === 1 ? 'Semester 1' : examItem.semester === 2 ? 'Semester 2' : 'All Semesters'} · Year: {examItem.year_of_study ? `Year ${examItem.year_of_study}` : (examItem.course_unit_year ? `Year ${examItem.course_unit_year}` : 'All Years')} · Academic Year: {examItem.academic_year || 'Current'} · Faculty: {examItem.faculty_code || 'N/A'}
                                             </p>
                                           </div>
                                           <div className="flex items-center space-x-1.5 shrink-0">
@@ -2077,17 +2174,40 @@ ANSWER: C`;
                 </div>
                 <form onSubmit={handleCreateExam} className="space-y-3">
                   <div>
-                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Select Course Unit *</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-slate-700 uppercase">Select Course Unit *</label>
+                      {unitSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setUnitSearchQuery('')}
+                          className="text-[10px] text-brand-dark hover:underline font-bold cursor-pointer"
+                        >
+                          Clear Filter ({filteredAssignedCourseUnits.length} found)
+                        </button>
+                      )}
+                    </div>
+                    <div className="mb-1.5 relative">
+                      <input
+                        type="text"
+                        value={unitSearchQuery}
+                        onChange={(e) => setUnitSearchQuery(e.target.value)}
+                        placeholder="🔍 Filter units by code or name..."
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:ring-1 focus:ring-brand-light focus:border-brand-light shadow-2xs"
+                      />
+                    </div>
                     <select
                       value={selectedCourseUnit}
                       onChange={(e) => handleSelectCourseUnit(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-brand-light"
                     >
                       <option value="">{isAdmin ? '-- All Course Units (System Admin Default) --' : '-- Select Assigned Course Unit --'}</option>
-                      {assignedCourseUnits.map((u) => (
-                        <option key={u.id} value={u.id}>[{u.code}] {u.name} (Year {u.year_of_study || 1})</option>
+                      {filteredAssignedCourseUnits.map((u) => (
+                        <option key={u.id} value={u.id}>[{u.code}] {u.name} (Year {u.year_of_study || 1}, Sem {u.semester || 1})</option>
                       ))}
                     </select>
+                    {unitSearchQuery && filteredAssignedCourseUnits.length === 0 && (
+                      <p className="text-[10.5px] text-amber-700 mt-1 italic font-medium">No course units match &quot;{unitSearchQuery}&quot;.</p>
+                    )}
                   </div>
 
                   {assignedCourseUnits.length > 1 && (
@@ -2096,7 +2216,7 @@ ANSWER: C`;
                         Additional Assigned Units (Cross-Unit Setting)
                       </label>
                       <div className="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 bg-slate-50 space-y-1 text-xs">
-                        {assignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).map((u) => (
+                        {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).map((u) => (
                           <label key={u.id} className="flex items-center space-x-2 font-medium text-slate-800 cursor-pointer">
                             <input
                               type="checkbox"
@@ -2111,9 +2231,12 @@ ANSWER: C`;
                               }}
                               className="rounded text-brand-light focus:ring-brand-light"
                             />
-                            <span>[{u.code}] {u.name}</span>
+                            <span>[{u.code}] {u.name} (Yr {u.year_of_study || 1}, Sem {u.semester || 1})</span>
                           </label>
                         ))}
+                        {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).length === 0 && (
+                          <p className="text-[10px] text-slate-400 italic">No additional units match filter.</p>
+                        )}
                       </div>
                     </div>
                   )}
@@ -3602,7 +3725,17 @@ ANSWER: C`;
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Target Course Unit *</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase">Target Course Unit *</label>
+                        <span className="text-[10px] text-slate-400 font-semibold">{filteredTxtCourseUnits.length} available</span>
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="🔍 Filter unit name / code..."
+                        value={examTxtUnitSearchQuery}
+                        onChange={(e) => setExamTxtUnitSearchQuery(e.target.value)}
+                        className="w-full px-2 py-1 mb-1 bg-white border border-slate-200 rounded text-[11px] placeholder:text-slate-400 focus:ring-1 focus:ring-brand-light"
+                      />
                       <select
                         value={examTxtCourseUnit}
                         onChange={(e) => setExamTxtCourseUnit(e.target.value)}
@@ -3610,7 +3743,7 @@ ANSWER: C`;
                         required
                       >
                         <option value="">-- Select Course Unit --</option>
-                        {assignedCourseUnits.map(u => (
+                        {filteredTxtCourseUnits.map(u => (
                           <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
                         ))}
                       </select>

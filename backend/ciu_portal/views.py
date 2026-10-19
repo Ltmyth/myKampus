@@ -244,7 +244,8 @@ def get_user_assigned_faculties(user):
             models.Q(id=user.faculty_id) |
             models.Q(assigned_lecturers=user) |
             models.Q(courses__units__lecturers=user) |
-            models.Q(courses__assigned_students=user)
+            models.Q(courses__assigned_students=user) |
+            models.Q(courses__in=user.assigned_courses.all())
         ).distinct()
         return facs
 
@@ -271,6 +272,61 @@ def get_user_assigned_faculties(user):
 
     return facs
 
+def get_user_scoped_courses(user):
+    if not user or not user.is_authenticated:
+        return Course.objects.none()
+    if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc']:
+        return Course.objects.all()
+    if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        assigned_facs = get_user_assigned_faculties(user)
+        return Course.objects.filter(faculty__in=assigned_facs).distinct()
+    if user.role == 'lecturer':
+        assigned_facs = get_user_assigned_faculties(user)
+        assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
+        return Course.objects.filter(
+            models.Q(faculty__in=assigned_facs) |
+            models.Q(units__lecturers=user) |
+            models.Q(id__in=assigned_course_ids)
+        ).distinct()
+    if user.role == 'student':
+        assigned = Course.objects.filter(
+            models.Q(assigned_students=user) |
+            models.Q(applications__student=user, applications__status='approved')
+        ).distinct()
+        if assigned.exists():
+            return assigned
+        if user.faculty_id:
+            return Course.objects.filter(faculty_id=user.faculty_id).distinct()
+        return Course.objects.none()
+    return Course.objects.all()
+
+def get_user_scoped_course_units(user):
+    if not user or not user.is_authenticated:
+        return CourseUnit.objects.none()
+    if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc']:
+        return CourseUnit.objects.all()
+    if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        assigned_facs = get_user_assigned_faculties(user)
+        return CourseUnit.objects.filter(course__faculty__in=assigned_facs).distinct()
+    if user.role == 'lecturer':
+        assigned_facs = get_user_assigned_faculties(user)
+        assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
+        return CourseUnit.objects.filter(
+            models.Q(lecturers=user) |
+            models.Q(course__faculty__in=assigned_facs) |
+            models.Q(course__id__in=assigned_course_ids)
+        ).distinct()
+    if user.role == 'student':
+        student_courses = get_user_scoped_courses(user)
+        student_year = getattr(user, 'year_of_study', 1) or 1
+        student_sem = getattr(user, 'semester', 1) or 1
+        return CourseUnit.objects.filter(course__in=student_courses).filter(
+            models.Q(year_of_study=student_year) | models.Q(year_of_study=0)
+        ).filter(
+            models.Q(semester=student_sem) | models.Q(semester=0)
+        ).distinct()
+    return CourseUnit.objects.all()
+
 class DashboardOverviewView(APIView):
     """
     High-performance pre-aggregated overview endpoint.
@@ -283,26 +339,10 @@ class DashboardOverviewView(APIView):
         user = request.user
         assigned_facs = get_user_assigned_faculties(user)
 
-        # Scoped Courses
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
-            courses_qs = Course.objects.filter(faculty__in=assigned_facs)
-        elif user.role == 'lecturer':
-            courses_qs = Course.objects.filter(
-                models.Q(faculty__in=assigned_facs) |
-                models.Q(units__lecturers=user) |
-                models.Q(id__in=user.assigned_courses.values_list('id', flat=True))
-            )
-            if assigned_facs.exists():
-                courses_qs = courses_qs.filter(faculty__in=assigned_facs)
-            courses_qs = courses_qs.distinct()
-        elif user.role == 'student':
-            courses_qs = Course.objects.filter(
-                models.Q(assigned_students=user) | models.Q(applications__student=user, applications__status='approved')
-            ).distinct()
-            if not courses_qs.exists() and assigned_facs.exists():
-                courses_qs = Course.objects.filter(faculty__in=assigned_facs).distinct()
-        else:
-            courses_qs = Course.objects.all()
+        # Scoped Courses and Course Units
+        courses_qs = get_user_scoped_courses(user)
+        course_units_qs = get_user_scoped_course_units(user)
+        course_units_count = course_units_qs.count()
 
         # Scoped Exams
         if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
@@ -467,6 +507,7 @@ class DashboardOverviewView(APIView):
         return Response({
             'stats': {
                 'courses': courses_count,
+                'courseUnits': course_units_count,
                 'exams': exams_count,
                 'tests': tests_count,
                 'classTimetables': class_tt_count,
@@ -2645,31 +2686,7 @@ class CourseViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user or not user.is_authenticated:
             return Course.objects.none()
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
-            assigned_facs = get_user_assigned_faculties(user)
-            qs = Course.objects.filter(faculty__in=assigned_facs)
-        elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
-            qs = Course.objects.filter(
-                models.Q(faculty__in=assigned_facs) |
-                models.Q(units__lecturers=user) |
-                models.Q(id__in=user.assigned_courses.values_list('id', flat=True))
-            ).distinct()
-        elif user.role == 'student':
-            assigned_facs = get_user_assigned_faculties(user)
-            assigned_courses_qs = Course.objects.filter(
-                models.Q(assigned_students=user) | models.Q(applications__student=user, applications__status='approved')
-            ).distinct()
-            if assigned_courses_qs.exists():
-                qs = assigned_courses_qs
-            elif assigned_facs.exists():
-                qs = Course.objects.filter(faculty__in=assigned_facs).distinct()
-            elif user.faculty_id:
-                qs = Course.objects.filter(faculty_id=user.faculty_id).distinct()
-            else:
-                qs = Course.objects.none()
-        else:
-            qs = Course.objects.all()
+        qs = get_user_scoped_courses(user)
 
         faculty_param = self.request.query_params.get('faculty')
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
@@ -2928,33 +2945,7 @@ class CourseUnitViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user or not user.is_authenticated:
             return CourseUnit.objects.none()
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
-            assigned_facs = get_user_assigned_faculties(user)
-            qs = CourseUnit.objects.filter(course__faculty__in=assigned_facs)
-        elif user.role == 'student':
-            if user.assigned_courses.exists():
-                student_courses = Course.objects.filter(
-                    models.Q(assigned_students=user) |
-                    models.Q(applications__student=user, applications__status='approved')
-                ).distinct()
-            elif user.faculty_id:
-                student_courses = Course.objects.filter(
-                    models.Q(faculty_id=user.faculty_id) |
-                    models.Q(applications__student=user, applications__status='approved')
-                ).distinct()
-            else:
-                student_courses = Course.objects.none()
-            qs = CourseUnit.objects.filter(course__in=student_courses)
-        elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
-            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
-            qs = CourseUnit.objects.filter(
-                models.Q(lecturers=user) |
-                models.Q(course__faculty__in=assigned_facs) |
-                models.Q(course__id__in=assigned_course_ids)
-            ).distinct()
-        else:
-            qs = CourseUnit.objects.all()
+        qs = get_user_scoped_course_units(user)
 
         faculty_param = self.request.query_params.get('faculty')
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
@@ -2994,6 +2985,21 @@ class CourseUnitViewSet(viewsets.ModelViewSet):
                     models.Q(lecturers__first_name__icontains=str(lecturer_param).strip()) |
                     models.Q(lecturers__last_name__icontains=str(lecturer_param).strip())
                 )
+        search_param = self.request.query_params.get('search') or self.request.query_params.get('q') or self.request.query_params.get('unit_name')
+        if search_param and str(search_param).strip():
+            clean_s = str(search_param).strip()
+            qs = qs.filter(
+                models.Q(name__icontains=clean_s) |
+                models.Q(code__icontains=clean_s)
+            )
+
+        name_param = self.request.query_params.get('name')
+        if name_param and str(name_param).strip():
+            qs = qs.filter(name__icontains=str(name_param).strip())
+
+        code_param = self.request.query_params.get('code')
+        if code_param and str(code_param).strip():
+            qs = qs.filter(code__icontains=str(code_param).strip())
 
         return qs.select_related('course', 'course__faculty').prefetch_related('lecturers').order_by('year_of_study', 'semester', 'code')
 
@@ -3477,7 +3483,8 @@ class ApplicationViewSet(viewsets.ModelViewSet):
         elif user.role in ['admin', 'dvc', 'vc', 'registrar']:
             return Application.objects.all().order_by('-applied_at')
         elif user.role == 'lecturer':
-            return Application.objects.filter(course__units__lecturers=user).distinct().order_by('-applied_at')
+            lecturer_courses = get_user_scoped_courses(user)
+            return Application.objects.filter(course__in=lecturer_courses).distinct().order_by('-applied_at')
         return Application.objects.filter(student=user).order_by('-applied_at')
 
     def perform_create(self, serializer):
@@ -3571,12 +3578,7 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(additional_course_units__course__faculty__in=assigned_facs)
             ).distinct().order_by('-created_at')
         elif user.role == 'student':
-            student_courses = Course.objects.filter(
-                models.Q(assigned_students=user) |
-                models.Q(applications__student=user, applications__status='approved') |
-                (models.Q(faculty=user.faculty) if user.faculty else models.Q()) |
-                (models.Q(faculty__in=user.assigned_faculties.all()) if user.assigned_faculties.exists() else models.Q())
-            ).distinct()
+            student_courses = get_user_scoped_courses(user)
             student_year = getattr(user, 'year_of_study', 1) or 1
             student_sem = getattr(user, 'semester', 1) or 1
             student_acad = getattr(user, 'academic_year', '2026/2027') or '2026/2027'
@@ -4516,12 +4518,7 @@ class TestViewSet(viewsets.ModelViewSet):
                 models.Q(additional_course_units__course__faculty__in=assigned_facs)
             ).distinct().order_by('-created_at')
         elif user.role == 'student':
-            student_courses = Course.objects.filter(
-                models.Q(assigned_students=user) |
-                models.Q(applications__student=user, applications__status='approved') |
-                (models.Q(faculty=user.faculty) if user.faculty else models.Q()) |
-                (models.Q(faculty__in=user.assigned_faculties.all()) if user.assigned_faculties.exists() else models.Q())
-            ).distinct()
+            student_courses = get_user_scoped_courses(user)
             student_year = getattr(user, 'year_of_study', 1) or 1
             student_sem = getattr(user, 'semester', 1) or 1
             student_acad = getattr(user, 'academic_year', '2026/2027') or '2026/2027'
@@ -5515,19 +5512,13 @@ class ClassContentViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return ClassContent.objects.none()
         if user.role == 'student':
-            student_courses = Course.objects.none()
-            if user.assigned_courses.exists():
-                student_courses = user.assigned_courses.all()
-            elif user.faculty_id:
-                student_courses = Course.objects.filter(
-                    models.Q(faculty_id=user.faculty_id) |
-                    models.Q(applications__student=user, applications__status='approved')
-                ).distinct()
+            student_courses = get_user_scoped_courses(user)
             qs = ClassContent.objects.filter(course__in=student_courses)
         elif user.role == 'lecturer':
+            lecturer_courses = get_user_scoped_courses(user)
             qs = ClassContent.objects.filter(
                 models.Q(lecturer=user) |
-                models.Q(course__units__lecturers=user)
+                models.Q(course__in=lecturer_courses)
             ).distinct()
         elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
@@ -5553,7 +5544,8 @@ class ClassContentViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if user.role == 'lecturer':
             course = serializer.validated_data.get('course')
-            if course and not course.units.filter(lecturers=user).exists():
+            lecturer_courses = get_user_scoped_courses(user)
+            if course and course not in lecturer_courses:
                 raise serializers.ValidationError({"detail": "Permission Denied: You can only upload resources for your assigned courses."})
         content = serializer.save(lecturer=user)
         log_system_event(user, f"Class Content Uploaded: {content.title} ({content.course.code})", level="INFO")
@@ -5567,14 +5559,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return AttendanceSession.objects.none()
         if user.role == 'student':
-            student_courses = Course.objects.none()
-            if user.assigned_courses.exists():
-                student_courses = user.assigned_courses.all()
-            elif user.faculty_id:
-                student_courses = Course.objects.filter(
-                    models.Q(faculty_id=user.faculty_id) |
-                    models.Q(applications__student=user, applications__status='approved')
-                ).distinct()
+            student_courses = get_user_scoped_courses(user)
             return AttendanceSession.objects.filter(is_active=True, course__in=student_courses).order_by('-created_at')
         elif user.role == 'lecturer':
             return AttendanceSession.objects.filter(lecturer=user).order_by('-created_at')
@@ -5979,13 +5964,7 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
 
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
-            if user.assigned_courses.exists():
-                student_courses = user.assigned_courses.all()
-            else:
-                student_courses = Course.objects.filter(
-                    models.Q(applications__student=user, applications__status='approved') |
-                    (models.Q(faculty=user.faculty) if user.faculty else models.Q())
-                ).distinct()
+            student_courses = get_user_scoped_courses(user)
             qs = qs.filter(course__in=student_courses).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
             if course_id:
                 qs = qs.filter(course_id=course_id)
@@ -6043,13 +6022,7 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
 
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
-            if user.assigned_courses.exists():
-                student_courses = user.assigned_courses.all()
-            else:
-                student_courses = Course.objects.filter(
-                    models.Q(applications__student=user, applications__status='approved') |
-                    (models.Q(faculty=user.faculty) if user.faculty else models.Q())
-                ).distinct()
+            student_courses = get_user_scoped_courses(user)
             qs = qs.filter(course__in=student_courses).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
             if course_id:
                 qs = qs.filter(course_id=course_id)
