@@ -8,8 +8,23 @@ from pathlib import Path
 from datetime import timedelta
 import os
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Auto-load environment variables from .env file if present (preserves existing env vars)
+_env_file = BASE_DIR / '.env'
+if _env_file.exists():
+    try:
+        with open(_env_file, 'r', encoding='utf-8') as _f:
+            for _line in _f:
+                _line = _line.strip()
+                if _line and not _line.startswith('#') and '=' in _line:
+                    _k, _v = _line.split('=', 1)
+                    _k = _k.strip()
+                    _v = _v.strip().strip("'").strip('"')
+                    if _k and _k not in os.environ:
+                        os.environ[_k] = _v
+    except Exception:
+        pass
 
 # Quick-start development settings - unsuitable for production
 SECRET_KEY = 'django-insecure-e0=x0ac25p21jxo+#ufdtn-)8lgon*js4fbor6rg!t7o9ghsfk'
@@ -107,6 +122,10 @@ if use_sqlite or not has_postgres:
         }
     }
 else:
+    db_port = os.getenv('DB_PORT', '5432')
+    # Transaction-mode connection poolers (PgBouncer port 6432) require CONN_MAX_AGE = 0
+    # Direct PostgreSQL connections (port 5432) use 600s persistent pooling
+    default_conn_age = '0' if db_port == '6432' else '600'
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
@@ -114,10 +133,10 @@ else:
             'USER': os.getenv('DB_USER', 'mykampus_user'),
             'PASSWORD': os.getenv('DB_PASSWORD', 'examiner@c1u'),
             'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-            'PORT': os.getenv('DB_PORT', '5432'),
+            'PORT': db_port,
 
-            # ⚡ SQL Performance Tuning: Reuse database connections across HTTP requests (Connection Pooling)
-            'CONN_MAX_AGE': 600,  # 10 minutes connection persistence
+            # ⚡ SQL Performance Tuning: Reuse database connections across HTTP requests
+            'CONN_MAX_AGE': int(os.getenv('CONN_MAX_AGE', default_conn_age)),
             'CONN_HEALTH_CHECKS': True,
         }
     }

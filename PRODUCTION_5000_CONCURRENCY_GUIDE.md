@@ -309,19 +309,303 @@ WantedBy=multi-user.target
 
 ---
 
-## 5. PostgreSQL & PgBouncer Database Connection Pooling
+## 5. PostgreSQL Database: Connecting to Existing Database & High-Concurrency Tuning
+
+When deploying the portal to the production server (e.g. `ciu@102.34.27.136`), the most critical requirement is ensuring that the **existing PostgreSQL database** containing live students, academic programs, courses, exams, and test papers is correctly identified, permissions are established, and Django connects directly to it without data loss or falling back to SQLite.
+
+---
+
+### 5.1 Critical Prerequisites & Preventing the "Silent SQLite Fallback"
+
+In `backend/mykampus_backend/settings.py`, Django dynamically checks for the PostgreSQL database adapter (`psycopg2` or `psycopg`). If this driver is missing or if `USE_SQLITE=True`, Django **silently falls back to a blank `db.sqlite3`** database.
+
+> [!CAUTION]
+> **Always ensure `psycopg2-binary` is installed in the production virtualenv!**  
+> If `psycopg2-binary` is missing, Gunicorn will start with a brand new, empty SQLite database, giving the impression that all student records, faculties, and exams have vanished!
+
+Ensure `psycopg2-binary` is installed inside `/var/www/mykampus/backend/venv`:
+```bash
+cd /var/www/mykampus/backend
+source venv/bin/activate
+pip install psycopg2-binary>=2.9.9
+```
+
+Verify that Django detects PostgreSQL:
+```bash
+python -c "
+import os, django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings')
+django.setup()
+from django.conf import settings
+print('Configured Engine:', settings.DATABASES['default']['ENGINE'])
+assert 'postgresql' in settings.DATABASES['default']['ENGINE'], 'CRITICAL ERROR: Django is still in SQLite mode!'
+print('✓ PostgreSQL driver verified.')
+"
+```
+
+---
+
+### 5.2 Discovering the Existing PostgreSQL Database on the Server
+
+When SSH'd into the production server (`ssh ciu@102.34.27.136`), verify the existing PostgreSQL service, databases, and schemas:
+
+#### Step 1: Verify PostgreSQL is Active
+```bash
+sudo systemctl status postgresql
+```
+
+#### Step 2: List All Existing Databases
+```bash
+sudo -u postgres psql -c "\l"
+```
+Look for the existing database name in the output (standard name: `mykampus_db`, `examiner_db`, or `ciu_portal`).
+
+#### Step 3: Inspect Existing Tables & Record Counts
+Verify that the existing database contains live university data:
+```bash
+sudo -u postgres psql -d mykampus_db -c "\dt"
+```
+Check table row counts to confirm existing records:
+```bash
+sudo -u postgres psql -d mykampus_db -c "
+SELECT 'Users' as Entity, count(*) as Records FROM ciu_portal_user
+UNION ALL
+SELECT 'Courses', count(*) FROM ciu_portal_course
+UNION ALL
+SELECT 'Course Units', count(*) FROM ciu_portal_courseunit
+UNION ALL
+SELECT 'Exams', count(*) FROM ciu_portal_exam
+UNION ALL
+SELECT 'Tests', count(*) FROM ciu_portal_test;
+"
+```
+
+---
+
+### 5.3 Configuring PostgreSQL User Permissions & Authentication
+
+To ensure Django connects without authentication or permission errors (especially on **PostgreSQL 15 and 16**, where `public` schema permissions are restricted by default):
+
+#### Step 1: Create or Update the Application User
+Run `sudo -u postgres psql` and execute the following SQL block:
+```sql
+-- 1. Ensure user exists and has the designated password
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'mykampus_user') THEN
+    CREATE ROLE mykampus_user WITH LOGIN PASSWORD 'examiner@c1u';
+  ELSE
+    ALTER ROLE mykampus_user WITH PASSWORD 'examiner@c1u';
+  END IF;
+END
+$$;
+
+-- 2. Grant role permissions
+ALTER ROLE mykampus_user CREATEDB;
+GRANT ALL PRIVILEGES ON DATABASE mykampus_db TO mykampus_user;
+ALTER DATABASE mykampus_db OWNER TO mykampus_user;
+
+-- 3. Connect to the database and grant public schema permissions (Mandatory for PG 15+)
+\c mykampus_db
+
+GRANT ALL ON SCHEMA public TO mykampus_user;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO mykampus_user;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO mykampus_user;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO mykampus_user;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO mykampus_user;
+```
+
+#### Step 2: Configure Host-Based Authentication (`pg_hba.conf`)
+Ensure that local socket and loopback TCP connections permit password authentication (`md5` or `scram-sha-256`).
+
+1. Locate your active `pg_hba.conf` file:
+   ```bash
+   sudo -u postgres psql -t -P format=unaligned -c "SHOW hba_file;"
+   ```
+   *(Common path: `/etc/postgresql/15/main/pg_hba.conf` or `/etc/postgresql/14/main/pg_hba.conf` or `/etc/postgresql/16/main/pg_hba.conf`)*
+
+2. Open `/etc/postgresql/*/main/pg_hba.conf` in an editor:
+   ```bash
+   sudo nano $(sudo -u postgres psql -t -P format=unaligned -c "SHOW hba_file;")
+   ```
+
+3. Ensure the local connection rules are configured as follows:
+   ```conf
+   # Database administrative login by Unix domain socket
+   local   all             postgres                                peer
+
+   # "local" is for Unix domain socket connections only
+   local   all             all                                     md5
+
+   # IPv4 local connections:
+   host    all             all             127.0.0.1/32            md5
+
+   # IPv6 local connections:
+   host    all             all             ::1/128                 md5
+   ```
+
+4. Reload PostgreSQL:
+   ```bash
+   sudo systemctl restart postgresql
+   ```
+
+---
+
+### 5.4 Backend Environment File Configuration (`/var/www/mykampus/backend/.env`)
+
+Create or update `/var/www/mykampus/backend/.env` with the exact connection parameters:
+
+```ini
+# ==============================================================================
+# MyKampus CIU Portal - Production Backend Environment Configuration
+# ==============================================================================
+DEBUG=False
+SECRET_KEY="django-insecure-e0=x0ac25p21jxo+#ufdtn-)8lgon*js4fbor6rg!t7o9ghsfk"
+ALLOWED_HOSTS="examiner.ciu.ac.ug,mykampus.ciu.ac.ug,127.0.0.1,localhost,102.34.27.136"
+CSRF_TRUSTED_ORIGINS="https://examiner.ciu.ac.ug,https://mykampus.ciu.ac.ug,http://102.34.27.136"
+
+# Explicitly disable SQLite fallback
+USE_SQLITE=False
+
+# Existing PostgreSQL Database Credentials
+DB_NAME=mykampus_db
+DB_USER=mykampus_user
+DB_PASSWORD=examiner@c1u
+DB_HOST=127.0.0.1
+DB_PORT=5432
+
+# Database Connection Persistence
+# 600 seconds (10 min) for direct PostgreSQL; 0 when using PgBouncer on port 6432
+CONN_MAX_AGE=600
+```
+
+Secure the `.env` file so only `www-data` and root can read it:
+```bash
+sudo chown www-data:www-data /var/www/mykampus/backend/.env
+sudo chmod 600 /var/www/mykampus/backend/.env
+```
+
+---
+
+### 5.5 Database Connection & Data Integrity Verification (Mandatory Step)
+
+Before restarting Gunicorn or running migrations, execute this automated audit script from `/var/www/mykampus/backend` to verify that the existing database connects and that existing data is intact:
+
+```bash
+cd /var/www/mykampus/backend
+source venv/bin/activate
+python -c "
+import os, sys, django
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings')
+django.setup()
+from django.conf import settings
+from django.db import connection
+
+print('\n' + '=' * 70)
+print('  CIU MYKAMPUS: PRODUCTION DATABASE CONNECTION AUDIT')
+print('=' * 70)
+
+engine = settings.DATABASES['default']['ENGINE']
+name = settings.DATABASES['default']['NAME']
+user = settings.DATABASES['default']['USER']
+host = settings.DATABASES['default']['HOST']
+port = settings.DATABASES['default']['PORT']
+
+print(f'⚙️  Active Engine:      {engine}')
+print(f'📦 Target Database:    {name}')
+print(f'👤 Database User:      {user}')
+print(f'🌐 Host / Port:        {host}:{port}')
+
+if 'sqlite3' in engine.lower():
+    print('\n❌ CRITICAL FAILURE: Django is connected to SQLite fallback!')
+    print('   Remedy: Ensure psycopg2-binary is installed and USE_SQLITE=False in .env.')
+    sys.exit(1)
+
+try:
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT current_database(), current_user, inet_server_addr(), inet_server_port(), version();')
+        row = cursor.fetchone()
+        print('\n✅ LIVE POSTGRESQL CONNECTION ESTABLISHED:')
+        print(f'   - Connected Database: {row[0]}')
+        print(f'   - Authenticated User: {row[1]}')
+        print(f'   - Server IP Address:  {row[2] or \"127.0.0.1\"}')
+        print(f'   - Server TCP Port:    {row[3] or port}')
+        print(f'   - Engine Version:     {row[4][:40]}...')
+
+    from ciu_portal.models import User, Course, CourseUnit, Exam, Test
+    u_count = User.objects.count()
+    c_count = Course.objects.count()
+    cu_count = CourseUnit.objects.count()
+    e_count = Exam.objects.count()
+    t_count = Test.objects.count()
+
+    print('\n📊 EXISTING DATA IN TARGET DATABASE:')
+    print(f'   - Registered Users:      {u_count:,}')
+    print(f'   - Registered Courses:    {c_count:,}')
+    print(f'   - Course Units:          {cu_count:,}')
+    print(f'   - Scheduled Exams:       {e_count:,}')
+    print(f'   - Test Papers:           {t_count:,}')
+
+    if u_count == 0:
+        print('\n⚠️  WARNING: Connected to PostgreSQL, but 0 users found.')
+        print('   Verify if \"mykampus_db\" is the intended database or if another database name was used.')
+    else:
+        print('\n🚀 SUCCESS: Database connection verified with live academic and examination data!')
+
+    print('=' * 70 + '\n')
+except Exception as exc:
+    print(f'\n❌ FAILED TO CONNECT TO POSTGRESQL: {exc}')
+    print('   Check Section 5.9 Troubleshooting Guide.')
+    sys.exit(1)
+"
+```
+
+---
+
+### 5.6 Safe Database Migrations (Zero Data Loss Protocol)
+
+To apply new schema additions (such as scoping indexes, special accommodations, or system notice fields) to the existing database without risk of data loss:
+
+#### 1. Always Take an Immediate Snapshot Backup First
+```bash
+sudo -u postgres pg_dump -d mykampus_db -F c -b -v -f /var/backups/mykampus_db_pre_deploy_$(date +%Y%m%d_%H%M%S).dump
+```
+
+#### 2. Check Pending Migrations
+```bash
+cd /var/www/mykampus/backend
+source venv/bin/activate
+python manage.py showmigrations
+```
+Confirm that existing migrations are marked `[X]`. Unapplied migrations will be shown as `[ ]`.
+
+#### 3. Apply Migrations Non-Destructively
+```bash
+python manage.py migrate --noinput
+```
+
+> [!TIP]
+> If tables already exist in the database from an earlier setup and Django reports `table already exists`, synchronize the migration history without touching existing tables:
+> ```bash
+> python manage.py migrate --fake-initial
+> ```
+
+---
+
+### 5.7 PgBouncer Connection Pooling (For 5,000+ Concurrency)
 
 PostgreSQL spawns a separate OS process for each connected client, consuming 5–10 MB of RAM per connection. At 5,000 users, direct connections require 30–50 GB of memory solely for connection overhead and result in CPU context thrashing.
 
-**The Solution: PgBouncer in Transaction Pooling Mode.**
-5,000 clients connect to PgBouncer, while PgBouncer maintains only 30–50 active server connections to PostgreSQL.
+**The Solution: PgBouncer in Transaction Pooling Mode.**  
+Thousands of Gunicorn worker threads connect to PgBouncer on port `6432`, while PgBouncer maintains only 30–50 active server connections to PostgreSQL on port `5432`.
 
-### Install & Configure PgBouncer
+#### Step 1: Install PgBouncer
 ```bash
-sudo apt-get install pgbouncer
+sudo apt-get update && sudo apt-get install -y pgbouncer
 ```
 
-### `/etc/pgbouncer/pgbouncer.ini`
+#### Step 2: Configure `/etc/pgbouncer/pgbouncer.ini`
 ```ini
 [databases]
 mykampus_db = host=127.0.0.1 port=5432 dbname=mykampus_db auth_user=postgres
@@ -334,7 +618,7 @@ listen_port = 6432
 auth_type = md5
 auth_file = /etc/pgbouncer/userlist.txt
 
-# Transaction pooling assigns a PostgreSQL connection only during a transaction
+# Transaction pooling assigns a PostgreSQL connection only during an active transaction
 pool_mode = transaction
 
 # Maximum client connections accepted from Gunicorn workers
@@ -352,37 +636,81 @@ client_idle_timeout = 120
 query_timeout = 60
 ```
 
-### Update Django `settings.py` for PgBouncer
-In `backend/mykampus_backend/settings.py`, point the database port to **6432** (PgBouncer) instead of 5432:
-```python
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'mykampus_db'),
-        'USER': os.getenv('DB_USER', 'mykampus_user'),
-        'PASSWORD': os.getenv('DB_PASSWORD', ''),
-        'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-        'PORT': os.getenv('DB_PORT', '6432'),  # 6432 connects through PgBouncer!
-        'CONN_MAX_AGE': 0, # Transaction-mode pooling requires 0
-    }
-}
+#### Step 3: Populate `/etc/pgbouncer/userlist.txt`
+PgBouncer requires the database credentials to authenticate incoming connections. Extract the password hash directly from PostgreSQL:
+```bash
+sudo -u postgres psql -d mykampus_db -t -A -c "
+SELECT concat('\"', usename, '\" \"', passwd, '\"') FROM pg_shadow WHERE usename = 'mykampus_user';
+" | sudo tee /etc/pgbouncer/userlist.txt
+
+sudo chmod 640 /etc/pgbouncer/userlist.txt
+sudo chown postgres:postgres /etc/pgbouncer/userlist.txt
 ```
 
-### PostgreSQL Engine Tuning (`/etc/postgresql/15/main/postgresql.conf`)
-For an 8-core, 32GB RAM dedicated database server:
+#### Step 4: Start PgBouncer & Test Port 6432
+```bash
+sudo systemctl enable pgbouncer
+sudo systemctl restart pgbouncer
+sudo systemctl status pgbouncer
+
+# Test connection through PgBouncer:
+PGPASSWORD='examiner@c1u' psql -h 127.0.0.1 -p 6432 -U mykampus_user -d mykampus_db -c "SELECT current_database(), current_user;"
+```
+
+#### Step 5: Switch Backend `.env` to PgBouncer
+Once PgBouncer is verified on port 6432, update `/var/www/mykampus/backend/.env`:
 ```ini
-max_connections = 200                  # Kept low because PgBouncer multiplexes
+DB_PORT=6432
+CONN_MAX_AGE=0
+```
+*(When using transaction pooling in PgBouncer, `CONN_MAX_AGE` must be set to `0` so connections are returned to the pool immediately upon completion of each request).*
+
+Reload Gunicorn:
+```bash
+sudo systemctl reload mykampus-backend
+```
+
+---
+
+### 5.8 PostgreSQL Engine Tuning (`postgresql.conf`)
+
+For an 8-core, 32GB RAM dedicated database host, tune `/etc/postgresql/*/main/postgresql.conf`:
+
+```ini
+# Memory Configuration
 shared_buffers = 8GB                   # 25% of total RAM
 effective_cache_size = 24GB            # 75% of total RAM
 work_mem = 32MB                        # Per sort/join operation
 maintenance_work_mem = 1GB             # For index creation & vacuums
+
+# Connection Limits (PgBouncer multiplexes 10,000 clients into this pool)
+max_connections = 200
+
+# SSD / NVMe Storage Optimization
 random_page_cost = 1.1                 # NVMe SSD storage
 effective_io_concurrency = 200         # Concurrent SSD lookups
+
+# Write-Ahead Log (WAL) Tuning
 checkpoint_completion_target = 0.9
 wal_buffers = 16MB
 max_wal_size = 8GB
 min_wal_size = 1GB
 ```
+*Apply changes with:* `sudo systemctl restart postgresql`
+
+---
+
+### 5.9 Database Troubleshooting Runbook
+
+| Error / Symptom | Root Cause | Solution |
+|---|---|---|
+| `FATAL: password authentication failed for user "mykampus_user"` | Password mismatch or `pg_hba.conf` rejecting authentication. | Verify password in `.env`; run `ALTER ROLE mykampus_user WITH PASSWORD 'examiner@c1u';` in `psql`; ensure `pg_hba.conf` has `127.0.0.1/32 md5`. |
+| `FATAL: database "mykampus_db" does not exist` | Database name differs on production server. | Run `sudo -u postgres psql -c "\l"` to identify the existing DB name, then update `DB_NAME` in `.env`. |
+| `FATAL: Peer authentication failed for user "mykampus_user"` | Attempting Unix socket connection using Peer auth instead of md5. | In `.env`, ensure `DB_HOST=127.0.0.1` (TCP loopback) or update `local all all md5` in `pg_hba.conf`. |
+| `permission denied for schema public` | PostgreSQL 15+ removed default public create privileges. | Run `\c mykampus_db` and execute `GRANT ALL ON SCHEMA public TO mykampus_user;`. |
+| `could not connect to server: Connection refused (port 6432)` | PgBouncer is not running or not installed. | Start PgBouncer with `sudo systemctl start pgbouncer`, or switch `DB_PORT=5432` in `.env` for direct PostgreSQL connection. |
+| `OperationalError: no such table: ciu_portal_user` | Django fell back to a blank `db.sqlite3` file! | `psycopg2-binary` is missing from venv. Run `pip install psycopg2-binary>=2.9.9` and verify with the audit script in Section 5.5. |
+
 
 ---
 
@@ -547,9 +875,20 @@ When pushing hotfixes or database migrations during active university terms:
 
 3. **Deploy Code via Rolling Reload**:
    ```bash
+   cd /var/www/mykampus/backend
    git pull origin main
    source venv/bin/activate
    pip install -r requirements.txt
+
+   # Verify existing PostgreSQL database connection before applying migrations
+   python -c "
+   import os, django; os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mykampus_backend.settings'); django.setup()
+   from django.conf import settings; from django.db import connection
+   assert 'postgresql' in settings.DATABASES['default']['ENGINE'], 'ABORT: Not using PostgreSQL!'
+   with connection.cursor() as c: c.execute('SELECT current_database(), current_user;'); print('✓ Connected to:', c.fetchone())
+   "
+
+   # Apply migrations safely
    python manage.py migrate --noinput
    python manage.py collectstatic --noinput
 
