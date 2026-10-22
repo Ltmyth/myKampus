@@ -864,7 +864,7 @@ HOSTNAME=127.0.0.1
 When using `output: 'standalone'`, Next.js creates a lightweight self-contained server bundle in `.next/standalone`. To ensure static and public assets are correctly available to the Node.js process and Nginx:
 ```bash
 cd /var/www/myKampus/frontend
-npm ci --omit=dev
+npm ci
 npm run build
 
 # Crucial step: Copy public and static assets into the standalone directory
@@ -1069,7 +1069,7 @@ sudo systemctl reload mykampus-backend
 
 # 8. Frontend rebuild and PM2 reload
 cd /var/www/myKampus/frontend
-npm ci --omit=dev
+npm ci
 npm run build
 cp -r public .next/standalone/
 mkdir -p .next/standalone/.next
@@ -1168,7 +1168,7 @@ sudo systemctl reload mykampus-backend
 # 8. Frontend Build & Reload
 echo "⚛️ Building Next.js frontend standalone bundle..."
 cd "${FRONTEND_DIR}"
-npm ci --omit=dev
+npm ci
 npm run build
 cp -r public .next/standalone/
 mkdir -p .next/standalone/.next
