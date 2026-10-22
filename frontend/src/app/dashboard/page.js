@@ -125,15 +125,7 @@ export default function DashboardPage() {
     loadDashboardData();
   }, [user]);
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
-
-  const isExecutive = ['dvc', 'vc', 'dean'].includes(user.role);
+  const isExecutive = ['dvc', 'vc', 'dean'].includes(user?.role);
 
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
@@ -212,7 +204,13 @@ export default function DashboardPage() {
           )}
         </div>
 
-        {facultyStats.length === 0 ? (
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 animate-pulse">
+            {[1, 2].map((i) => (
+              <div key={i} className="h-44 bg-slate-100 rounded-2xl border border-slate-200"></div>
+            ))}
+          </div>
+        ) : facultyStats.length === 0 ? (
           <div className="py-6 text-center text-slate-400 text-xs italic bg-slate-50 rounded-2xl border border-slate-100">
             No specific faculty assigned yet. Please contact your Faculty Secretary or System Administrator.
           </div>
@@ -273,7 +271,9 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Courses</p>
-            <h3 className="text-2xl font-bold text-slate-800">{stats.courses}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">
+              {loading ? <span className="inline-block w-8 h-6 bg-slate-200 rounded animate-pulse"></span> : stats.courses}
+            </h3>
           </div>
         </div>
 
@@ -286,7 +286,9 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Class Timetables</p>
-            <h3 className="text-2xl font-bold text-slate-800">{stats.classTimetables}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">
+              {loading ? <span className="inline-block w-8 h-6 bg-slate-200 rounded animate-pulse"></span> : stats.classTimetables}
+            </h3>
           </div>
         </div>
 
@@ -299,7 +301,9 @@ export default function DashboardPage() {
           </div>
           <div>
             <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Exams & Tests</p>
-            <h3 className="text-2xl font-bold text-slate-800">{stats.exams + stats.tests}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">
+              {loading ? <span className="inline-block w-8 h-6 bg-slate-200 rounded animate-pulse"></span> : (stats.exams + stats.tests)}
+            </h3>
           </div>
         </div>
 
@@ -315,7 +319,11 @@ export default function DashboardPage() {
               {user.role === 'admin' || user.role === 'platform_coordinator' ? 'Active Invites' : 'Exam Schedules'}
             </p>
             <h3 className="text-2xl font-bold text-slate-800">
-              {user.role === 'admin' || user.role === 'platform_coordinator' ? stats.invites : stats.examTimetables}
+              {loading ? (
+                <span className="inline-block w-8 h-6 bg-slate-200 rounded animate-pulse"></span>
+              ) : (
+                user.role === 'admin' || user.role === 'platform_coordinator' ? stats.invites : stats.examTimetables
+              )}
             </h3>
           </div>
         </div>
@@ -337,7 +345,19 @@ export default function DashboardPage() {
               </button>
             </div>
 
-            {recentExams.length === 0 ? (
+            {loading ? (
+              <div className="space-y-3 animate-pulse">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="py-2.5 flex items-center justify-between border-b border-slate-100 last:border-0">
+                    <div className="space-y-1">
+                      <div className="h-4 w-40 bg-slate-200 rounded"></div>
+                      <div className="h-3 w-28 bg-slate-100 rounded"></div>
+                    </div>
+                    <div className="h-6 w-16 bg-slate-100 rounded"></div>
+                  </div>
+                ))}
+              </div>
+            ) : recentExams.length === 0 ? (
               <div className="py-6 text-center text-slate-400 text-sm">
                 No active exams scheduled.
               </div>
@@ -373,7 +393,19 @@ export default function DashboardPage() {
               </button>
             </div>
 
-            {recentClassTimetables.length === 0 ? (
+            {loading ? (
+              <div className="space-y-3 animate-pulse">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="py-2.5 flex items-center justify-between border-b border-slate-100 last:border-0">
+                    <div className="space-y-1">
+                      <div className="h-4 w-48 bg-slate-200 rounded"></div>
+                      <div className="h-3 w-32 bg-slate-100 rounded"></div>
+                    </div>
+                    <div className="h-6 w-14 bg-slate-100 rounded"></div>
+                  </div>
+                ))}
+              </div>
+            ) : recentClassTimetables.length === 0 ? (
               <div className="py-6 text-center text-slate-400 text-sm">
                 No class timetables posted yet.
               </div>

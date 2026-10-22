@@ -437,10 +437,16 @@ class SystemLog(models.Model):
     )
     user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='system_logs')
     action = models.CharField(max_length=150)
-    level = models.CharField(max_length=10, choices=LEVEL_CHOICES, default='INFO')
+    level = models.CharField(max_length=10, choices=LEVEL_CHOICES, default='INFO', db_index=True)
     details = models.TextField(blank=True, null=True)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
-    timestamp = models.DateTimeField(auto_now_add=True)
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['-timestamp']),
+            models.Index(fields=['level', '-timestamp']),
+        ]
 
     def __str__(self):
         return f"[{self.timestamp.strftime('%Y-%m-%d %H:%M:%S')}] [{self.level}] {self.action} by {self.user.username if self.user else 'System'}"

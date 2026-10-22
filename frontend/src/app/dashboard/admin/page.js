@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, getApiBaseUrl } from '@/lib/api';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import BulkPasswordResetModal from '@/components/BulkPasswordResetModal';
+import { TableSkeleton } from '@/components/PortalSkeletons';
 
 export default function AdminPage() {
   const { user } = useAuth();
@@ -71,13 +72,22 @@ export default function AdminPage() {
   const [liveProctorFeeds, setLiveProctorFeeds] = useState([]);
   const [loadingProctorFeeds, setLoadingProctorFeeds] = useState(false);
 
-  // Logs filters
+  // Logs filters & server pagination
   const [logLevelFilter, setLogLevelFilter] = useState('ALL');
   const [logSearch, setLogSearch] = useState('');
+  const [logCurrentPage, setLogCurrentPage] = useState(1);
+  const [logTotalPages, setLogTotalPages] = useState(1);
+  const [logTotalCount, setLogTotalCount] = useState(0);
+  const [logPageSize, setLogPageSize] = useState(50);
 
   // Form states (Create Invite)
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('student');
+  const [inviteSearch, setInviteSearch] = useState('');
+  const [inviteRoleFilter, setInviteRoleFilter] = useState('ALL');
+  const [inviteStatusFilter, setInviteStatusFilter] = useState('ALL');
+  const [invitePage, setInvitePage] = useState(1);
+  const invitePageSize = 20;
   
   // UI states
   const [errorMsg, setErrorMsg] = useState('');
@@ -281,11 +291,27 @@ export default function AdminPage() {
     }
   }
 
-  const loadSystemLogs = async () => {
+  const loadSystemLogs = async (page = 1, pageSize = logPageSize, level = logLevelFilter, search = logSearch) => {
     setLoadingLogs(true);
     try {
-      const logsData = await api.get('/system-logs/').catch(() => []);
-      setSystemLogs(Array.isArray(logsData) ? logsData : (logsData?.results || []));
+      const params = new URLSearchParams();
+      params.append('page', String(page));
+      params.append('page_size', String(pageSize));
+      if (level && level !== 'ALL') params.append('level', level);
+      if (search && search.trim()) params.append('search', search.trim());
+
+      const logsData = await api.get(`/system-logs/?${params.toString()}`).catch(() => ({ results: [], count: 0, total_pages: 1 }));
+      if (logsData && typeof logsData === 'object' && 'results' in logsData) {
+        setSystemLogs(logsData.results || []);
+        setLogTotalCount(typeof logsData.count === 'number' ? logsData.count : (logsData.results || []).length);
+        setLogTotalPages(logsData.total_pages || Math.max(1, Math.ceil((logsData.count || 1) / pageSize)));
+        setLogCurrentPage(logsData.current_page || page);
+      } else if (Array.isArray(logsData)) {
+        setSystemLogs(logsData);
+        setLogTotalCount(logsData.length);
+        setLogTotalPages(1);
+        setLogCurrentPage(1);
+      }
     } catch (err) {
       console.error('Failed to load system logs:', err);
     } finally {
@@ -307,13 +333,21 @@ export default function AdminPage() {
 
   useEffect(() => {
     if (activeTab === 'logs' && systemLogs.length === 0) {
-      loadSystemLogs();
+      loadSystemLogs(1, logPageSize, logLevelFilter, logSearch);
     } else if (activeTab === 'invites' && invitations.length === 0) {
       loadInvitations();
     } else if (activeTab === 'temp_clearance' && tempClearances.length === 0) {
       loadTemporaryClearances();
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'logs') return;
+    const timer = setTimeout(() => {
+      loadSystemLogs(1, logPageSize, logLevelFilter, logSearch);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [logSearch, logLevelFilter, logPageSize]);
 
   const handleSaveNotice = async (overrideData = null) => {
     setSavingNotice(true);
@@ -1303,13 +1337,7 @@ export default function AdminPage() {
     window.open(`${API_BASE_URL}/system-logs/export_csv/?token=${token}&level=${logLevelFilter}&search=${logSearch}`, '_blank');
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
+  // Page shell renders immediately without blocking; sub-views render TableSkeleton while fetching
 
   // Filtered students for dropdown
   const allStudentUsers = users.filter(u => u.role === 'student');
@@ -1549,7 +1577,7 @@ export default function AdminPage() {
               onClick={() => setActiveTab('logs')}
               className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'logs' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
             >
-              🛡️ Audit Logs ({systemLogs.length})
+              🛡️ Audit Logs ({logTotalCount > 0 ? logTotalCount : systemLogs.length})
             </button>
             <button
               onClick={() => setActiveTab('system_notice')}
@@ -3145,122 +3173,404 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TAB 6: INVITATIONS (WITH DELETE INVITATION ACTION) */}
-      {activeTab === 'invites' && (
-        <div className="green-card rounded-2xl p-6 space-y-4">
-          <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Dispatched User Invitations</h3>
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold">
-                  <th className="px-4 py-3">Invitee Email</th>
-                  <th className="px-4 py-3">Assigned Role</th>
-                  <th className="px-4 py-3 text-center">Status</th>
-                  <th className="px-4 py-3">Created At</th>
-                  <th className="px-4 py-3 text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {invitations.map((inv) => (
-                  <tr key={inv.id} className="hover:bg-slate-50 transition-all">
-                    <td className="px-4 py-3 font-bold text-slate-900">{inv.email}</td>
-                    <td className="px-4 py-3 uppercase text-[10px] font-bold text-slate-600">{inv.role}</td>
-                    <td className="px-4 py-3 text-center">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${inv.is_used ? 'bg-slate-100 text-slate-500 border-slate-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
-                        {inv.is_used ? 'REDEEMED' : 'ACTIVE TOKEN'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-500">{new Date(inv.created_at).toLocaleString()}</td>
-                    <td className="px-4 py-3 text-center">
+      {/* TAB 6: INVITATIONS (WITH DELETE INVITATION ACTION, FILTERING & PAGINATION) */}
+      {activeTab === 'invites' && (() => {
+        const filteredInvites = (invitations || []).filter(inv => {
+          const q = inviteSearch.toLowerCase().trim();
+          const matchesSearch = !q || (inv.email && inv.email.toLowerCase().includes(q));
+          const matchesRole = inviteRoleFilter === 'ALL' || inv.role === inviteRoleFilter;
+          const matchesStatus = inviteStatusFilter === 'ALL' || 
+            (inviteStatusFilter === 'ACTIVE' && !inv.is_used) ||
+            (inviteStatusFilter === 'REDEEMED' && inv.is_used);
+          return matchesSearch && matchesRole && matchesStatus;
+        });
+        const totalInvitePages = Math.max(1, Math.ceil(filteredInvites.length / invitePageSize));
+        const safeInvitePage = Math.min(Math.max(1, invitePage), totalInvitePages);
+        const paginatedInvites = filteredInvites.slice((safeInvitePage - 1) * invitePageSize, safeInvitePage * invitePageSize);
+
+        return (
+          <div className="green-card rounded-2xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center space-x-2">
+                  <span>Dispatched User Invitations</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-light/10 text-brand-dark">
+                    {filteredInvites.length} of {invitations.length}
+                  </span>
+                </h3>
+                <p className="text-slate-500 text-xs">Manage sent invitations, filter active registration tokens, or revoke pending invites.</p>
+              </div>
+
+              <button
+                type="button"
+                onClick={loadInvitations}
+                disabled={loadingInvites}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all self-start sm:self-auto flex items-center space-x-1"
+              >
+                <span>{loadingInvites ? '🔄 Refreshing...' : '🔄 Refresh Invites'}</span>
+              </button>
+            </div>
+
+            {/* Filters Toolbar */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Search Email</label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    placeholder="Search invitee email..."
+                    value={inviteSearch}
+                    onChange={(e) => { setInviteSearch(e.target.value); setInvitePage(1); }}
+                    className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:ring-1 focus:ring-brand-light"
+                  />
+                  <span className="absolute left-2.5 top-2 text-slate-400 text-xs">🔍</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Filter Assigned Role</label>
+                <select
+                  value={inviteRoleFilter}
+                  onChange={(e) => { setInviteRoleFilter(e.target.value); setInvitePage(1); }}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="ALL">All Roles</option>
+                  <option value="student">Student</option>
+                  <option value="lecturer">Lecturer</option>
+                  <option value="dean">Dean</option>
+                  <option value="secretary">Secretary</option>
+                  <option value="registrar">Registrar</option>
+                  <option value="bursar">Bursar</option>
+                  <option value="finance">Finance</option>
+                  <option value="system_admin">System Admin</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Filter Status</label>
+                <select
+                  value={inviteStatusFilter}
+                  onChange={(e) => { setInviteStatusFilter(e.target.value); setInvitePage(1); }}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="ACTIVE">Active Token (Unused)</option>
+                  <option value="REDEEMED">Redeemed</option>
+                </select>
+              </div>
+            </div>
+
+            {loadingInvites ? (
+              <TableSkeleton rows={6} cols={5} />
+            ) : filteredInvites.length === 0 ? (
+              <div className="bg-slate-50/60 rounded-xl p-8 border border-dashed border-slate-200 text-center space-y-1">
+                <span className="text-2xl block">✉️</span>
+                <p className="text-slate-700 font-bold text-xs">No invitations found</p>
+                <p className="text-slate-400 text-[11px]">
+                  {invitations.length === 0 ? 'No invitations have been dispatched yet.' : 'No invitations match your current search and filter criteria.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                        <th className="px-4 py-3">Invitee Email</th>
+                        <th className="px-4 py-3">Assigned Role</th>
+                        <th className="px-4 py-3 text-center">Status</th>
+                        <th className="px-4 py-3">Created At</th>
+                        <th className="px-4 py-3 text-center">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-700">
+                      {paginatedInvites.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-slate-50 transition-all">
+                          <td className="px-4 py-3 font-bold text-slate-900">{inv.email}</td>
+                          <td className="px-4 py-3 uppercase text-[10px] font-bold text-slate-600">{inv.role}</td>
+                          <td className="px-4 py-3 text-center">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${inv.is_used ? 'bg-slate-100 text-slate-500 border-slate-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
+                              {inv.is_used ? 'REDEEMED' : 'ACTIVE TOKEN'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-500">{new Date(inv.created_at).toLocaleString()}</td>
+                          <td className="px-4 py-3 text-center">
+                            <button
+                              onClick={() => handleDeleteInvite(inv.id)}
+                              className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded border border-red-200 transition-all"
+                              title="Delete invitation token"
+                            >
+                              🗑️ Delete Invite
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination Controls */}
+                {totalInvitePages > 1 && (
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-600">
+                    <span>
+                      Page <strong className="text-slate-800">{safeInvitePage}</strong> of {totalInvitePages} ({filteredInvites.length} total)
+                    </span>
+                    <div className="flex items-center space-x-2">
                       <button
-                        onClick={() => handleDeleteInvite(inv.id)}
-                        className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded border border-red-200 transition-all"
-                        title="Delete invitation token"
+                        type="button"
+                        onClick={() => setInvitePage(p => Math.max(1, p - 1))}
+                        disabled={safeInvitePage <= 1}
+                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 rounded-lg font-bold transition-all cursor-pointer disabled:cursor-not-allowed"
                       >
-                        🗑️ Delete Invite
+                        ◀ Previous
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      <button
+                        type="button"
+                        onClick={() => setInvitePage(p => Math.min(totalInvitePages, p + 1))}
+                        disabled={safeInvitePage >= totalInvitePages}
+                        className="px-3 py-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 rounded-lg font-bold transition-all cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        Next ▶
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 7: AUDIT LOGS */}
       {activeTab === 'logs' && (
-        <div className="green-card rounded-2xl p-6 space-y-4">
+        <div className="green-card rounded-2xl p-6 space-y-4 animate-fade-in shadow-2xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-3">
             <div>
-              <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">🛡️ Security & System Audit Trail</h3>
-              <p className="text-slate-500 text-xs">Tracking test starts, submissions, clearance grants, and exam approvals.</p>
+              <div className="flex items-center space-x-2">
+                <span className="text-base">🛡️</span>
+                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Security & System Audit Trail</h3>
+                {logTotalCount > 0 && (
+                  <span className="px-2 py-0.5 bg-brand-light/10 text-brand-dark text-[11px] font-extrabold rounded-full">
+                    {logTotalCount.toLocaleString()} events
+                  </span>
+                )}
+              </div>
+              <p className="text-slate-500 text-xs mt-0.5">Real-time audit records of logins, test starts, clearances, submissions, and proctor events.</p>
             </div>
-            <button
-              onClick={downloadAuditLogsCSV}
-              className="px-3.5 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
-            >
-              📥 Export Audit CSV
-            </button>
+            <div className="flex items-center space-x-2.5">
+              <button
+                type="button"
+                onClick={() => loadSystemLogs(logCurrentPage, logPageSize, logLevelFilter, logSearch)}
+                disabled={loadingLogs}
+                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                title="Refresh audit log stream"
+              >
+                <span className={loadingLogs ? 'animate-spin inline-block' : ''}>🔄</span>
+                <span>Refresh</span>
+              </button>
+              <button
+                type="button"
+                onClick={downloadAuditLogsCSV}
+                className="px-3.5 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center space-x-1.5 cursor-pointer"
+              >
+                <span>📥</span>
+                <span>Export Audit CSV</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex space-x-3">
-            <input
-              type="text"
-              placeholder="Search audit trail by event action or user..."
-              value={logSearch}
-              onChange={(e) => setLogSearch(e.target.value)}
-              className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-            />
-            <select
-              value={logLevelFilter}
-              onChange={(e) => setLogLevelFilter(e.target.value)}
-              className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
-            >
-              <option value="ALL">All Levels</option>
-              <option value="AUDIT">AUDIT</option>
-              <option value="INFO">INFO</option>
-              <option value="WARNING">WARNING</option>
-              <option value="ERROR">ERROR</option>
-            </select>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="relative flex-1">
+              <input
+                type="text"
+                placeholder="🔍 Search audit trail by action, user, or details..."
+                value={logSearch}
+                onChange={(e) => {
+                  setLogSearch(e.target.value);
+                  setLogCurrentPage(1);
+                }}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:bg-white focus:ring-1 focus:ring-brand-light"
+              />
+              {logSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLogSearch('');
+                    setLogCurrentPage(1);
+                    loadSystemLogs(1, logPageSize, logLevelFilter, '');
+                  }}
+                  className="absolute right-2.5 top-2.5 text-xs text-slate-400 hover:text-slate-600 font-bold"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center space-x-2.5">
+              <select
+                value={logLevelFilter}
+                onChange={(e) => {
+                  const newLevel = e.target.value;
+                  setLogLevelFilter(newLevel);
+                  setLogCurrentPage(1);
+                  loadSystemLogs(1, logPageSize, newLevel, logSearch);
+                }}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white"
+              >
+                <option value="ALL">All Event Levels</option>
+                <option value="AUDIT">🛡️ AUDIT</option>
+                <option value="INFO">ℹ️ INFO</option>
+                <option value="WARNING">⚠️ WARNING</option>
+                <option value="ERROR">❌ ERROR</option>
+              </select>
+
+              <select
+                value={logPageSize}
+                onChange={(e) => {
+                  const newSize = parseInt(e.target.value);
+                  setLogPageSize(newSize);
+                  setLogCurrentPage(1);
+                  loadSystemLogs(1, newSize, logLevelFilter, logSearch);
+                }}
+                className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 focus:bg-white"
+                title="Events per page"
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+                <option value={200}>200 / page</option>
+              </select>
+            </div>
           </div>
 
-          <div className="overflow-x-auto border border-slate-200 rounded-xl">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-semibold">
-                  <th className="px-4 py-3">Timestamp</th>
-                  <th className="px-4 py-3">Level</th>
-                  <th className="px-4 py-3">User</th>
-                  <th className="px-4 py-3">Event Action</th>
-                  <th className="px-4 py-3">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {filteredLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-50 transition-all">
-                    <td className="px-4 py-3 text-slate-500 font-mono text-[11px]">
-                      {new Date(log.timestamp).toLocaleString()}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${log.level === 'AUDIT' ? 'bg-cyan-50 text-cyan-800 border-cyan-200' : log.level === 'WARNING' ? 'bg-amber-50 text-amber-800 border-amber-200' : log.level === 'ERROR' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
-                        {log.level}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-bold text-slate-900">
-                      {log.username || 'System'}
-                    </td>
-                    <td className="px-4 py-3 font-bold text-brand-medium">
-                      {log.action}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 text-[11px]">
-                      {log.details || 'N/A'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {loadingLogs ? (
+            <TableSkeleton rows={8} cols={5} />
+          ) : systemLogs.length === 0 ? (
+            <div className="text-center py-12 border border-dashed border-slate-200 rounded-xl bg-slate-50/50">
+              <span className="text-3xl block mb-2">🛡️</span>
+              <p className="text-sm font-bold text-slate-700">No audit trail records found</p>
+              <p className="text-xs text-slate-400 mt-1">Try broadening your search term or selecting &quot;All Event Levels&quot;.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="overflow-x-auto border border-slate-200 rounded-xl shadow-2xs">
+                <table className="w-full text-left text-xs border-collapse bg-white">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10.5px]">
+                      <th className="px-4 py-3">Timestamp</th>
+                      <th className="px-4 py-3">Level</th>
+                      <th className="px-4 py-3">User & Role</th>
+                      <th className="px-4 py-3">Action Event</th>
+                      <th className="px-4 py-3">Audit Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {systemLogs.map((log) => (
+                      <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="px-4 py-3 text-slate-500 font-mono text-[11px] whitespace-nowrap">
+                          {log.timestamp ? new Date(log.timestamp).toLocaleString() : 'N/A'}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${
+                            log.level === 'AUDIT'
+                              ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                              : log.level === 'WARNING'
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : log.level === 'ERROR'
+                              ? 'bg-red-50 text-red-700 border-red-200'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          }`}>
+                            {log.level}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="font-bold text-slate-900 block">{log.username || 'System'}</span>
+                          {log.user_role && (
+                            <span className="text-[10px] uppercase font-semibold text-slate-400 block">{log.user_role}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-bold text-brand-medium">
+                          {log.action}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 text-[11px] max-w-md break-words">
+                          {log.details || 'N/A'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Server-Side Pagination Bar */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-2 pt-2 text-xs">
+                <p className="text-slate-500 text-[11.5px] font-medium">
+                  Showing <span className="font-bold text-slate-800">{((logCurrentPage - 1) * logPageSize) + 1}</span> to{' '}
+                  <span className="font-bold text-slate-800">{Math.min(logCurrentPage * logPageSize, logTotalCount)}</span> of{' '}
+                  <span className="font-bold text-slate-800">{logTotalCount.toLocaleString()}</span> audit events
+                </p>
+
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextP = 1;
+                      setLogCurrentPage(nextP);
+                      loadSystemLogs(nextP, logPageSize, logLevelFilter, logSearch);
+                    }}
+                    disabled={logCurrentPage <= 1 || loadingLogs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-xs"
+                    title="First page"
+                  >
+                    « First
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextP = Math.max(1, logCurrentPage - 1);
+                      setLogCurrentPage(nextP);
+                      loadSystemLogs(nextP, logPageSize, logLevelFilter, logSearch);
+                    }}
+                    disabled={logCurrentPage <= 1 || loadingLogs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-xs"
+                    title="Previous page"
+                  >
+                    ‹ Prev
+                  </button>
+
+                  <span className="px-3 py-1.5 bg-brand-light text-white font-extrabold rounded-lg text-xs shadow-2xs">
+                    Page {logCurrentPage} of {logTotalPages}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextP = Math.min(logTotalPages, logCurrentPage + 1);
+                      setLogCurrentPage(nextP);
+                      loadSystemLogs(nextP, logPageSize, logLevelFilter, logSearch);
+                    }}
+                    disabled={logCurrentPage >= logTotalPages || loadingLogs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-xs"
+                    title="Next page"
+                  >
+                    Next ›
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextP = logTotalPages;
+                      setLogCurrentPage(nextP);
+                      loadSystemLogs(nextP, logPageSize, logLevelFilter, logSearch);
+                    }}
+                    disabled={logCurrentPage >= logTotalPages || loadingLogs}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer text-xs"
+                    title="Last page"
+                  >
+                    Last »
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

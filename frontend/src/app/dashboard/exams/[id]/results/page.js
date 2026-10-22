@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
+import { ScorecardSkeleton } from '@/components/PortalSkeletons';
 
 export default function ExamResultsPage() {
   const { id: examId } = useParams();
@@ -69,12 +70,7 @@ export default function ExamResultsPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] space-y-4">
-        <div className="w-10 h-10 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-        <p className="text-slate-500 font-semibold text-sm">Grading answers and loading examination scorecard...</p>
-      </div>
-    );
+    return <ScorecardSkeleton />;
   }
 
   if (errorMsg) {

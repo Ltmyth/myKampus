@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, getApiBaseUrl, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
+import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -17,6 +18,7 @@ export default function ExamsPage() {
   const [allAttempts, setAllAttempts] = useState([]);
   const [examTimetables, setExamTimetables] = useState([]);
   const [faculties, setFaculties] = useState([]);
+  const [examCatalogPage, setExamCatalogPage] = useState(1);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
 
@@ -67,6 +69,7 @@ export default function ExamsPage() {
   const [selectedExamStatusFilter, setSelectedExamStatusFilter] = useState('All');
   const [selectedSemesterFilter, setSelectedSemesterFilter] = useState('All');
   const [selectedAcademicYearFilter, setSelectedAcademicYearFilter] = useState('All');
+  const [selectedDateFilter, setSelectedDateFilter] = useState('');
 
   // Bulk Actions & Expansion State for Exams
   const [selectedExamIds, setSelectedExamIds] = useState([]);
@@ -171,6 +174,9 @@ export default function ExamsPage() {
   const [editExamDuration, setEditExamDuration] = useState(60);
   const [editExamScheduledStart, setEditExamScheduledStart] = useState('');
   const [editExamDueDate, setEditExamDueDate] = useState('');
+  const [editExamSemester, setEditExamSemester] = useState('0');
+  const [editExamYearOfStudy, setEditExamYearOfStudy] = useState('0');
+  const [editExamAcademicYear, setEditExamAcademicYear] = useState('2026/2027');
   const [editAdditionalCourseUnits, setEditAdditionalCourseUnits] = useState([]);
   const [editExamIsActive, setEditExamIsActive] = useState(true);
 
@@ -285,6 +291,10 @@ export default function ExamsPage() {
   useEffect(() => {
     loadExamData();
   }, []);
+
+  useEffect(() => {
+    setExamCatalogPage(1);
+  }, [examSearchQuery, selectedCourseFilter, selectedCourseUnitFilter, selectedExamStatusFilter, selectedFacultyFilter, selectedSemesterFilter, selectedAcademicYearFilter]);
 
   async function loadExamData() {
     try {
@@ -573,6 +583,9 @@ export default function ExamsPage() {
     setEditExamDuration(exam.duration_minutes || 60);
     setEditExamScheduledStart(toUgandanDatetimeLocal(exam.scheduled_start));
     setEditExamDueDate(toUgandanDatetimeLocal(exam.due_date));
+    setEditExamSemester(String(exam.semester ?? 0));
+    setEditExamYearOfStudy(String(exam.year_of_study ?? 0));
+    setEditExamAcademicYear(exam.academic_year || '2026/2027');
     setEditExamIsActive(exam.is_active);
     setEditAdditionalCourseUnits(exam.additional_course_units || []);
     setEditExamIsSpecial(exam.is_special || false);
@@ -611,7 +624,10 @@ export default function ExamsPage() {
         is_active: editExamIsActive,
         scheduled_start: getUgandanISOString(editExamScheduledStart),
         due_date: getUgandanISOString(editExamDueDate),
-        additional_course_units: editAdditionalCourseUnits.map(id => parseInt(id)),
+        semester: parseInt(editExamSemester || 0),
+        year_of_study: parseInt(editExamYearOfStudy || 0),
+        academic_year: (editExamAcademicYear || '2026/2027').trim(),
+        additional_course_units: [],
         is_special: editExamIsSpecial,
         special_students: editExamIsSpecial ? editExamSpecialStudents.map(id => parseInt(id)) : []
       };
@@ -740,7 +756,7 @@ export default function ExamsPage() {
         additional_courses: extraCourses,
         target_course_ids: finalCourseIds.map(id => parseInt(id)),
         course_unit: selectedCourseUnit ? parseInt(selectedCourseUnit) : null,
-        additional_course_units: targetCourseUnitIds.map(id => parseInt(id)),
+        additional_course_units: [],
         duration_minutes: parseInt(duration),
         year_of_study: parseInt(examYearOfStudy),
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(examYearOfStudy || 1)],
@@ -1109,6 +1125,22 @@ ANSWER: C`;
         return false;
       }
     }
+    if (selectedDateFilter) {
+      const getUgandanDateOnly = (dStr) => {
+        if (!dStr) return null;
+        try {
+          return new Date(dStr).toLocaleDateString('en-CA', { timeZone: 'Africa/Kampala' });
+        } catch (err) {
+          return null;
+        }
+      };
+      const startDate = getUgandanDateOnly(e.scheduled_start);
+      const dueDate = getUgandanDateOnly(e.due_date);
+      const createdDate = getUgandanDateOnly(e.created_at);
+      if (startDate !== selectedDateFilter && dueDate !== selectedDateFilter && createdDate !== selectedDateFilter) {
+        return false;
+      }
+    }
     if (examSearchQuery && examSearchQuery.trim()) {
       const q = examSearchQuery.toLowerCase().trim();
       const matchTitle = e.title?.toLowerCase().includes(q);
@@ -1135,13 +1167,10 @@ ANSWER: C`;
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentExamCleared = Boolean(user?.is_exam_cleared) || (studentTuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
+  const EXAMS_PER_PAGE = 20;
+  const totalExamPages = Math.max(1, Math.ceil(examsFiltered.length / EXAMS_PER_PAGE));
+  const safeExamPage = Math.min(examCatalogPage, totalExamPages);
+  const paginatedFilteredExams = examsFiltered.slice((safeExamPage - 1) * EXAMS_PER_PAGE, safeExamPage * EXAMS_PER_PAGE);
 
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
@@ -1326,6 +1355,30 @@ ANSWER: C`;
                 <option value="2024/2025">2024/2025</option>
               </select>
             </div>
+
+            {/* Date filter */}
+            <div className="flex items-center space-x-1.5">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">📅 Date:</span>
+              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
+                <input
+                  type="date"
+                  value={selectedDateFilter}
+                  onChange={(e) => setSelectedDateFilter(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+                  title="Filter exams by start, due, or creation date (Ugandan local time)"
+                />
+                {selectedDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDateFilter('')}
+                    className="ml-1 text-slate-400 hover:text-slate-600 font-bold text-xs cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1401,6 +1454,9 @@ ANSWER: C`;
                     const fCode = e.faculty_code || (courses.find(c => c.id === e.course)?.faculty_code);
                     return !fCode || fCode === studentFacCode;
                   });
+                  const studentTotalPages = Math.max(1, Math.ceil(studentExams.length / EXAMS_PER_PAGE));
+                  const studentSafePage = Math.min(examCatalogPage, studentTotalPages);
+                  const paginatedStudentExams = studentExams.slice((studentSafePage - 1) * EXAMS_PER_PAGE, studentSafePage * EXAMS_PER_PAGE);
 
                   return (
                     <>
@@ -1420,7 +1476,9 @@ ANSWER: C`;
                       </div>
 
                       {/* High-Density Student Exams Table */}
-                      {studentExams.length === 0 ? (
+                      {loading ? (
+                        <TableSkeleton rows={6} cols={8} />
+                      ) : studentExams.length === 0 ? (
                         <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
                           <span className="text-3xl block">📋</span>
                           <p className="text-slate-700 font-bold text-sm">No examination papers scheduled</p>
@@ -1443,7 +1501,7 @@ ANSWER: C`;
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 text-slate-700">
-                                {studentExams.map((examItem) => {
+                                {paginatedStudentExams.map((examItem) => {
                                   const myAttempt = attempts.find(a => a.exam === examItem.id);
                                   const isExpanded = expandedExamIds.includes(examItem.id);
                                   const isApproved = Boolean(examItem.is_approved_by_dean);
@@ -1564,9 +1622,15 @@ ANSWER: C`;
                                                   </span>
                                                 )
                                               ) : (
-                                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 block">
-                                                  🔄 In Progress
-                                                </span>
+                                                (examItem.due_date && new Date(examItem.due_date).getTime() < Date.now()) || examItem.status === 'Ended' ? (
+                                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 block">
+                                                    Submitted
+                                                  </span>
+                                                ) : (
+                                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 block">
+                                                    🔄 In Progress
+                                                  </span>
+                                                )
                                               )
                                             ) : (
                                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-50 text-slate-500 border border-slate-200 block">
@@ -1603,12 +1667,25 @@ ANSWER: C`;
                                                   <span className="text-[10px] text-slate-400 font-medium italic">Withheld</span>
                                                 )
                                               ) : (
-                                                <button
-                                                  onClick={() => startExam(examItem.id)}
-                                                  className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
-                                                >
-                                                  Resume
-                                                </button>
+                                                (examItem.due_date && new Date(examItem.due_date).getTime() < Date.now()) || examItem.status === 'Ended' ? (
+                                                  examItem.is_results_released ? (
+                                                    <button
+                                                      onClick={() => router.push(`/dashboard/exams/${examItem.id}/results?attemptId=${myAttempt.id}`)}
+                                                      className="px-2.5 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-lg hover:bg-emerald-700 transition-all shadow-xs cursor-pointer"
+                                                    >
+                                                      Scorecard
+                                                    </button>
+                                                  ) : (
+                                                    <span className="text-[10px] text-slate-400 font-medium italic">Withheld</span>
+                                                  )
+                                                ) : (
+                                                  <button
+                                                    onClick={() => startExam(examItem.id)}
+                                                    className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                                  >
+                                                    Resume
+                                                  </button>
+                                                )
                                               )
                                             ) : (
                                               <button
@@ -1677,6 +1754,52 @@ ANSWER: C`;
                               </tbody>
                             </table>
                           </div>
+                          {studentExams.length > EXAMS_PER_PAGE && (
+                            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 bg-white border-t border-slate-200 text-xs">
+                              <p className="text-slate-500 font-medium">
+                                Showing <span className="font-bold text-slate-800">{((studentSafePage - 1) * EXAMS_PER_PAGE) + 1}</span> to{' '}
+                                <span className="font-bold text-slate-800">{Math.min(studentSafePage * EXAMS_PER_PAGE, studentExams.length)}</span> of{' '}
+                                <span className="font-bold text-slate-800">{studentExams.length}</span> exams
+                              </p>
+                              <div className="flex items-center space-x-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setExamCatalogPage(1)}
+                                  disabled={studentSafePage <= 1}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                                >
+                                  « First
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setExamCatalogPage(p => Math.max(1, p - 1))}
+                                  disabled={studentSafePage <= 1}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                                >
+                                  ‹ Prev
+                                </button>
+                                <span className="px-2.5 py-1 bg-brand-light text-white font-extrabold rounded-lg">
+                                  Page {studentSafePage} of {studentTotalPages}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setExamCatalogPage(p => Math.min(studentTotalPages, p + 1))}
+                                  disabled={studentSafePage >= studentTotalPages}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                                >
+                                  Next ›
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setExamCatalogPage(studentTotalPages)}
+                                  disabled={studentSafePage >= studentTotalPages}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                                >
+                                  Last »
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       )}
                     </>
@@ -1762,7 +1885,9 @@ ANSWER: C`;
                 </div>
 
                 {/* High-Density Exams List Table */}
-                {examsFiltered.length === 0 ? (
+                {loading ? (
+                  <TableSkeleton rows={8} cols={!isExecutiveReadOnly ? 9 : 8} />
+                ) : examsFiltered.length === 0 ? (
                   <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
                     <span className="text-3xl block">📋</span>
                     <p className="text-slate-700 font-bold text-sm">No examinations match your active filter criteria</p>
@@ -1796,7 +1921,7 @@ ANSWER: C`;
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-slate-700">
-                          {examsFiltered.map((examItem) => {
+                          {paginatedFilteredExams.map((examItem) => {
                             const isSelected = selectedExamIds.includes(examItem.id);
                             const isExpanded = expandedExamIds.includes(examItem.id);
                             const isApproved = Boolean(examItem.is_approved_by_dean);
@@ -1858,11 +1983,6 @@ ANSWER: C`;
                                         <span className="text-[10.5px] text-slate-500 block truncate max-w-[170px]">
                                           Prog: [{examItem.course_code}] {examItem.course_name}
                                         </span>
-                                        {examItem.additional_course_unit_details?.length > 0 && (
-                                          <span className="text-[9.5px] text-indigo-700 font-semibold block">
-                                            +{examItem.additional_course_unit_details.length} additional unit(s)
-                                          </span>
-                                        )}
                                       </div>
                                     ) : (
                                       <div className="space-y-0.5">
@@ -2141,6 +2261,52 @@ ANSWER: C`;
                         </tbody>
                       </table>
                     </div>
+                    {examsFiltered.length > EXAMS_PER_PAGE && (
+                      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 bg-white border-t border-slate-200 text-xs">
+                        <p className="text-slate-500 font-medium">
+                          Showing <span className="font-bold text-slate-800">{((safeExamPage - 1) * EXAMS_PER_PAGE) + 1}</span> to{' '}
+                          <span className="font-bold text-slate-800">{Math.min(safeExamPage * EXAMS_PER_PAGE, examsFiltered.length)}</span> of{' '}
+                          <span className="font-bold text-slate-800">{examsFiltered.length}</span> exams
+                        </p>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setExamCatalogPage(1)}
+                            disabled={safeExamPage <= 1}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            « First
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExamCatalogPage(p => Math.max(1, p - 1))}
+                            disabled={safeExamPage <= 1}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            ‹ Prev
+                          </button>
+                          <span className="px-2.5 py-1 bg-brand-light text-white font-extrabold rounded-lg">
+                            Page {safeExamPage} of {totalExamPages}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExamCatalogPage(p => Math.min(totalExamPages, p + 1))}
+                            disabled={safeExamPage >= totalExamPages}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            Next ›
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExamCatalogPage(totalExamPages)}
+                            disabled={safeExamPage >= totalExamPages}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                          >
+                            Last »
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2152,25 +2318,8 @@ ANSWER: C`;
             
             {canBuildExam && !isExecutiveReadOnly && (
               <div className="green-card rounded-2xl p-6 space-y-4">
-                <div className="flex items-center justify-between border-b border-emerald-100 pb-2">
+                <div className="border-b border-emerald-100 pb-2">
                   <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Draft New Examination</h3>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExamTxtMode('new');
-                      setExamTxtTitle('');
-                      setExamTxtCourseUnit(selectedCourseUnit || (assignedCourseUnits[0]?.id || ''));
-                      setExamTxtScheduledStart(getUgandanNowDatetimeLocal());
-                      const d = new Date();
-                      d.setDate(d.getDate() + 2);
-                      setExamTxtDueDate(toUgandanDatetimeLocal(d.toISOString()));
-                      setShowExamTxtModal(true);
-                    }}
-                    className="px-2.5 py-1 bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 text-xs font-bold rounded-lg transition-all flex items-center space-x-1"
-                    title="Translate a .txt Aiken format file into an exam paper"
-                  >
-                    <span>📄 Upload .TXT Exam</span>
-                  </button>
                 </div>
                 <form onSubmit={handleCreateExam} className="space-y-3">
                   <div>
@@ -2209,37 +2358,6 @@ ANSWER: C`;
                       <p className="text-[10.5px] text-amber-700 mt-1 italic font-medium">No course units match &quot;{unitSearchQuery}&quot;.</p>
                     )}
                   </div>
-
-                  {assignedCourseUnits.length > 1 && (
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                        Additional Assigned Units (Cross-Unit Setting)
-                      </label>
-                      <div className="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 bg-slate-50 space-y-1 text-xs">
-                        {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).map((u) => (
-                          <label key={u.id} className="flex items-center space-x-2 font-medium text-slate-800 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={targetCourseUnitIds.includes(u.id) || targetCourseUnitIds.includes(String(u.id))}
-                              onChange={(e) => {
-                                const uId = u.id;
-                                if (e.target.checked) {
-                                  setTargetCourseUnitIds(prev => [...prev.filter(id => id !== uId), uId]);
-                                } else {
-                                  setTargetCourseUnitIds(prev => prev.filter(id => id !== uId));
-                                }
-                              }}
-                              className="rounded text-brand-light focus:ring-brand-light"
-                            />
-                            <span>[{u.code}] {u.name} (Yr {u.year_of_study || 1}, Sem {u.semester || 1})</span>
-                          </label>
-                        ))}
-                        {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).length === 0 && (
-                          <p className="text-[10px] text-slate-400 italic">No additional units match filter.</p>
-                        )}
-                      </div>
-                    </div>
-                  )}
 
                   <div>
                     <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Target Course Program(s) *</label>
@@ -3138,6 +3256,47 @@ ANSWER: C`;
                 />
               </div>
 
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Target Semester</label>
+                  <select
+                    value={editExamSemester}
+                    onChange={(e) => setEditExamSemester(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="0">All Semesters (0)</option>
+                    <option value="1">Semester 1</option>
+                    <option value="2">Semester 2</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
+                  <select
+                    value={editExamYearOfStudy}
+                    onChange={(e) => setEditExamYearOfStudy(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="0">All Years (0)</option>
+                    <option value="1">Year 1</option>
+                    <option value="2">Year 2</option>
+                    <option value="3">Year 3</option>
+                    <option value="4">Year 4</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
+                  <select
+                    value={editExamAcademicYear}
+                    onChange={(e) => setEditExamAcademicYear(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="2026/2027">2026/2027</option>
+                    <option value="2025/2026">2025/2026</option>
+                    <option value="2024/2025">2024/2025</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div className="p-2 rounded-xl border-2 border-emerald-400 bg-emerald-50/30">
                   <label className="block text-[10px] text-emerald-800 font-extrabold mb-1 flex items-center space-x-1">
@@ -3166,34 +3325,6 @@ ANSWER: C`;
                   />
                 </div>
               </div>
-
-              {assignedCourseUnits.length > 1 && (
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Additional Assigned Units (Cross-Unit Setting)
-                  </label>
-                  <div className="max-h-24 overflow-y-auto border border-slate-200 rounded-lg p-2 bg-slate-50 space-y-1 text-xs">
-                    {assignedCourseUnits.filter(u => String(u.id) !== String(editingExamModal.course_unit)).map((u) => (
-                      <label key={u.id} className="flex items-center space-x-2 font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editAdditionalCourseUnits.includes(u.id) || editAdditionalCourseUnits.includes(String(u.id))}
-                          onChange={(e) => {
-                            const uId = u.id;
-                            if (e.target.checked) {
-                              setEditAdditionalCourseUnits(prev => [...prev.filter(id => id !== uId), uId]);
-                            } else {
-                              setEditAdditionalCourseUnits(prev => prev.filter(id => id !== uId));
-                            }
-                          }}
-                          className="rounded text-brand-light focus:ring-brand-light"
-                        />
-                        <span>[{u.code}] {u.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* Edit Modal Special Exam Settings */}
               <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">

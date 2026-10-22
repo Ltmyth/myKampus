@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.decorators import action
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
     User, Faculty, Invitation, Course, CourseUnit, Application, Exam, Question, 
@@ -198,19 +199,54 @@ class ChangePasswordView(generics.GenericAPIView):
         })
 
 class VerifyPasswordView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         password = request.data.get('password')
         if not password:
             return Response({'detail': 'Password is required to unlock your session.'}, status=status.HTTP_400_BAD_REQUEST)
-        user = request.user
+
+        user = None
+        auth_header = request.headers.get('Authorization', '')
+        if auth_header.startswith('Bearer '):
+            raw_token = auth_header.split(' ')[1]
+            try:
+                from rest_framework_simplejwt.tokens import UntypedToken
+                validated_data = UntypedToken(raw_token)
+                user_id = validated_data.get('user_id')
+                if user_id:
+                    user = User.objects.filter(id=user_id).first()
+            except Exception:
+                pass
+
+        if not user:
+            username = request.data.get('username') or request.data.get('email')
+            if username:
+                user = User.objects.filter(
+                    models.Q(username__iexact=str(username).strip()) | 
+                    models.Q(email__iexact=str(username).strip()) |
+                    models.Q(reg_number__iexact=str(username).strip())
+                ).first()
+
+        if not user:
+            return Response({'detail': 'User session could not be identified. Please log in again.', 'verified': False}, status=status.HTTP_401_UNAUTHORIZED)
+
         if not user.check_password(str(password).strip()):
             log_system_event(user, "IDLE_REAUTH_FAILED", level="WARNING", details="Failed idle re-authentication attempt.")
             return Response({'detail': 'Invalid password. Please enter your correct password.', 'verified': False}, status=status.HTTP_400_BAD_REQUEST)
-        
+
+        refresh = MyTokenObtainPairSerializer.get_token(user)
         log_system_event(user, "IDLE_REAUTH_SUCCESS", level="INFO", details=f"User {user.username} re-authenticated successfully after idle timeout.")
-        return Response({'detail': 'Password verified successfully.', 'verified': True})
+        return Response({
+            'detail': 'Password verified successfully.',
+            'verified': True,
+            'tokens': {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token)
+            },
+            'user': UserSerializer(user).data
+        })
 
 class ServerTimeView(APIView):
     """
@@ -4374,7 +4410,38 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(models.Q(exam__course_id=course_param) | models.Q(exam__course__code__iexact=course_param))
         if faculty_param:
             qs = qs.filter(models.Q(exam__course__faculty_id=faculty_param) | models.Q(student__faculty_id=faculty_param) | models.Q(exam__course__faculty__code__iexact=faculty_param))
-        return qs
+
+        # Auto-finalize started attempts for exams that have ended
+        now_time = timezone.now()
+        unfinalized_exams = qs.filter(
+            completed_at__isnull=True,
+            exam__due_date__isnull=False,
+            exam__due_date__lt=now_time
+        )
+        if unfinalized_exams.exists():
+            for att in unfinalized_exams:
+                exam_questions = att.exam.questions.all()
+                total_q = exam_questions.count()
+                correct = 0
+                answers = att.answers or {}
+                for q in exam_questions:
+                    ans = answers.get(str(q.id))
+                    if ans and str(ans).strip().upper() == str(q.correct_option).strip().upper():
+                        correct += 1
+                score_pct = (correct / total_q * 100.0) if total_q > 0 else 0.0
+                att.score = round(score_pct, 2)
+                att.completed_at = att.exam.due_date or now_time
+                att.is_late = True
+                att.submission_type = 'system'
+                att.auto_submitted_reason = 'Auto-finalized: Examination window ended'
+                att.save(update_fields=['score', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+
+        return qs.select_related(
+            'student', 'student__faculty',
+            'exam', 'exam__course', 'exam__course__faculty', 'exam__course_unit', 'exam__lecturer'
+        ).prefetch_related(
+            'exam__additional_courses', 'exam__additional_course_units'
+        )
 
     @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
     def submit_exam(self, request, pk=None):
@@ -4391,10 +4458,12 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         tab_switches = request.data.get('tab_switches', 0)
         auto_submitted_reason = request.data.get('auto_submitted_reason', None)
         late_submission_reason = (request.data.get('late_submission_reason') or request.data.get('late_comment') or request.data.get('comment') or '').strip()
+        sub_type_param = (request.data.get('submission_type') or '').strip().lower()
 
-        # Hard Due Date Cutoff (with 3-minute network grace period for manual / auto-submissions)
+        # Hard Due Date Cutoff (system auto-submissions & security lockdown submissions are always accepted & autograded)
         grace_window = timezone.timedelta(minutes=3)
-        if exam.due_date and now > (exam.due_date + grace_window):
+        is_auto_or_system = bool(auto_submitted_reason or sub_type_param in ['system', 'security logs'])
+        if not is_auto_or_system and exam.due_date and now > (exam.due_date + grace_window):
             return Response({'detail': 'Exam Access Denied: The 3-minute grace period following the exam deadline (due date) has expired. Submissions are closed.'}, status=status.HTTP_400_BAD_REQUEST)
         
         is_late = attempt.is_late
@@ -5373,7 +5442,44 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(models.Q(test__course_id=course_param) | models.Q(test__course__code__iexact=course_param))
         if faculty_param:
             qs = qs.filter(models.Q(test__course__faculty_id=faculty_param) | models.Q(student__faculty_id=faculty_param) | models.Q(test__course__faculty__code__iexact=faculty_param))
-        return qs
+
+        # Auto-finalize started attempts for tests that have ended
+        now_time = timezone.now()
+        unfinalized_tests = qs.filter(
+            completed_at__isnull=True,
+            test__due_date__isnull=False,
+            test__due_date__lt=now_time
+        )
+        if unfinalized_tests.exists():
+            for att in unfinalized_tests:
+                test_questions = att.test.questions.all()
+                total_pts = sum(q.points for q in test_questions)
+                earned = 0.0
+                answers = att.answers or {}
+                for q in test_questions:
+                    ans = answers.get(str(q.id))
+                    if ans:
+                        if q.question_type == 'short':
+                            if str(ans).strip().lower() == str(q.correct_answer).strip().lower():
+                                earned += q.points
+                        else:
+                            if str(ans).strip().upper() == str(q.correct_answer).strip().upper():
+                                earned += q.points
+                score_pct = (earned / total_pts * 100.0) if total_pts > 0 else 0.0
+                att.score = round(score_pct, 2)
+                att.passed = score_pct >= att.test.pass_percentage
+                att.completed_at = att.test.due_date or now_time
+                att.is_late = True
+                att.submission_type = 'system'
+                att.auto_submitted_reason = 'Auto-finalized: Test window ended'
+                att.save(update_fields=['score', 'passed', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+
+        return qs.select_related(
+            'student', 'student__faculty',
+            'test', 'test__course', 'test__course__faculty', 'test__course_unit', 'test__lecturer'
+        ).prefetch_related(
+            'test__additional_courses', 'test__additional_course_units'
+        )
 
     @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
     def submit_test(self, request, pk=None):
@@ -5390,10 +5496,12 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         tab_switches = request.data.get('tab_switches', 0)
         auto_submitted_reason = request.data.get('auto_submitted_reason', None)
         late_submission_reason = (request.data.get('late_submission_reason') or request.data.get('late_comment') or request.data.get('comment') or '').strip()
+        sub_type_param = (request.data.get('submission_type') or '').strip().lower()
 
-        # Hard Due Date Cutoff (with 3-minute network grace period for manual / auto-submissions)
+        # Hard Due Date Cutoff (system auto-submissions & security lockdown submissions are always accepted & autograded)
         grace_window = timezone.timedelta(minutes=3)
-        if test_obj.due_date and now > (test_obj.due_date + grace_window):
+        is_auto_or_system = bool(auto_submitted_reason or sub_type_param in ['system', 'security logs'])
+        if not is_auto_or_system and test_obj.due_date and now > (test_obj.due_date + grace_window):
             return Response({'detail': 'Test Access Denied: The 3-minute grace period following the test deadline (due date) has expired. Submissions are closed.'}, status=status.HTTP_400_BAD_REQUEST)
         
         is_late = attempt.is_late
@@ -5945,7 +6053,7 @@ class ReportsViewSet(viewsets.ViewSet):
 
 # 14. Class Timetable ViewSet
 class ClassTimetableViewSet(viewsets.ModelViewSet):
-    queryset = ClassTimetable.objects.all().order_by('class_date', 'day_of_week', 'start_time')
+    queryset = ClassTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('class_date', 'day_of_week', 'start_time')
     serializer_class = ClassTimetableSerializer
 
     def get_permissions(self):
@@ -5955,7 +6063,7 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = ClassTimetable.objects.all().order_by('class_date', 'day_of_week', 'start_time')
+        qs = ClassTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('class_date', 'day_of_week', 'start_time')
         if not user or not user.is_authenticated:
             return qs.none()
 
@@ -6003,7 +6111,7 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
 
 # 15. Exam Timetable ViewSet
 class ExamTimetableViewSet(viewsets.ModelViewSet):
-    queryset = ExamTimetable.objects.all().order_by('exam_date', 'start_time')
+    queryset = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('exam_date', 'start_time')
     serializer_class = ExamTimetableSerializer
 
     def get_permissions(self):
@@ -6013,7 +6121,7 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = ExamTimetable.objects.all().order_by('exam_date', 'start_time')
+        qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('exam_date', 'start_time')
         if not user or not user.is_authenticated:
             return qs.none()
 
@@ -6061,9 +6169,34 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         instance.delete()
 
 # 16. System Audit Log ViewSet
+from rest_framework.pagination import PageNumberPagination
+
+class SystemLogPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = 'page_size'
+    max_page_size = 250
+
+    def get_paginated_response(self, data):
+        return Response({
+            'count': self.page.paginator.count,
+            'total_pages': self.page.paginator.num_pages,
+            'current_page': self.page.number,
+            'page_size': self.get_page_size(self.request),
+            'next': self.get_next_link(),
+            'previous': self.get_previous_link(),
+            'results': data
+        })
+
 class SystemLogViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = SystemLog.objects.all().order_by('-timestamp')
+    queryset = SystemLog.objects.select_related('user').all().order_by('-timestamp')
     serializer_class = SystemLogSerializer
+    pagination_class = SystemLogPagination
+
+    @property
+    def paginator(self):
+        if self.request.query_params.get('all') in ['true', '1'] or self.request.query_params.get('pagination') in ['false', '0']:
+            return None
+        return super().paginator
 
     def get_permissions(self):
         if self.action == 'export_csv':
@@ -6071,13 +6204,19 @@ class SystemLogViewSet(viewsets.ReadOnlyModelViewSet):
         return [permissions.IsAuthenticated(), IsAdmin()]
 
     def get_queryset(self):
-        qs = super().get_queryset()
+        qs = SystemLog.objects.select_related('user').all().order_by('-timestamp')
         level = self.request.query_params.get('level')
         search = self.request.query_params.get('search')
         if level and level != 'ALL':
             qs = qs.filter(level=level.upper())
         if search:
-            qs = qs.filter(action__icontains=search) | qs.filter(details__icontains=search) | qs.filter(user__username__icontains=search)
+            qs = qs.filter(
+                models.Q(action__icontains=search) |
+                models.Q(details__icontains=search) |
+                models.Q(user__username__icontains=search) |
+                models.Q(user__first_name__icontains=search) |
+                models.Q(user__last_name__icontains=search)
+            )
         return qs
 
     @action(detail=False, methods=['get'])

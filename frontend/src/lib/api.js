@@ -138,7 +138,7 @@ export async function apiRequest(endpoint, options = {}) {
         }
 
         if (response.status === 401 && typeof window !== 'undefined') {
-          if (!endpoint.includes('/auth/login/')) {
+          if (!endpoint.includes('/auth/login/') && !endpoint.includes('/auth/verify_password/')) {
             localStorage.removeItem('ciu_tokens');
             localStorage.removeItem('ciu_user');
             if (errorMessage.toLowerCase().includes('session') || errorMessage.toLowerCase().includes('device')) {

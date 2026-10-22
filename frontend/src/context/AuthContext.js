@@ -99,8 +99,18 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const reauthenticate = (tokens, userProfile) => {
+    if (tokens) {
+      localStorage.setItem('ciu_tokens', JSON.stringify(tokens));
+    }
+    if (userProfile) {
+      localStorage.setItem('ciu_user', JSON.stringify(userProfile));
+      setUser(userProfile);
+    }
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, reauthenticate }}>
       {children}
     </AuthContext.Provider>
   );

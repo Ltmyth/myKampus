@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { api, getApiBaseUrl, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
+import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function TestPortalPage() {
   const { user } = useAuth();
@@ -13,6 +14,7 @@ export default function TestPortalPage() {
   const [courses, setCourses] = useState([]);
   const [courseUnits, setCourseUnits] = useState([]);
   const [faculties, setFaculties] = useState([]);
+  const [testCatalogPage, setTestCatalogPage] = useState(1);
   const [attempts, setAttempts] = useState([]);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
@@ -66,6 +68,7 @@ export default function TestPortalPage() {
   const [selectedFacultyFilter, setSelectedFacultyFilter] = useState('All');
   const [selectedSemesterFilter, setSelectedSemesterFilter] = useState('All');
   const [selectedAcademicYearFilter, setSelectedAcademicYearFilter] = useState('All');
+  const [selectedDateFilter, setSelectedDateFilter] = useState('');
   // Bulk Actions & Expansion State for Tests
   const [selectedTestIds, setSelectedTestIds] = useState([]);
   const [expandedTestIds, setExpandedTestIds] = useState([]);
@@ -180,6 +183,9 @@ export default function TestPortalPage() {
   const [editAllowedAttempts, setEditAllowedAttempts] = useState(1);
   const [editScheduledStart, setEditScheduledStart] = useState('');
   const [editDueDate, setEditDueDate] = useState('');
+  const [editSemester, setEditSemester] = useState('0');
+  const [editYearOfStudy, setEditYearOfStudy] = useState('0');
+  const [editAcademicYear, setEditAcademicYear] = useState('2026/2027');
   const [editAdditionalCourseUnits, setEditAdditionalCourseUnits] = useState([]);
   const [editTestIsSpecial, setEditTestIsSpecial] = useState(false);
   const [editTestSpecialStudents, setEditTestSpecialStudents] = useState([]);
@@ -277,6 +283,10 @@ export default function TestPortalPage() {
   useEffect(() => {
     loadPortalData();
   }, []);
+
+  useEffect(() => {
+    setTestCatalogPage(1);
+  }, [searchQuery, selectedCourseFilter, selectedCourseUnitFilter, selectedTestStatusFilter, selectedCategoryFilter, selectedFacultyFilter, selectedSemesterFilter, selectedAcademicYearFilter]);
 
   async function loadPortalData() {
     try {
@@ -539,6 +549,9 @@ export default function TestPortalPage() {
     setEditAllowedAttempts(testItem.allowed_attempts || 1);
     setEditScheduledStart(toUgandanDatetimeLocal(testItem.scheduled_start));
     setEditDueDate(toUgandanDatetimeLocal(testItem.due_date));
+    setEditSemester(String(testItem.semester ?? 0));
+    setEditYearOfStudy(String(testItem.year_of_study ?? 0));
+    setEditAcademicYear(testItem.academic_year || '2026/2027');
     setEditTestIsSpecial(testItem.is_special || false);
     setEditTestSpecialStudents(testItem.special_students || []);
     setEditTestStudentSearch('');
@@ -577,7 +590,10 @@ export default function TestPortalPage() {
         allowed_attempts: parseInt(editAllowedAttempts),
         scheduled_start: getUgandanISOString(editScheduledStart),
         due_date: getUgandanISOString(editDueDate),
-        additional_course_units: editAdditionalCourseUnits.map(id => parseInt(id)),
+        semester: parseInt(editSemester || 0),
+        year_of_study: parseInt(editYearOfStudy || 0),
+        academic_year: (editAcademicYear || '2026/2027').trim(),
+        additional_course_units: [],
         is_special: editTestIsSpecial,
         special_students: editTestIsSpecial ? editTestSpecialStudents.map(id => parseInt(id)) : []
       };
@@ -643,7 +659,7 @@ export default function TestPortalPage() {
         additional_courses: extraCourses,
         target_course_ids: finalCourseIds.map(id => parseInt(id)),
         course_unit: selectedCourseUnit ? parseInt(selectedCourseUnit) : null,
-        additional_course_units: targetCourseUnitIds.map(id => parseInt(id)),
+        additional_course_units: [],
         category,
         duration_minutes: parseInt(duration),
         pass_percentage: parseFloat(passPercentage),
@@ -1101,7 +1117,21 @@ ANSWER: C`;
     const matchesAcademicYear = selectedAcademicYearFilter === 'All' ? true : (
       !t.academic_year || t.academic_year === 'All' || t.academic_year.toLowerCase() === selectedAcademicYearFilter.toLowerCase()
     );
-    return matchesSearch && matchesCourse && matchesCourseUnit && matchesStatus && matchesCategory && matchesFaculty && matchesSemester && matchesAcademicYear;
+    const matchesDate = !selectedDateFilter ? true : (() => {
+      const getUgandanDateOnly = (dStr) => {
+        if (!dStr) return null;
+        try {
+          return new Date(dStr).toLocaleDateString('en-CA', { timeZone: 'Africa/Kampala' });
+        } catch (e) {
+          return null;
+        }
+      };
+      const startDate = getUgandanDateOnly(t.scheduled_start);
+      const dueDate = getUgandanDateOnly(t.due_date);
+      const createdDate = getUgandanDateOnly(t.created_at);
+      return startDate === selectedDateFilter || dueDate === selectedDateFilter || createdDate === selectedDateFilter;
+    })();
+    return matchesSearch && matchesCourse && matchesCourseUnit && matchesStatus && matchesCategory && matchesFaculty && matchesSemester && matchesAcademicYear && matchesDate;
   });
 
   // Calculate Metrics
@@ -1130,13 +1160,10 @@ ANSWER: C`;
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentTestCleared = Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
+  const TESTS_PER_PAGE = 20;
+  const totalTestPages = Math.max(1, Math.ceil(filteredTests.length / TESTS_PER_PAGE));
+  const safeTestPage = Math.min(testCatalogPage, totalTestPages);
+  const paginatedFilteredTests = filteredTests.slice((safeTestPage - 1) * TESTS_PER_PAGE, safeTestPage * TESTS_PER_PAGE);
 
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
@@ -1271,33 +1298,14 @@ ANSWER: C`;
         {/* Right: Quick Action Buttons */}
         <div className="flex items-center space-x-2 shrink-0">
           {canBuildTest && activeTab === 'catalog' && (
-            <>
-              <button
-                type="button"
-                onClick={handleStartNewTestBuilder}
-                className="px-3.5 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center space-x-1.5 cursor-pointer"
-                title="Create a new test paper from scratch in Test Builder"
-              >
-                <span>➕ Create New Test</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTxtMode('new');
-                  setTxtTitle('');
-                  setTxtCourseUnit(selectedCourseUnit || (assignedCourseUnits[0]?.id || ''));
-                  setTxtScheduledStart(getUgandanNowDatetimeLocal());
-                  const d = new Date();
-                  d.setDate(d.getDate() + 2);
-                  setTxtDueDate(toUgandanDatetimeLocal(d.toISOString()));
-                  setShowTxtModal(true);
-                }}
-                className="px-3 py-2 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold rounded-xl transition-all flex items-center space-x-1 cursor-pointer"
-                title="Upload an Aiken format .txt file to build a test automatically"
-              >
-                <span>📄 Upload .TXT</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={handleStartNewTestBuilder}
+              className="px-3.5 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-xs transition-all flex items-center space-x-1.5 cursor-pointer"
+              title="Create a new test paper from scratch in Test Builder"
+            >
+              <span>➕ Create New Test</span>
+            </button>
           )}
 
           {activeTab === 'builder' && (
@@ -1460,6 +1468,30 @@ ANSWER: C`;
                 <option value="2024/2025">2024/2025</option>
               </select>
             </div>
+
+            {/* Date filter */}
+            <div className="flex items-center space-x-1">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">📅 Date:</span>
+              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg px-2 py-0.5">
+                <input
+                  type="date"
+                  value={selectedDateFilter}
+                  onChange={(e) => setSelectedDateFilter(e.target.value)}
+                  className="bg-transparent text-xs font-bold text-slate-800 focus:outline-none cursor-pointer"
+                  title="Filter tests by start, due, or creation date (Ugandan local time)"
+                />
+                {selectedDateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDateFilter('')}
+                    className="ml-1 text-slate-400 hover:text-slate-600 font-bold text-xs cursor-pointer"
+                    title="Clear date filter"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1539,7 +1571,9 @@ ANSWER: C`;
             </div>
 
             {/* High-Density Student Tests Table */}
-            {filteredTests.length === 0 ? (
+            {loading ? (
+              <TableSkeleton rows={6} cols={8} />
+            ) : filteredTests.length === 0 ? (
               <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
                 <span className="text-3xl block">📝</span>
                 <p className="text-slate-700 font-bold text-sm">No tests match your active filter criteria</p>
@@ -1562,7 +1596,7 @@ ANSWER: C`;
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-700">
-                      {filteredTests.map((testItem) => {
+                      {paginatedFilteredTests.map((testItem) => {
                         const myAttempt = attempts.find(a => a.test === testItem.id);
                         const isExpanded = expandedTestIds.includes(testItem.id);
                         const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
@@ -1675,9 +1709,15 @@ ANSWER: C`;
                                       </span>
                                     )
                                   ) : (
-                                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 block">
-                                      🔄 In Progress
-                                    </span>
+                                    (testItem.due_date && new Date(testItem.due_date).getTime() < Date.now()) || testItem.status === 'Ended' ? (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 block">
+                                        Submitted
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 block">
+                                        🔄 In Progress
+                                      </span>
+                                    )
                                   )
                                 ) : (
                                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 block">
@@ -1713,12 +1753,25 @@ ANSWER: C`;
                                         <span className="text-[10px] text-slate-400 font-medium italic">Pending</span>
                                       )
                                     ) : (
-                                      <button
-                                        onClick={() => router.push(`/dashboard/tests/${testItem.id}`)}
-                                        className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
-                                      >
-                                        Resume
-                                      </button>
+                                      (testItem.due_date && new Date(testItem.due_date).getTime() < Date.now()) || testItem.status === 'Ended' ? (
+                                        testItem.is_results_released ? (
+                                          <button
+                                            onClick={() => router.push(`/dashboard/tests/${testItem.id}/results?attemptId=${myAttempt.id}`)}
+                                            className="px-2.5 py-1 bg-brand-light text-white text-[10px] font-bold rounded-lg hover:bg-brand-medium transition-all shadow-xs cursor-pointer"
+                                          >
+                                            Scorecard
+                                          </button>
+                                        ) : (
+                                          <span className="text-[10px] text-slate-400 font-medium italic">Pending</span>
+                                        )
+                                      ) : (
+                                        <button
+                                          onClick={() => router.push(`/dashboard/tests/${testItem.id}`)}
+                                          className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                        >
+                                          Resume
+                                        </button>
+                                      )
                                     )
                                   ) : (
                                     <button
@@ -1785,6 +1838,52 @@ ANSWER: C`;
                     </tbody>
                   </table>
                 </div>
+                {filteredTests.length > TESTS_PER_PAGE && (
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 bg-white border-t border-slate-200 text-xs">
+                    <p className="text-slate-500 font-medium">
+                      Showing <span className="font-bold text-slate-800">{((safeTestPage - 1) * TESTS_PER_PAGE) + 1}</span> to{' '}
+                      <span className="font-bold text-slate-800">{Math.min(safeTestPage * TESTS_PER_PAGE, filteredTests.length)}</span> of{' '}
+                      <span className="font-bold text-slate-800">{filteredTests.length}</span> tests
+                    </p>
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(1)}
+                        disabled={safeTestPage <= 1}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        « First
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(p => Math.max(1, p - 1))}
+                        disabled={safeTestPage <= 1}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        ‹ Prev
+                      </button>
+                      <span className="px-2.5 py-1 bg-brand-light text-white font-extrabold rounded-lg">
+                        Page {safeTestPage} of {totalTestPages}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(p => Math.min(totalTestPages, p + 1))}
+                        disabled={safeTestPage >= totalTestPages}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        Next ›
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(totalTestPages)}
+                        disabled={safeTestPage >= totalTestPages}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        Last »
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1877,7 +1976,9 @@ ANSWER: C`;
             </div>
 
             {/* High-Density Tests List Table */}
-            {filteredTests.length === 0 ? (
+            {loading ? (
+              <TableSkeleton rows={8} cols={9} />
+            ) : filteredTests.length === 0 ? (
               <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
                 <span className="text-3xl block">📝</span>
                 <p className="text-slate-700 font-bold text-sm">No tests match your active filter criteria</p>
@@ -1911,7 +2012,7 @@ ANSWER: C`;
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-700">
-                      {filteredTests.map((testItem) => {
+                      {paginatedFilteredTests.map((testItem) => {
                         const isSelected = selectedTestIds.includes(testItem.id);
                         const isExpanded = expandedTestIds.includes(testItem.id);
                         const canManageThisTest = isAdmin || (isLecturer && (testItem.lecturer === user.id || testItem.lecturer_name === user.username));
@@ -1971,11 +2072,6 @@ ANSWER: C`;
                                     <span className="text-[10.5px] text-slate-500 block truncate max-w-[170px]">
                                       Prog: [{testItem.course_code}] {testItem.course_name}
                                     </span>
-                                    {testItem.additional_course_unit_details?.length > 0 && (
-                                      <span className="text-[9.5px] text-indigo-700 font-semibold block">
-                                        +{testItem.additional_course_unit_details.length} additional unit(s)
-                                      </span>
-                                    )}
                                   </div>
                                 ) : (
                                   <div className="space-y-0.5">
@@ -2256,6 +2352,52 @@ ANSWER: C`;
                     </tbody>
                   </table>
                 </div>
+                {filteredTests.length > TESTS_PER_PAGE && (
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3 bg-white border-t border-slate-200 text-xs">
+                    <p className="text-slate-500 font-medium">
+                      Showing <span className="font-bold text-slate-800">{((safeTestPage - 1) * TESTS_PER_PAGE) + 1}</span> to{' '}
+                      <span className="font-bold text-slate-800">{Math.min(safeTestPage * TESTS_PER_PAGE, filteredTests.length)}</span> of{' '}
+                      <span className="font-bold text-slate-800">{filteredTests.length}</span> tests
+                    </p>
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(1)}
+                        disabled={safeTestPage <= 1}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        « First
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(p => Math.max(1, p - 1))}
+                        disabled={safeTestPage <= 1}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        ‹ Prev
+                      </button>
+                      <span className="px-2.5 py-1 bg-brand-light text-white font-extrabold rounded-lg">
+                        Page {safeTestPage} of {totalTestPages}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(p => Math.min(totalTestPages, p + 1))}
+                        disabled={safeTestPage >= totalTestPages}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        Next ›
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTestCatalogPage(totalTestPages)}
+                        disabled={safeTestPage >= totalTestPages}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 font-bold disabled:opacity-40 cursor-pointer"
+                      >
+                        Last »
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2347,25 +2489,8 @@ ANSWER: C`;
           
           {/* Create Test Form */}
           <div className="green-card rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-emerald-100 pb-2">
+            <div className="border-b border-emerald-100 pb-2">
               <h3 className="text-sm font-bold text-slate-850 uppercase tracking-wider">Create New Test</h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setTxtMode('new');
-                  setTxtTitle('');
-                  setTxtCourseUnit(selectedCourseUnit || (assignedCourseUnits[0]?.id || ''));
-                  setTxtScheduledStart(getUgandanNowDatetimeLocal());
-                  const d = new Date();
-                  d.setDate(d.getDate() + 2);
-                  setTxtDueDate(toUgandanDatetimeLocal(d.toISOString()));
-                  setShowTxtModal(true);
-                }}
-                className="px-2.5 py-1 bg-teal-50 text-teal-800 hover:bg-teal-100 border border-teal-200 text-xs font-bold rounded-lg transition-all flex items-center space-x-1"
-                title="Translate a .txt Aiken format file into a test paper"
-              >
-                <span>📄 Upload .TXT Paper</span>
-              </button>
             </div>
 
             <form onSubmit={handleCreateTest} className="space-y-3">
@@ -2405,37 +2530,6 @@ ANSWER: C`;
                   <p className="text-[10.5px] text-amber-700 mt-1 italic font-medium">No course units match &quot;{unitSearchQuery}&quot;.</p>
                 )}
               </div>
-
-              {assignedCourseUnits.length > 1 && (
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Additional Assigned Units (Cross-Unit Setting)
-                  </label>
-                  <div className="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 bg-slate-50 space-y-1 text-xs">
-                    {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).map((u) => (
-                      <label key={u.id} className="flex items-center space-x-2 font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={targetCourseUnitIds.includes(u.id) || targetCourseUnitIds.includes(String(u.id))}
-                          onChange={(e) => {
-                            const uId = u.id;
-                            if (e.target.checked) {
-                              setTargetCourseUnitIds(prev => [...prev.filter(id => id !== uId), uId]);
-                            } else {
-                              setTargetCourseUnitIds(prev => prev.filter(id => id !== uId));
-                            }
-                          }}
-                          className="rounded text-brand-light focus:ring-brand-light"
-                        />
-                        <span>[{u.code}] {u.name} (Yr {u.year_of_study || 1}, Sem {u.semester || 1})</span>
-                      </label>
-                    ))}
-                    {filteredAssignedCourseUnits.filter(u => String(u.id) !== String(selectedCourseUnit)).length === 0 && (
-                      <p className="text-[10px] text-slate-400 italic">No additional units match filter.</p>
-                    )}
-                  </div>
-                </div>
-              )}
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Target Course Program(s) *</label>
@@ -2812,12 +2906,6 @@ ANSWER: C`;
                           <span>💾 Save Details</span>
                         </button>
                         <button
-                          onClick={() => handleBulkSeedQuestions(selectedTest.id)}
-                          className="px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold rounded-lg transition-all"
-                        >
-                          ⚡ Seed Sample Package
-                        </button>
-                        <button
                           onClick={() => {
                             setTxtMode('append');
                             setShowTxtModal(true);
@@ -2842,7 +2930,7 @@ ANSWER: C`;
                 <div className="space-y-3 max-h-96 overflow-y-auto custom-scrollbar pr-1">
                   {questions.length === 0 ? (
                     <div className="py-8 text-center text-slate-400 text-xs font-medium bg-slate-50 rounded-xl border border-dashed border-slate-200">
-                      No questions added to this test yet. Click &quot;Seed Sample Package&quot; or fill the form below.
+                      No questions added to this test yet. Click &quot;📄 Import .TXT&quot; or fill the form below.
                     </div>
                   ) : (
                     questions.map((q, idx) => (
@@ -2980,10 +3068,10 @@ ANSWER: C`;
                   <div className="p-3.5 bg-white rounded-xl border border-slate-200 shadow-xs space-y-1">
                     <span className="font-extrabold text-slate-800 flex items-center space-x-1.5">
                       <span>2️⃣</span>
-                      <span>Bulk Upload</span>
+                      <span>Import .TXT in Editor</span>
                     </span>
                     <p className="text-[11px] text-slate-500">
-                      Have an Aiken formatted file? Click <strong>Upload .TXT Paper</strong> on the left to parse and create instantly.
+                      Have an Aiken formatted file? Use <strong>Import .TXT</strong> inside the Question Editor to parse and attach questions instantly.
                     </p>
                   </div>
                 </div>
@@ -3342,6 +3430,47 @@ ANSWER: C`;
                 </div>
               </div>
 
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Target Semester</label>
+                  <select
+                    value={editSemester}
+                    onChange={(e) => setEditSemester(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="0">All Semesters (0)</option>
+                    <option value="1">Semester 1</option>
+                    <option value="2">Semester 2</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
+                  <select
+                    value={editYearOfStudy}
+                    onChange={(e) => setEditYearOfStudy(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="0">All Years (0)</option>
+                    <option value="1">Year 1</option>
+                    <option value="2">Year 2</option>
+                    <option value="3">Year 3</option>
+                    <option value="4">Year 4</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
+                  <select
+                    value={editAcademicYear}
+                    onChange={(e) => setEditAcademicYear(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  >
+                    <option value="2026/2027">2026/2027</option>
+                    <option value="2025/2026">2025/2026</option>
+                    <option value="2024/2025">2024/2025</option>
+                  </select>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <div className="p-2 rounded-xl border-2 border-emerald-400 bg-emerald-50/30">
                   <label className="block text-[10px] text-emerald-800 font-extrabold mb-1 flex items-center space-x-1">
@@ -3370,34 +3499,6 @@ ANSWER: C`;
                   />
                 </div>
               </div>
-
-              {assignedCourseUnits.length > 1 && (
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Additional Assigned Units (Cross-Unit Setting)
-                  </label>
-                  <div className="max-h-24 overflow-y-auto border border-slate-200 rounded-lg p-2 bg-slate-50 space-y-1 text-xs">
-                    {assignedCourseUnits.filter(u => String(u.id) !== String(editingTestModal.course_unit)).map((u) => (
-                      <label key={u.id} className="flex items-center space-x-2 font-medium text-slate-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={editAdditionalCourseUnits.includes(u.id) || editAdditionalCourseUnits.includes(String(u.id))}
-                          onChange={(e) => {
-                            const uId = u.id;
-                            if (e.target.checked) {
-                              setEditAdditionalCourseUnits(prev => [...prev.filter(id => id !== uId), uId]);
-                            } else {
-                              setEditAdditionalCourseUnits(prev => prev.filter(id => id !== uId));
-                            }
-                          }}
-                          className="rounded text-brand-light focus:ring-brand-light"
-                        />
-                        <span>[{u.code}] {u.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* Special Test Configuration in Edit Modal */}
               <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-2.5">

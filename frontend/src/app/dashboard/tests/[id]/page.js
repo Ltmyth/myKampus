@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, use } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { useRouter } from 'next/navigation';
+import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
 
 export default function TestRunnerPage({ params }) {
   const unwrappedParams = use(params);
@@ -53,11 +54,16 @@ export default function TestRunnerPage({ params }) {
   const activeAttemptRef = useRef(null);
   const testObjRef = useRef(null);
   const tabSwitchesRef = useRef(0);
+  const answersRef = useRef({});
 
   // Webcam Proctoring Refs & States
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
 
   useEffect(() => {
     activeAttemptRef.current = activeAttempt;
@@ -363,10 +369,22 @@ export default function TestRunnerPage({ params }) {
       }
     }
 
+    let finalAnswers = answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers;
+    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
+      try {
+        const draftKey = `ciu_test_draft_${testId}_${user?.id}`;
+        const draftStr = localStorage.getItem(draftKey);
+        if (draftStr) {
+          const parsed = JSON.parse(draftStr);
+          if (parsed?.answers) finalAnswers = parsed.answers;
+        }
+      } catch (_) {}
+    }
+
     try {
       const nowIso = new Date().toISOString();
       await api.post(`/test-attempts/${finalAtt.id}/submit/`, {
-        answers,
+        answers: finalAnswers || {},
         tab_switches: tabSwitchesRef.current || tabSwitches,
         auto_submitted_reason: reason,
         late_submission_reason: customLateReason || lateReason,
@@ -399,12 +417,7 @@ export default function TestRunnerPage({ params }) {
   };
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 space-y-4">
-        <div className="w-10 h-10 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-        <p className="text-xs text-slate-500 font-semibold">Initiating Security Lockdown & Test Workspace...</p>
-      </div>
-    );
+    return <AssessmentRunnerSkeleton />;
   }
 
   if (securityNotice && !activeAttempt) {

@@ -121,14 +121,6 @@ export default function ApplicationsPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
       
@@ -208,7 +200,20 @@ export default function ApplicationsPage() {
               </span>
             </div>
             
-            {paginatedApplications.length === 0 ? (
+            {loading ? (
+              <div className="space-y-4 animate-pulse">
+                {[1, 2, 3].map((i) => (
+                  <div key={i} className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="space-y-2 w-full max-w-md">
+                      <div className="h-5 w-48 bg-slate-200 rounded"></div>
+                      <div className="h-3.5 w-64 bg-slate-100 rounded"></div>
+                      <div className="h-10 w-full bg-white rounded-lg border border-slate-200"></div>
+                    </div>
+                    <div className="h-7 w-24 bg-slate-200 rounded-full shrink-0"></div>
+                  </div>
+                ))}
+              </div>
+            ) : paginatedApplications.length === 0 ? (
               <p className="text-center text-slate-400 text-sm py-8">No application filings match your current filter rules.</p>
             ) : (
               <div className="space-y-4">

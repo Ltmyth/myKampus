@@ -4,6 +4,7 @@ import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { api, getApiBaseUrl } from '@/lib/api';
 import ConfirmationModal from '@/components/ConfirmationModal';
+import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function FacultyManagementPage() {
   const { user } = useAuth();
@@ -1391,13 +1392,7 @@ export default function FacultyManagementPage() {
     return matchesSearch && matchesYear;
   });
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
+
 
   return (
     <div className="space-y-8 animate-fade-in">
@@ -1663,7 +1658,9 @@ export default function FacultyManagementPage() {
           </div>
 
           {/* Courses High-Density List Table */}
-          {filteredCourses.length === 0 ? (
+          {loading ? (
+            <TableSkeleton rows={8} cols={6} />
+          ) : filteredCourses.length === 0 ? (
             <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
               <span className="text-3xl block">📚</span>
               <p className="text-slate-700 font-bold text-sm">No courses matching your criteria</p>
@@ -1957,7 +1954,9 @@ export default function FacultyManagementPage() {
           </div>
 
           {/* Timetable Cards / Grid */}
-          {filteredTimetables.length === 0 ? (
+          {loading ? (
+            <GridSkeleton count={6} />
+          ) : filteredTimetables.length === 0 ? (
             <div className="bg-white rounded-2xl p-12 text-center border border-slate-200">
               <p className="text-slate-400 text-sm font-medium">No class timetables scheduled for this day or course selection.</p>
               {isSecretaryOrStaff && (
@@ -2079,7 +2078,10 @@ export default function FacultyManagementPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {loading ? (
+            <GridSkeleton count={6} />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {visibleFaculties.map((fac) => (
               <div key={fac.id} className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4 flex flex-col justify-between hover:shadow-md transition-all">
                 <div className="space-y-3">
@@ -2237,6 +2239,7 @@ export default function FacultyManagementPage() {
               </div>
             ))}
           </div>
+          )}
         </div>
       )}
 
@@ -2464,7 +2467,9 @@ export default function FacultyManagementPage() {
               </div>
             </div>
 
-            {filteredCourseUnits.length === 0 ? (
+            {loading ? (
+              <TableSkeleton rows={8} cols={7} />
+            ) : filteredCourseUnits.length === 0 ? (
               <p className="text-slate-400 text-xs py-8 text-center italic bg-slate-50/50 rounded-xl border border-slate-100">
                 {courseUnits.length === 0 ? 'No course units registered yet.' : 'No course units match the selected filters.'}
               </p>
@@ -3161,7 +3166,9 @@ export default function FacultyManagementPage() {
                     </div>
                   </div>
                   
-                  {filteredStudents.length === 0 ? (
+                  {loading ? (
+                    <TableSkeleton rows={8} cols={6} />
+                  ) : filteredStudents.length === 0 ? (
                     <p className="text-slate-400 text-xs py-8 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200">
                       No student accounts match your filter criteria.
                     </p>

@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
+import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
 
 export default function TakeExamPage() {
   const { id: examId } = useParams();
@@ -53,11 +54,16 @@ export default function TakeExamPage() {
   const attemptRef = useRef(null);
   const examRef = useRef(null);
   const tabSwitchesRef = useRef(0);
+  const answersRef = useRef({});
 
   // Webcam Proctoring Refs & States
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
+
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
 
   useEffect(() => {
     attemptRef.current = attempt;
@@ -346,14 +352,39 @@ export default function TakeExamPage() {
     const finalAttId = attId || attemptRef.current?.id || attempt?.id;
     if (!finalAttId) return; // Strict guard: no attempt launched = no auto-submission
     autoSubmittedRef.current = true;
-    const finalAnswers = currentAnswers || answers;
+
+    let finalAnswers = (currentAnswers && Object.keys(currentAnswers).length > 0)
+      ? currentAnswers
+      : (answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers);
+    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
+      try {
+        const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
+        const draftStr = localStorage.getItem(draftKey);
+        if (draftStr) {
+          const parsed = JSON.parse(draftStr);
+          if (parsed && typeof parsed === 'object') finalAnswers = parsed;
+        }
+      } catch (_) {}
+    }
     const finalSwitches = switches !== null ? switches : (tabSwitchesRef.current || tabSwitches);
 
     performSubmit(finalAttId, finalAnswers, finalSwitches, reason, explicitSubmissionType);
   };
 
-  const performSubmit = async (attId, answersPayload, switches = tabSwitches, reason = null, explicitSubmissionType = null) => {
-    const finalAnswers = answersPayload || answers;
+  const performSubmit = async (attId, answersPayload = null, switches = null, reason = null, explicitSubmissionType = null) => {
+    let finalAnswers = (answersPayload && Object.keys(answersPayload).length > 0)
+      ? answersPayload
+      : (answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers);
+    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
+      try {
+        const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
+        const draftStr = localStorage.getItem(draftKey);
+        if (draftStr) {
+          const parsed = JSON.parse(draftStr);
+          if (parsed && typeof parsed === 'object') finalAnswers = parsed;
+        }
+      } catch (_) {}
+    }
     try {
       const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
       localStorage.setItem(draftKey, JSON.stringify(finalAnswers));
@@ -376,10 +407,11 @@ export default function TakeExamPage() {
         }
       }
 
+      const finalSwitches = switches !== null ? switches : (tabSwitchesRef.current || tabSwitches);
       const nowIso = new Date().toISOString();
       await api.post(`/attempts/${attId}/submit/`, {
         answers: finalAnswers,
-        tab_switches: switches,
+        tab_switches: finalSwitches,
         auto_submitted_reason: reason,
         late_submission_reason: lateReason,
         submission_type: subType,
@@ -411,12 +443,7 @@ export default function TakeExamPage() {
   };
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] space-y-4">
-        <div className="w-10 h-10 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-        <p className="text-slate-500 font-semibold text-sm">Validating exam attempt and loading questions...</p>
-      </div>
-    );
+    return <AssessmentRunnerSkeleton />;
   }
 
   if (errorMsg) {

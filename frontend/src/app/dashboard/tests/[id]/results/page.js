@@ -4,6 +4,7 @@ import { useState, useEffect, use } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { ScorecardSkeleton } from '@/components/PortalSkeletons';
 
 export default function TestResultsPage({ params }) {
   const unwrappedParams = use(params);
@@ -47,12 +48,7 @@ export default function TestResultsPage({ params }) {
   }
 
   if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-24 space-y-4">
-        <div className="w-10 h-10 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-        <p className="text-xs text-slate-500 font-semibold">Generating Academic Scorecard...</p>
-      </div>
-    );
+    return <ScorecardSkeleton />;
   }
 
   if (errorMsg || !resultData) {

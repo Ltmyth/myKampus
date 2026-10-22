@@ -6,9 +6,10 @@ import { api } from '@/lib/api';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import SystemNoticeBanner from '@/components/SystemNoticeBanner';
+import { WorkspaceSkeleton } from '@/components/PortalSkeletons';
 
 export default function DashboardLayout({ children }) {
-  const { user, loading, logout } = useAuth();
+  const { user, loading, logout, reauthenticate } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -122,7 +123,18 @@ export default function DashboardLayout({ children }) {
     setIdleError('');
     setVerifyingIdle(true);
     try {
-      await api.post('/auth/verify_password/', { password: idlePassword });
+      const res = await api.post('/auth/verify_password/', {
+        password: idlePassword,
+        username: user?.username || user?.email || user?.reg_number
+      });
+      if (res?.tokens) {
+        if (reauthenticate) {
+          reauthenticate(res.tokens, res.user);
+        } else {
+          localStorage.setItem('ciu_tokens', JSON.stringify(res.tokens));
+          if (res.user) localStorage.setItem('ciu_user', JSON.stringify(res.user));
+        }
+      }
       setIsIdleLocked(false);
       setIdlePassword('');
       setIdleError('');
@@ -177,12 +189,7 @@ export default function DashboardLayout({ children }) {
   };
 
   if (loading) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center bg-slate-50 min-h-screen">
-        <div className="w-10 h-10 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-        <p className="mt-4 text-slate-500 font-medium text-sm">Loading workspace...</p>
-      </div>
-    );
+    return <WorkspaceSkeleton />;
   }
 
   if (!user) return null;

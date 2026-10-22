@@ -102,7 +102,13 @@ TEMPLATES = [
 WSGI_APPLICATION = 'mykampus_backend.wsgi.application'
 
 # Database
-use_sqlite = os.getenv('USE_SQLITE', 'False').lower() in ('true', '1', 'yes')
+# Default to SQLite on localhost/dev; use PostgreSQL for production or when USE_SQLITE=False
+env_use_sqlite = os.getenv('USE_SQLITE')
+is_production = (
+    os.getenv('DJANGO_ENV', '').lower() == 'production' or
+    os.getenv('ENVIRONMENT', '').lower() == 'production' or
+    os.getenv('USE_POSTGRES', '').lower() in ('true', '1', 'yes')
+)
 
 try:
     import psycopg2
@@ -113,6 +119,12 @@ except ImportError:
         has_postgres = True
     except ImportError:
         has_postgres = False
+
+if env_use_sqlite is not None:
+    use_sqlite = env_use_sqlite.lower() in ('true', '1', 'yes')
+else:
+    # On localhost/development, default to SQLite; in production, use PostgreSQL
+    use_sqlite = not (is_production and has_postgres)
 
 if use_sqlite or not has_postgres:
     DATABASES = {

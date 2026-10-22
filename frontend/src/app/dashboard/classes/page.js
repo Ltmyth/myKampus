@@ -160,14 +160,6 @@ export default function ClassesPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <div className="w-8 h-8 border-4 border-brand-light/20 border-t-brand-light rounded-full animate-spin"></div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
       
@@ -210,7 +202,21 @@ export default function ClassesPage() {
           <div className="green-card rounded-2xl p-6 space-y-4">
             <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Lecture Resources & Files</h3>
             
-            {filteredContents.length === 0 ? (
+            {loading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 animate-pulse">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
+                    <div className="flex justify-between">
+                      <div className="h-4 w-16 bg-slate-200 rounded"></div>
+                      <div className="h-3 w-20 bg-slate-100 rounded"></div>
+                    </div>
+                    <div className="h-5 w-3/4 bg-slate-200 rounded"></div>
+                    <div className="h-3.5 w-full bg-slate-100 rounded"></div>
+                    <div className="h-8 w-full bg-slate-100 rounded-lg"></div>
+                  </div>
+                ))}
+              </div>
+            ) : filteredContents.length === 0 ? (
               <p className="text-slate-400 text-xs py-8 text-center">No reading resources posted yet.</p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
