@@ -410,20 +410,14 @@ class DashboardOverviewView(APIView):
                 models.Q(is_special=False) | models.Q(special_students=user)
             ).distinct()
         elif user.role == 'lecturer':
+            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
             exams_qs = Exam.objects.filter(
                 models.Q(lecturer=user) |
-                models.Q(course__units__lecturers=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
-                models.Q(course__faculty__in=assigned_facs) |
-                models.Q(course_unit__course__faculty__in=assigned_facs)
-            )
-            if assigned_facs.exists():
-                exams_qs = exams_qs.filter(
-                    models.Q(course__faculty__in=assigned_facs) |
-                    models.Q(course_unit__course__faculty__in=assigned_facs)
-                )
-            exams_qs = exams_qs.distinct()
+                models.Q(course__id__in=assigned_course_ids) |
+                models.Q(additional_courses__id__in=assigned_course_ids)
+            ).distinct()
         else:
             exams_qs = Exam.objects.all()
 
@@ -457,20 +451,14 @@ class DashboardOverviewView(APIView):
                 models.Q(is_special=False) | models.Q(special_students=user)
             ).distinct()
         elif user.role == 'lecturer':
+            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
             tests_qs = Test.objects.filter(
                 models.Q(lecturer=user) |
-                models.Q(course__units__lecturers=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
-                models.Q(course__faculty__in=assigned_facs) |
-                models.Q(course_unit__course__faculty__in=assigned_facs)
-            )
-            if assigned_facs.exists():
-                tests_qs = tests_qs.filter(
-                    models.Q(course__faculty__in=assigned_facs) |
-                    models.Q(course_unit__course__faculty__in=assigned_facs)
-                )
-            tests_qs = tests_qs.distinct()
+                models.Q(course__id__in=assigned_course_ids) |
+                models.Q(additional_courses__id__in=assigned_course_ids)
+            ).distinct()
         else:
             tests_qs = Test.objects.all()
 
@@ -3652,21 +3640,13 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(special_students=user)
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
             assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
             qs = Exam.objects.filter(
                 models.Q(lecturer=user) |
-                models.Q(course__units__lecturers=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
                 models.Q(course__id__in=assigned_course_ids) |
-                models.Q(additional_courses__id__in=assigned_course_ids) |
-                models.Q(course_unit__course__id__in=assigned_course_ids) |
-                models.Q(additional_course_units__course__id__in=assigned_course_ids) |
-                models.Q(course__faculty__in=assigned_facs) |
-                models.Q(course_unit__course__faculty__in=assigned_facs) |
-                models.Q(additional_courses__faculty__in=assigned_facs) |
-                models.Q(additional_course_units__course__faculty__in=assigned_facs)
+                models.Q(additional_courses__id__in=assigned_course_ids)
             ).distinct().order_by('-created_at')
         else:
             qs = Exam.objects.all().order_by('-created_at')
@@ -3848,14 +3828,10 @@ class ExamViewSet(viewsets.ModelViewSet):
         if not (is_staff or is_lecturer):
             return Response({'detail': 'Permission Denied: Only authorized staff and lecturers can monitor student exam status.'}, status=status.HTTP_403_FORBIDDEN)
         
-        lecturer_assigned_units = CourseUnit.objects.none()
         if is_lecturer and not is_staff:
-            lecturer_assigned_units = CourseUnit.objects.filter(lecturers=user).filter(
-                models.Q(id=exam.course_unit_id) | models.Q(id__in=exam.additional_course_units.values_list('id', flat=True)) | models.Q(course_id=exam.course_id)
-            )
             is_exam_owner = exam.lecturer_id == user.id
-            if not is_exam_owner and not lecturer_assigned_units.exists():
-                return Response({'detail': 'Permission Denied: You can only view student statuses for your assigned course units.'}, status=status.HTTP_403_FORBIDDEN)
+            if not is_exam_owner:
+                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set exams.'}, status=status.HTTP_403_FORBIDDEN)
 
         courses = [exam.course] + list(exam.additional_courses.all())
         course_ids = [c.id for c in courses if c]
@@ -3965,8 +3941,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 'status': s_status,
                 'started_at': started_at,
                 'completed_at': completed_at,
-                'submission_type': att.submission_type if att else 'manual',
-                'submission_type_display': att.get_submission_type_display_safe() if att else 'Manual Submission',
+                'submission_type': att.submission_type if (att and att.completed_at) else ('in_progress' if att else None),
+                'submission_type_display': att.get_submission_type_display_safe() if att else 'Not Attempted',
                 'score': score,
                 'tab_switches_count': tab_switches,
                 'auto_submitted_reason': auto_reason,
@@ -4039,6 +4015,12 @@ class ExamViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
     def import_txt_questions(self, request, pk=None):
         exam = self.get_object()
+        if request.user.role == 'lecturer':
+            if exam.lecturer != request.user:
+                return Response({'detail': 'Permission Denied: You can only import questions into exams that you created.'}, status=status.HTTP_403_FORBIDDEN)
+            if exam.is_approved_by_dean:
+                return Response({'detail': 'Permission Denied: Approved exams cannot be modified by the lecturer.'}, status=status.HTTP_403_FORBIDDEN)
+
         txt_file = request.FILES.get('file') or request.FILES.get('txt_file')
         txt_content = request.data.get('content') or request.data.get('text') or ''
 
@@ -4148,8 +4130,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         exam = self.get_object()
         user = request.user
         if user.role == 'lecturer' and exam.lecturer != user:
-            if not (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists()):
-                raise serializers.ValidationError({"detail": "Permission Denied: Only the user who set the exam (or admin/coordinator) can publish or unpublish it."})
+            raise serializers.ValidationError({"detail": "Permission Denied: Only the lecturer who set the exam can publish or unpublish it."})
         exam.is_active = not exam.is_active
         exam.is_published = exam.is_active
         exam.save()
@@ -4172,6 +4153,7 @@ class ExamViewSet(viewsets.ModelViewSet):
             'course_name': exam.course.name,
             'course_unit_code': exam.course_unit.code if exam.course_unit else None,
             'course_unit_name': exam.course_unit.name if exam.course_unit else None,
+            'lecturer': exam.lecturer_id,
             'lecturer_name': exam.lecturer.get_full_name() or exam.lecturer.username,
             'duration_minutes': exam.duration_minutes,
             'scheduled_start': exam.scheduled_start,
@@ -4297,6 +4279,8 @@ class ExamViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         exam = self.get_object()
+        if request.user.role == 'lecturer' and exam.lecturer != request.user:
+            return Response({'detail': 'Permission Denied: You can only export submissions from your own created exams.'}, status=status.HTTP_403_FORBIDDEN)
         attempts = exam.attempts.select_related('student').all()
 
         response = HttpResponse(content_type='text/csv')
@@ -4377,22 +4361,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif user.role == 'student':
             qs = qs.filter(student=user)
         elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
-            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
-            qs = qs.filter(
-                models.Q(exam__lecturer=user) |
-                models.Q(exam__course_unit__lecturers=user) |
-                models.Q(exam__additional_course_units__lecturers=user) |
-                models.Q(exam__course__units__lecturers=user) |
-                models.Q(exam__course__id__in=assigned_course_ids) |
-                models.Q(exam__additional_courses__id__in=assigned_course_ids) |
-                models.Q(exam__course_unit__course__id__in=assigned_course_ids) |
-                models.Q(exam__additional_course_units__course__id__in=assigned_course_ids) |
-                models.Q(exam__course__faculty__in=assigned_facs) |
-                models.Q(exam__course_unit__course__faculty__in=assigned_facs) |
-                models.Q(exam__additional_courses__faculty__in=assigned_facs) |
-                models.Q(exam__additional_course_units__course__faculty__in=assigned_facs)
-            ).distinct()
+            qs = qs.filter(exam__lecturer=user)
 
         unit_id = self.request.query_params.get('course_unit')
         lecturer_id = self.request.query_params.get('lecturer')
@@ -4411,12 +4380,13 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if faculty_param:
             qs = qs.filter(models.Q(exam__course__faculty_id=faculty_param) | models.Q(student__faculty_id=faculty_param) | models.Q(exam__course__faculty__code__iexact=faculty_param))
 
-        # Auto-finalize started attempts for exams that have ended
+        # Auto-finalize started attempts for exams that have ended (with 5-minute safety buffer for grace period & network sync)
         now_time = timezone.now()
+        cutoff_time = now_time - timezone.timedelta(minutes=5)
         unfinalized_exams = qs.filter(
             completed_at__isnull=True,
             exam__due_date__isnull=False,
-            exam__due_date__lt=now_time
+            exam__due_date__lt=cutoff_time
         )
         if unfinalized_exams.exists():
             for att in unfinalized_exams:
@@ -4426,7 +4396,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 answers = att.answers or {}
                 for q in exam_questions:
                     ans = answers.get(str(q.id))
-                    if ans and str(ans).strip().upper() == str(q.correct_option).strip().upper():
+                    if ans is not None and str(ans).strip().upper() == str(q.correct_option).strip().upper():
                         correct += 1
                 score_pct = (correct / total_q * 100.0) if total_q > 0 else 0.0
                 att.score = round(score_pct, 2)
@@ -4443,72 +4413,114 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             'exam__additional_courses', 'exam__additional_course_units'
         )
 
-    @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
-    def submit_exam(self, request, pk=None):
+    @action(detail=True, methods=['post'], url_path='save-progress', permission_classes=[permissions.IsAuthenticated, IsStudent])
+    def save_progress(self, request, pk=None):
         attempt = self.get_object()
         if attempt.student != request.user:
             return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         if attempt.completed_at:
             return Response({'detail': 'Attempt already completed.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        answers = request.data.get('answers')
+        tab_switches = request.data.get('tab_switches')
+
+        update_fields = []
+        if isinstance(answers, dict):
+            merged = dict(attempt.answers or {})
+            merged.update(answers)
+            attempt.answers = merged
+            update_fields.append('answers')
+
+        if isinstance(tab_switches, int) and tab_switches >= attempt.tab_switches_count:
+            attempt.tab_switches_count = tab_switches
+            update_fields.append('tab_switches_count')
+
+        if update_fields:
+            attempt.save(update_fields=update_fields)
+
+        return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
+
+    @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
+    def submit_exam(self, request, pk=None):
+        attempt = self.get_object()
+        if attempt.student != request.user:
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
         now = timezone.now()
         exam = attempt.exam
 
+        # Check if attempt was completed. If it was auto-finalized by system due-date background task within last 15 mins,
+        # allow accepting student's real answers payload and updating progress/autograding!
+        if attempt.completed_at:
+            is_system_autofinalized = (
+                attempt.submission_type == 'system' and
+                'Auto-finalized' in (attempt.auto_submitted_reason or '') and
+                (now - attempt.completed_at) < timezone.timedelta(minutes=15)
+            )
+            if not is_system_autofinalized:
+                return Response({'detail': 'Attempt already completed.'}, status=status.HTTP_400_BAD_REQUEST)
+
         answers = request.data.get('answers', {})
         tab_switches = request.data.get('tab_switches', 0)
-        auto_submitted_reason = request.data.get('auto_submitted_reason', None)
+        auto_submitted_reason = (request.data.get('auto_submitted_reason') or '').strip() or None
         late_submission_reason = (request.data.get('late_submission_reason') or request.data.get('late_comment') or request.data.get('comment') or '').strip()
         sub_type_param = (request.data.get('submission_type') or '').strip().lower()
+        is_manual_click = request.data.get('is_manual_click')
+
+        # Sanitize legacy strings: "Student Submitted" or "Manual" is NOT an auto-submission reason!
+        if auto_submitted_reason and auto_submitted_reason.lower() in ['student submitted', 'student submitted manually', 'manual']:
+            auto_submitted_reason = None
+
+        # Determine submission type strictly: No attempt is manual unless the student clicked submit!
+        is_explicit_manual = bool(is_manual_click is True or (sub_type_param == 'manual' and not auto_submitted_reason))
+        if is_explicit_manual:
+            submission_type = 'manual'
+            auto_submitted_reason = None
+        else:
+            if sub_type_param == 'security logs' or (auto_submitted_reason and any(k in auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown', 'blur'])):
+                submission_type = 'security logs'
+            else:
+                submission_type = 'system'
+            if not auto_submitted_reason:
+                auto_submitted_reason = 'Duration Timeout: Examination duration has expired.'
 
         # Hard Due Date Cutoff (system auto-submissions & security lockdown submissions are always accepted & autograded)
         grace_window = timezone.timedelta(minutes=3)
-        is_auto_or_system = bool(auto_submitted_reason or sub_type_param in ['system', 'security logs'])
+        is_auto_or_system = (submission_type in ['system', 'security logs'])
         if not is_auto_or_system and exam.due_date and now > (exam.due_date + grace_window):
             return Response({'detail': 'Exam Access Denied: The 3-minute grace period following the exam deadline (due date) has expired. Submissions are closed.'}, status=status.HTTP_400_BAD_REQUEST)
-        
+
         is_late = attempt.is_late
         if exam.due_date and now > exam.due_date:
             is_late = True
-            auto_submitted_reason = auto_submitted_reason or 'Scheduled exam due date reached to the dot'
 
-        # Duration timeout check with 3-minute grace period
         allotted_stop = attempt.started_at + timezone.timedelta(minutes=exam.duration_minutes)
         scheduled_stop = (exam.scheduled_start + timezone.timedelta(minutes=exam.duration_minutes)) if exam.scheduled_start else None
 
         if now > (allotted_stop + grace_window):
             is_late = True
-            if not auto_submitted_reason:
-                auto_submitted_reason = 'Submitted after exam duration timeout and 3-minute grace period'
         elif now > allotted_stop or (scheduled_stop and now > scheduled_stop):
             is_late = True
 
-        # Determine submission type (manual, system, or security logs)
-        sub_type_param = (request.data.get('submission_type') or '').strip().lower()
-        if sub_type_param in ['manual', 'system', 'security logs']:
-            submission_type = sub_type_param
-        elif auto_submitted_reason:
-            reason_lower = auto_submitted_reason.lower()
-            if any(k in reason_lower for k in ['tab switch', 'security', 'lockdown', 'blur']):
-                submission_type = 'security logs'
-            else:
-                submission_type = 'system'
-        else:
-            submission_type = 'manual'
+        # Merge student answers with any previously saved in attempt.answers
+        merged_answers = dict(attempt.answers or {})
+        if isinstance(answers, dict):
+            merged_answers.update(answers)
 
         exam_questions = attempt.exam.questions.all()
         correct_count = 0
         total_questions = exam_questions.count()
 
         for q in exam_questions:
-            student_choice = answers.get(str(q.id))
-            if student_choice and student_choice == q.correct_option:
+            student_choice = merged_answers.get(str(q.id))
+            if student_choice is not None and str(student_choice).strip().upper() == str(q.correct_option).strip().upper():
                 correct_count += 1
 
         score_percent = (correct_count / total_questions * 100.0) if total_questions > 0 else 0.0
 
-        attempt.answers = answers
+        attempt.answers = merged_answers
         attempt.score = round(score_percent, 2)
-        attempt.tab_switches_count = tab_switches
+        attempt.tab_switches_count = max(attempt.tab_switches_count, tab_switches)
         attempt.auto_submitted_reason = auto_submitted_reason
         attempt.submission_type = submission_type
         attempt.completed_at = now
@@ -4516,7 +4528,10 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if late_submission_reason:
             attempt.late_submission_reason = late_submission_reason
         elif is_late and not attempt.late_submission_reason:
-            attempt.late_submission_reason = auto_submitted_reason or 'Late submission after regular stop time.'
+            if is_explicit_manual:
+                attempt.late_submission_reason = 'Manual submission completed during post-deadline grace period.'
+            else:
+                attempt.late_submission_reason = auto_submitted_reason or 'Auto-submitted after scheduled stop time.'
         attempt.save()
 
         action_name = f"EXAM_SUBMISSION_{submission_type.upper().replace(' ', '_')}"
@@ -4623,21 +4638,13 @@ class TestViewSet(viewsets.ModelViewSet):
                 models.Q(special_students=user)
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
             assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
             qs = Test.objects.filter(
                 models.Q(lecturer=user) |
-                models.Q(course__units__lecturers=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
                 models.Q(course__id__in=assigned_course_ids) |
-                models.Q(additional_courses__id__in=assigned_course_ids) |
-                models.Q(course_unit__course__id__in=assigned_course_ids) |
-                models.Q(additional_course_units__course__id__in=assigned_course_ids) |
-                models.Q(course__faculty__in=assigned_facs) |
-                models.Q(course_unit__course__faculty__in=assigned_facs) |
-                models.Q(additional_courses__faculty__in=assigned_facs) |
-                models.Q(additional_course_units__course__faculty__in=assigned_facs)
+                models.Q(additional_courses__id__in=assigned_course_ids)
             ).distinct().order_by('-created_at')
         else:
             qs = Test.objects.all().order_by('-created_at')
@@ -4820,14 +4827,10 @@ class TestViewSet(viewsets.ModelViewSet):
         if not (is_staff or is_lecturer):
             return Response({'detail': 'Permission Denied: Only authorized staff and lecturers can monitor student test status.'}, status=status.HTTP_403_FORBIDDEN)
         
-        lecturer_assigned_units = CourseUnit.objects.none()
         if is_lecturer and not is_staff:
-            lecturer_assigned_units = CourseUnit.objects.filter(lecturers=user).filter(
-                models.Q(id=test.course_unit_id) | models.Q(id__in=test.additional_course_units.values_list('id', flat=True)) | models.Q(course_id=test.course_id)
-            )
             is_test_owner = test.lecturer_id == user.id
-            if not is_test_owner and not lecturer_assigned_units.exists():
-                return Response({'detail': 'Permission Denied: You can only view student statuses for your assigned course units.'}, status=status.HTTP_403_FORBIDDEN)
+            if not is_test_owner:
+                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set tests.'}, status=status.HTTP_403_FORBIDDEN)
 
         courses = [test.course] + list(test.additional_courses.all())
         course_ids = [c.id for c in courses if c]
@@ -4937,8 +4940,8 @@ class TestViewSet(viewsets.ModelViewSet):
                 'status': s_status,
                 'started_at': started_at,
                 'completed_at': completed_at,
-                'submission_type': att.submission_type if att else 'manual',
-                'submission_type_display': att.get_submission_type_display_safe() if att else 'Manual Submission',
+                'submission_type': att.submission_type if (att and att.completed_at) else ('in_progress' if att else None),
+                'submission_type_display': att.get_submission_type_display_safe() if att else 'Not Attempted',
                 'score': score,
                 'tab_switches_count': tab_switches,
                 'auto_submitted_reason': auto_reason,
@@ -4964,8 +4967,7 @@ class TestViewSet(viewsets.ModelViewSet):
         test_obj = self.get_object()
         user = request.user
         if user.role == 'lecturer' and test_obj.lecturer != user:
-            if not (test_obj.course_unit and test_obj.course_unit.lecturers.filter(id=user.id).exists()):
-                raise serializers.ValidationError({"detail": "Permission Denied: Only the user who set the test (or admin/coordinator) can publish or unpublish it."})
+            raise serializers.ValidationError({"detail": "Permission Denied: Only the lecturer who set the test can publish or unpublish it."})
         test_obj.is_published = not test_obj.is_published
         test_obj.save()
         log_system_event(user, f"Test Publication Status set to {test_obj.is_published} for {test_obj.title}", level="INFO")
@@ -4988,6 +4990,7 @@ class TestViewSet(viewsets.ModelViewSet):
             'course_name': test_obj.course.name,
             'course_unit_code': test_obj.course_unit.code if test_obj.course_unit else None,
             'course_unit_name': test_obj.course_unit.name if test_obj.course_unit else None,
+            'lecturer': test_obj.lecturer_id,
             'lecturer_name': test_obj.lecturer.get_full_name() or test_obj.lecturer.username,
             'duration_minutes': test_obj.duration_minutes,
             'total_marks': test_obj.total_marks,
@@ -5007,6 +5010,8 @@ class TestViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin])
     def release_results(self, request, pk=None):
         test_obj = self.get_object()
+        if request.user.role == 'lecturer' and test_obj.lecturer != request.user:
+            raise serializers.ValidationError({"detail": "Permission Denied: Only the lecturer who set the test can release or withhold its results."})
         new_val = request.data.get('is_results_released')
         if new_val is not None:
             test_obj.is_results_released = bool(new_val)
@@ -5035,6 +5040,8 @@ class TestViewSet(viewsets.ModelViewSet):
         elif request.method == 'POST':
             if user.role not in ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin']:
                 return Response({'detail': 'Only lecturers or staff can add test questions.'}, status=status.HTTP_403_FORBIDDEN)
+            if user.role == 'lecturer' and test_obj.lecturer != user:
+                return Response({'detail': 'Permission Denied: You can only add questions to your own created tests.'}, status=status.HTTP_403_FORBIDDEN)
             
             data = request.data.copy()
             data['test'] = test_obj.id
@@ -5046,6 +5053,8 @@ class TestViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
     def import_txt_questions(self, request, pk=None):
         test_obj = self.get_object()
+        if request.user.role == 'lecturer' and test_obj.lecturer != request.user:
+            return Response({'detail': 'Permission Denied: You can only import questions into tests that you created.'}, status=status.HTTP_403_FORBIDDEN)
         txt_file = request.FILES.get('file') or request.FILES.get('txt_file')
         txt_content = request.data.get('content') or request.data.get('text') or ''
 
@@ -5327,6 +5336,8 @@ class TestViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         test_obj = self.get_object()
+        if request.user.role == 'lecturer' and test_obj.lecturer != request.user:
+            return Response({'detail': 'Permission Denied: You can only export submissions from your own created tests.'}, status=status.HTTP_403_FORBIDDEN)
         attempts = test_obj.attempts.select_related('student').all()
 
         response = HttpResponse(content_type='text/csv')
@@ -5409,22 +5420,7 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif user.role == 'student':
             qs = qs.filter(student=user)
         elif user.role == 'lecturer':
-            assigned_facs = get_user_assigned_faculties(user)
-            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
-            qs = qs.filter(
-                models.Q(test__lecturer=user) |
-                models.Q(test__course_unit__lecturers=user) |
-                models.Q(test__additional_course_units__lecturers=user) |
-                models.Q(test__course__units__lecturers=user) |
-                models.Q(test__course__id__in=assigned_course_ids) |
-                models.Q(test__additional_courses__id__in=assigned_course_ids) |
-                models.Q(test__course_unit__course__id__in=assigned_course_ids) |
-                models.Q(test__additional_course_units__course__id__in=assigned_course_ids) |
-                models.Q(test__course__faculty__in=assigned_facs) |
-                models.Q(test__course_unit__course__faculty__in=assigned_facs) |
-                models.Q(test__additional_courses__faculty__in=assigned_facs) |
-                models.Q(test__additional_course_units__course__faculty__in=assigned_facs)
-            ).distinct()
+            qs = qs.filter(test__lecturer=user)
 
         unit_id = self.request.query_params.get('course_unit')
         lecturer_id = self.request.query_params.get('lecturer')
@@ -5443,12 +5439,13 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if faculty_param:
             qs = qs.filter(models.Q(test__course__faculty_id=faculty_param) | models.Q(student__faculty_id=faculty_param) | models.Q(test__course__faculty__code__iexact=faculty_param))
 
-        # Auto-finalize started attempts for tests that have ended
+        # Auto-finalize started attempts for tests that have ended (with 5-minute safety buffer for grace period & network sync)
         now_time = timezone.now()
+        cutoff_time = now_time - timezone.timedelta(minutes=5)
         unfinalized_tests = qs.filter(
             completed_at__isnull=True,
             test__due_date__isnull=False,
-            test__due_date__lt=now_time
+            test__due_date__lt=cutoff_time
         )
         if unfinalized_tests.exists():
             for att in unfinalized_tests:
@@ -5458,7 +5455,7 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 answers = att.answers or {}
                 for q in test_questions:
                     ans = answers.get(str(q.id))
-                    if ans:
+                    if ans is not None:
                         if q.question_type == 'short':
                             if str(ans).strip().lower() == str(q.correct_answer).strip().lower():
                                 earned += q.points
@@ -5481,57 +5478,99 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             'test__additional_courses', 'test__additional_course_units'
         )
 
-    @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
-    def submit_test(self, request, pk=None):
+    @action(detail=True, methods=['post'], url_path='save-progress', permission_classes=[permissions.IsAuthenticated, IsStudent])
+    def save_progress(self, request, pk=None):
         attempt = self.get_object()
         if attempt.student != request.user:
             return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
         if attempt.completed_at:
             return Response({'detail': 'Attempt already completed.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        answers = request.data.get('answers')
+        tab_switches = request.data.get('tab_switches')
+
+        update_fields = []
+        if isinstance(answers, dict):
+            merged = dict(attempt.answers or {})
+            merged.update(answers)
+            attempt.answers = merged
+            update_fields.append('answers')
+
+        if isinstance(tab_switches, int) and tab_switches >= attempt.tab_switches_count:
+            attempt.tab_switches_count = tab_switches
+            update_fields.append('tab_switches_count')
+
+        if update_fields:
+            attempt.save(update_fields=update_fields)
+
+        return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
+
+    @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
+    def submit_test(self, request, pk=None):
+        attempt = self.get_object()
+        if attempt.student != request.user:
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
         now = timezone.now()
         test_obj = attempt.test
 
+        # Check if attempt was completed. If it was auto-finalized by system due-date background task within last 15 mins,
+        # allow accepting student's real answers payload and updating progress/autograding!
+        if attempt.completed_at:
+            is_system_autofinalized = (
+                attempt.submission_type == 'system' and
+                'Auto-finalized' in (attempt.auto_submitted_reason or '') and
+                (now - attempt.completed_at) < timezone.timedelta(minutes=15)
+            )
+            if not is_system_autofinalized:
+                return Response({'detail': 'Attempt already completed.'}, status=status.HTTP_400_BAD_REQUEST)
+
         answers = request.data.get('answers', {})
         tab_switches = request.data.get('tab_switches', 0)
-        auto_submitted_reason = request.data.get('auto_submitted_reason', None)
+        auto_submitted_reason = (request.data.get('auto_submitted_reason') or '').strip() or None
         late_submission_reason = (request.data.get('late_submission_reason') or request.data.get('late_comment') or request.data.get('comment') or '').strip()
         sub_type_param = (request.data.get('submission_type') or '').strip().lower()
+        is_manual_click = request.data.get('is_manual_click')
+
+        # Sanitize legacy strings: "Student Submitted" or "Manual" is NOT an auto-submission reason!
+        if auto_submitted_reason and auto_submitted_reason.lower() in ['student submitted', 'student submitted manually', 'manual']:
+            auto_submitted_reason = None
+
+        # Determine submission type strictly: No attempt is manual unless the student clicked submit!
+        is_explicit_manual = bool(is_manual_click is True or (sub_type_param == 'manual' and not auto_submitted_reason))
+        if is_explicit_manual:
+            submission_type = 'manual'
+            auto_submitted_reason = None
+        else:
+            if sub_type_param == 'security logs' or (auto_submitted_reason and any(k in auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown', 'blur'])):
+                submission_type = 'security logs'
+            else:
+                submission_type = 'system'
+            if not auto_submitted_reason:
+                auto_submitted_reason = 'Duration Timeout: Test duration has expired.'
 
         # Hard Due Date Cutoff (system auto-submissions & security lockdown submissions are always accepted & autograded)
         grace_window = timezone.timedelta(minutes=3)
-        is_auto_or_system = bool(auto_submitted_reason or sub_type_param in ['system', 'security logs'])
+        is_auto_or_system = (submission_type in ['system', 'security logs'])
         if not is_auto_or_system and test_obj.due_date and now > (test_obj.due_date + grace_window):
             return Response({'detail': 'Test Access Denied: The 3-minute grace period following the test deadline (due date) has expired. Submissions are closed.'}, status=status.HTTP_400_BAD_REQUEST)
-        
+
         is_late = attempt.is_late
         if test_obj.due_date and now > test_obj.due_date:
             is_late = True
-            auto_submitted_reason = auto_submitted_reason or 'Scheduled test due date reached to the dot'
 
-        # Duration timeout check with 3-minute grace period
         allotted_stop = attempt.started_at + timezone.timedelta(minutes=test_obj.duration_minutes)
         scheduled_stop = (test_obj.scheduled_start + timezone.timedelta(minutes=test_obj.duration_minutes)) if test_obj.scheduled_start else None
 
         if now > (allotted_stop + grace_window):
             is_late = True
-            if not auto_submitted_reason:
-                auto_submitted_reason = 'Submitted after test duration timeout and 3-minute grace period'
         elif now > allotted_stop or (scheduled_stop and now > scheduled_stop):
             is_late = True
 
-        # Determine submission type (manual, system, or security logs)
-        sub_type_param = (request.data.get('submission_type') or '').strip().lower()
-        if sub_type_param in ['manual', 'system', 'security logs']:
-            submission_type = sub_type_param
-        elif auto_submitted_reason:
-            reason_lower = auto_submitted_reason.lower()
-            if any(k in reason_lower for k in ['tab switch', 'security', 'lockdown', 'blur']):
-                submission_type = 'security logs'
-            else:
-                submission_type = 'system'
-        else:
-            submission_type = 'manual'
+        # Merge student answers with any previously saved in attempt.answers
+        merged_answers = dict(attempt.answers or {})
+        if isinstance(answers, dict):
+            merged_answers.update(answers)
 
         test_questions = attempt.test.questions.all()
         total_points = 0.0
@@ -5539,22 +5578,22 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         for q in test_questions:
             total_points += q.points
-            student_ans = answers.get(str(q.id))
-            if student_ans:
+            student_ans = merged_answers.get(str(q.id))
+            if student_ans is not None:
                 if q.question_type == 'short':
-                    if student_ans.strip().lower() == q.correct_answer.strip().lower():
+                    if str(student_ans).strip().lower() == str(q.correct_answer).strip().lower():
                         earned_points += q.points
                 else:
-                    if student_ans.strip().upper() == q.correct_answer.strip().upper():
+                    if str(student_ans).strip().upper() == str(q.correct_answer).strip().upper():
                         earned_points += q.points
 
         score_percent = (earned_points / total_points * 100.0) if total_points > 0 else 0.0
         passed = score_percent >= attempt.test.pass_percentage
 
-        attempt.answers = answers
+        attempt.answers = merged_answers
         attempt.score = round(score_percent, 2)
         attempt.passed = passed
-        attempt.tab_switches_count = tab_switches
+        attempt.tab_switches_count = max(attempt.tab_switches_count, tab_switches)
         attempt.auto_submitted_reason = auto_submitted_reason
         attempt.submission_type = submission_type
         attempt.completed_at = now
@@ -5562,7 +5601,10 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if late_submission_reason:
             attempt.late_submission_reason = late_submission_reason
         elif is_late and not attempt.late_submission_reason:
-            attempt.late_submission_reason = auto_submitted_reason or 'Late submission after regular stop time.'
+            if is_explicit_manual:
+                attempt.late_submission_reason = 'Manual submission completed during post-deadline grace period.'
+            else:
+                attempt.late_submission_reason = auto_submitted_reason or 'Auto-submitted after scheduled stop time.'
         attempt.save()
 
         action_name = f"TEST_SUBMISSION_{submission_type.upper().replace(' ', '_')}"
@@ -5584,7 +5626,7 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if auto_submitted_reason:
             log_details += f" | Reason: {auto_submitted_reason}"
         log_system_event(request.user, action_name, level="AUDIT", details=log_details)
-        return Response(TestAttemptSerializer(attempt).data)
+        return Response(TestAttemptSerializer(attempt, context={'request': request}).data)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
     def results(self, request, pk=None):
@@ -6551,6 +6593,8 @@ class QuestionBankViewSet(viewsets.ModelViewSet):
         if test_id:
             try:
                 test_obj = Test.objects.get(id=test_id)
+                if request.user.role == 'lecturer' and test_obj.lecturer != request.user:
+                    return Response({'detail': 'Permission Denied: You can only import questions into tests that you created.'}, status=status.HTTP_403_FORBIDDEN)
                 for item in bank.items.all():
                     TestQuestion.objects.create(
                         test=test_obj,
@@ -6571,6 +6615,11 @@ class QuestionBankViewSet(viewsets.ModelViewSet):
         elif exam_id:
             try:
                 exam_obj = Exam.objects.get(id=exam_id)
+                if request.user.role == 'lecturer':
+                    if exam_obj.lecturer != request.user:
+                        return Response({'detail': 'Permission Denied: You can only import questions into exams that you created.'}, status=status.HTTP_403_FORBIDDEN)
+                    if exam_obj.is_approved_by_dean:
+                        return Response({'detail': 'Permission Denied: Approved exams cannot be modified by the lecturer.'}, status=status.HTTP_403_FORBIDDEN)
                 for item in bank.items.all():
                     Question.objects.create(
                         exam=exam_obj,
@@ -6611,6 +6660,8 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         qs = ProctorSnapshot.objects.select_related('student', 'test', 'exam', 'student__faculty').all().order_by('-captured_at')
         if user.role == 'student':
             qs = qs.filter(student=user)
+        elif user.role == 'lecturer':
+            qs = qs.filter(models.Q(test__lecturer=user) | models.Q(exam__lecturer=user))
         return qs
 
     @action(detail=False, methods=['post'])
@@ -6680,6 +6731,8 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         recent_cutoff = timezone.now() - timezone.timedelta(minutes=15)
         
         snapshots = ProctorSnapshot.objects.select_related('student', 'test', 'exam', 'student__faculty').filter(captured_at__gte=recent_cutoff).order_by('-captured_at')
+        if request.user.role == 'lecturer':
+            snapshots = snapshots.filter(models.Q(test__lecturer=request.user) | models.Q(exam__lecturer=request.user))
         for snap in snapshots:
             if snap.student_id not in students_seen:
                 students_seen.add(snap.student_id)

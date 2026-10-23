@@ -82,16 +82,26 @@ export default function ExamsPage() {
   };
 
   const handleToggleSelectExam = (examId) => {
+    if (isLecturer) {
+      const examObj = exams.find(e => e.id === examId);
+      if (examObj && examObj.lecturer !== user?.id && examObj.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only select and manage exams that you created.');
+        return;
+      }
+    }
     setSelectedExamIds(prev =>
       prev.includes(examId) ? prev.filter(id => id !== examId) : [...prev, examId]
     );
   };
 
   const handleToggleSelectAllExams = () => {
-    if (selectedExamIds.length >= examsFiltered.length && examsFiltered.length > 0) {
+    const selectableExams = isLecturer
+      ? examsFiltered.filter(e => (e.lecturer === user?.id || e.lecturer_name === user?.username) && !e.is_approved_by_dean)
+      : examsFiltered;
+    if (selectedExamIds.length >= selectableExams.length && selectableExams.length > 0) {
       setSelectedExamIds([]);
     } else {
-      setSelectedExamIds(examsFiltered.map(e => e.id));
+      setSelectedExamIds(selectableExams.map(e => e.id));
     }
   };
 
@@ -544,6 +554,10 @@ export default function ExamsPage() {
 
   const handleDeleteExam = (examItem) => {
     if (isExecutiveReadOnly) return;
+    if (isLecturer && examItem.lecturer !== user?.id && examItem.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only delete exams that you created.');
+      return;
+    }
     if (isLecturer && examItem.is_approved_by_dean) {
       setErrorMsg('Permission Denied: Approved exams cannot be deleted by the lecturer.');
       return;
@@ -574,6 +588,10 @@ export default function ExamsPage() {
 
   const handleOpenEditExamModal = (exam) => {
     if (isExecutiveReadOnly) return;
+    if (isLecturer && exam.lecturer !== user?.id && exam.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only edit exams that you created.');
+      return;
+    }
     if (isLecturer && exam.is_approved_by_dean) {
       setErrorMsg('Permission Denied: Approved exams cannot be edited by the lecturer.');
       return;
@@ -645,6 +663,10 @@ export default function ExamsPage() {
 
   const handleToggleExamPublish = async (examItem) => {
     if (isExecutiveReadOnly) return;
+    if (isLecturer && examItem.lecturer !== user?.id && examItem.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only publish or unpublish exams that you created.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -668,6 +690,16 @@ export default function ExamsPage() {
   };
 
   const handleSaveExamScorecardQuestion = async (examId, qId = null) => {
+    if (isLecturer && examScorecardPreviewData) {
+      if (examScorecardPreviewData.lecturer !== user?.id && examScorecardPreviewData.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only edit questions on exams that you created.');
+        return;
+      }
+      if (examScorecardPreviewData.is_approved_by_dean) {
+        setErrorMsg('Permission Denied: Approved exams cannot be modified by the lecturer.');
+        return;
+      }
+    }
     try {
       if (qId) {
         await api.patch(`/exam-questions/${qId}/`, examQEditForm);
@@ -687,6 +719,16 @@ export default function ExamsPage() {
   };
 
   const handleDeleteExamScorecardQuestion = (examId, qId) => {
+    if (isLecturer && examScorecardPreviewData) {
+      if (examScorecardPreviewData.lecturer !== user?.id && examScorecardPreviewData.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only delete questions from exams that you created.');
+        return;
+      }
+      if (examScorecardPreviewData.is_approved_by_dean) {
+        setErrorMsg('Permission Denied: Approved exams cannot be modified by the lecturer.');
+        return;
+      }
+    }
     showConfirm({
       title: 'Delete Question',
       description: 'Are you sure you want to delete this question from the exam paper?',
@@ -810,6 +852,16 @@ export default function ExamsPage() {
       }
 
       if (examTxtMode === 'append' && selectedExam) {
+        if (isLecturer && selectedExam.lecturer !== user?.id && selectedExam.lecturer_name !== user?.username) {
+          setErrorMsg('Permission Denied: You can only import questions into exams that you created.');
+          setSubmitting(false);
+          return;
+        }
+        if (isLecturer && selectedExam.is_approved_by_dean) {
+          setErrorMsg('Permission Denied: Approved exams cannot be modified by the lecturer.');
+          setSubmitting(false);
+          return;
+        }
         const res = await api.post(`/exams/${selectedExam.id}/import_txt_questions/`, formData);
         setSuccessMsg(res.detail || `Successfully imported ${res.questions_imported || 0} questions into exam paper!`);
         setShowExamTxtModal(false);
@@ -899,6 +951,10 @@ ANSWER: C`;
   const handleAddQuestion = async (e) => {
     e.preventDefault();
     if (isExecutiveReadOnly) return;
+    if (isLecturer && selectedExam?.lecturer !== user?.id && selectedExam?.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only add questions to exams that you created.');
+      return;
+    }
     if (isLecturer && selectedExam?.is_approved_by_dean) {
       setErrorMsg('Permission Denied: Approved exams cannot be modified by the lecturer.');
       return;
@@ -950,8 +1006,16 @@ ANSWER: C`;
     }
   };
 
-  const renderSubmissionTypeBadge = (type, reason) => {
+  const renderSubmissionTypeBadge = (type, reason, completedAt = undefined) => {
     const t = (type || '').toLowerCase();
+    if (completedAt === null || completedAt === false || t === 'in_progress') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
+          <span>In Progress</span>
+        </span>
+      );
+    }
     if (t === 'security logs' || (reason && (reason.toLowerCase().includes('security') || reason.toLowerCase().includes('tab switch') || reason.toLowerCase().includes('lockdown')))) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-100 text-red-800 border border-red-300">
@@ -960,7 +1024,7 @@ ANSWER: C`;
         </span>
       );
     }
-    if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed')))) {
+    if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed') || reason.toLowerCase().includes('auto-finalized') || reason.toLowerCase().includes('ended')))) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300">
           <span>⏱️</span>
@@ -968,10 +1032,18 @@ ANSWER: C`;
         </span>
       );
     }
+    if (t === 'manual') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+          <span>✅</span>
+          <span>Manual</span>
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-        <span>✅</span>
-        <span>Manual</span>
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700 border border-slate-300">
+        <span>⏱️</span>
+        <span>Auto-Submit</span>
       </span>
     );
   };
@@ -1925,8 +1997,9 @@ ANSWER: C`;
                             const isSelected = selectedExamIds.includes(examItem.id);
                             const isExpanded = expandedExamIds.includes(examItem.id);
                             const isApproved = Boolean(examItem.is_approved_by_dean);
+                            const isOwnExam = !isLecturer || (examItem.lecturer === user?.id || examItem.lecturer_name === user?.username);
                             const isLockedForLecturer = isLecturer && isApproved;
-                            const canManageThisExam = isAdmin || (isLecturer && !isLockedForLecturer);
+                            const canManageThisExam = isAdmin || (isLecturer && isOwnExam && !isLockedForLecturer);
                             const examSubmissionsCount = allAttempts.filter(a => a.exam === examItem.id).length;
 
                             return (
@@ -1945,9 +2018,16 @@ ANSWER: C`;
                                       <input
                                         type="checkbox"
                                         checked={isSelected}
+                                        disabled={isLecturer && !canManageThisExam}
                                         onChange={() => handleToggleSelectExam(examItem.id)}
-                                        className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-400 cursor-pointer"
-                                        title={`Select ${examItem.title}`}
+                                        className={`w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-400 ${
+                                          isLecturer && !canManageThisExam ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
+                                        }`}
+                                        title={
+                                          isLecturer && !canManageThisExam
+                                            ? 'You can only manage exams that you created'
+                                            : `Select ${examItem.title}`
+                                        }
                                       />
                                     </td>
                                   )}
@@ -3012,7 +3092,7 @@ ANSWER: C`;
                                   </span>
                                 </td>
                                 <td className="px-3 py-3 text-center whitespace-nowrap">
-                                  {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason)}
+                                  {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason, att.completed_at)}
                                 </td>
                                 <td className="px-3 py-3 text-center">
                                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
@@ -4170,7 +4250,7 @@ ANSWER: C`;
                                 <div>
                                   <span>{formatUgandanTime(std.completed_at)}</span>
                                   <div className="mt-0.5">
-                                    {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason)}
+                                    {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason, std.completed_at)}
                                   </div>
                                 </div>
                               ) : '—'}

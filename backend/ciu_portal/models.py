@@ -232,14 +232,20 @@ class ExamAttempt(models.Model):
     )
 
     def get_submission_type_display_safe(self):
-        if self.submission_type in ['manual', 'system', 'security logs']:
+        if not self.completed_at:
+            return 'In Progress'
+        if self.submission_type == 'manual' and not self.auto_submitted_reason:
+            return 'Manual Submission'
+        if self.submission_type in ['system', 'security logs']:
             return dict(self.SUBMISSION_TYPE_CHOICES).get(self.submission_type, self.submission_type.title())
         if self.auto_submitted_reason:
             reason_lower = self.auto_submitted_reason.lower()
             if any(k in reason_lower for k in ['tab switch', 'security', 'lockdown', 'blur']):
                 return 'Security Logs Triggered'
             return 'System Auto-Submit'
-        return 'Manual Submission'
+        if self.submission_type == 'manual':
+            return 'Manual Submission'
+        return 'System Auto-Submit'
 
     def __str__(self):
         return f"{self.student.username} - {self.exam.title} (Score: {self.score}%)"
@@ -332,14 +338,20 @@ class TestAttempt(models.Model):
     )
 
     def get_submission_type_display_safe(self):
-        if self.submission_type in ['manual', 'system', 'security logs']:
+        if not self.completed_at:
+            return 'In Progress'
+        if self.submission_type == 'manual' and not self.auto_submitted_reason:
+            return 'Manual Submission'
+        if self.submission_type in ['system', 'security logs']:
             return dict(self.SUBMISSION_TYPE_CHOICES).get(self.submission_type, self.submission_type.title())
         if self.auto_submitted_reason:
             reason_lower = self.auto_submitted_reason.lower()
             if any(k in reason_lower for k in ['tab switch', 'security', 'lockdown', 'blur']):
                 return 'Security Logs Triggered'
             return 'System Auto-Submit'
-        return 'Manual Submission'
+        if self.submission_type == 'manual':
+            return 'Manual Submission'
+        return 'System Auto-Submit'
 
     def __str__(self):
         return f"{self.student.username} - Attempt #{self.attempt_number} for {self.test.title} (Score: {self.score}%)"

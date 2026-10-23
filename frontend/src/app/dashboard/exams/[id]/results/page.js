@@ -211,7 +211,7 @@ export default function ExamResultsPage() {
           <div>
             <span className="text-white/60 text-[10px] uppercase font-bold block">🛡️ Submission Mode</span>
             <span className="font-extrabold text-amber-200 block mt-0.5 truncate">
-              {attempt.submission_type_display || (attempt.submission_type ? attempt.submission_type.toUpperCase() : 'MANUAL')}
+              {attempt.submission_type_display || (attempt.submission_type === 'manual' ? 'MANUAL SUBMISSION' : (attempt.submission_type === 'security logs' ? 'SECURITY LOGS TRIGGERED' : 'SYSTEM AUTO-SUBMIT'))}
             </span>
           </div>
         </div>
@@ -380,7 +380,7 @@ function renderSubmissionTypeBadge(type, reason) {
       </span>
     );
   }
-  if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed')))) {
+  if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed') || reason.toLowerCase().includes('auto-finalized') || reason.toLowerCase().includes('ended')))) {
     return (
       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300">
         <span>⏱️</span>
@@ -388,10 +388,18 @@ function renderSubmissionTypeBadge(type, reason) {
       </span>
     );
   }
+  if (t === 'manual') {
+    return (
+      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+        <span>✅</span>
+        <span>Manual Submission</span>
+      </span>
+    );
+  }
   return (
-    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-      <span>✅</span>
-      <span>Manual Submission</span>
+    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-800 border border-slate-300">
+      <span>⏱️</span>
+      <span>System Auto-Submit</span>
     </span>
   );
 }

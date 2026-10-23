@@ -92,17 +92,27 @@ export default function TestRunnerPage({ params }) {
     return () => clearInterval(interval);
   }, [clockSkewMs]);
 
-  // Offline / Online Connectivity Listener
+  // LocalStorage Auto-Sync Backup on each answer update
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
+    if (!testId || !user || !answers || Object.keys(answers).length === 0) return;
+    try {
+      const draftKey = `ciu_test_draft_${testId}_${user.id}`;
+      localStorage.setItem(draftKey, JSON.stringify({ answers, flagged }));
+    } catch (_) {}
+  }, [answers, flagged, testId, user]);
+
+  // Real-time debounced progress sync to backend database (non-blocking)
+  useEffect(() => {
+    const finalAttId = activeAttemptRef.current?.id || activeAttempt?.id;
+    if (!finalAttId || !answers || Object.keys(answers).length === 0) return;
+    const saveTimer = setTimeout(() => {
+      api.post(`/test-attempts/${finalAttId}/save-progress/`, {
+        answers,
+        tab_switches: tabSwitchesRef.current || tabSwitches
+      }).catch(() => {});
+    }, 2000);
+    return () => clearTimeout(saveTimer);
+  }, [answers, activeAttempt?.id]);
 
   useEffect(() => {
     initTestRunner();
@@ -152,16 +162,21 @@ export default function TestRunnerPage({ params }) {
         }
       }
 
-      // Load saved local draft if present
-      const draftKey = `ciu_test_draft_${testId}_${user.id}`;
-      const savedDraft = localStorage.getItem(draftKey);
-      if (savedDraft) {
-        try {
+      // Restore answers by merging backend attempt answers and local draft backup
+      let loadedAnswers = { ...(attemptData.answers || {}) };
+      try {
+        const draftKey = `ciu_test_draft_${testId}_${user.id}`;
+        const savedDraft = localStorage.getItem(draftKey);
+        if (savedDraft) {
           const parsed = JSON.parse(savedDraft);
-          setAnswers(parsed.answers || {});
-          setFlagged(parsed.flagged || {});
-        } catch (e) {}
-      }
+          const draftAns = parsed.answers || parsed;
+          if (draftAns && typeof draftAns === 'object') {
+            loadedAnswers = { ...loadedAnswers, ...draftAns };
+          }
+          if (parsed.flagged) setFlagged(parsed.flagged);
+        }
+      } catch (e) {}
+      setAnswers(loadedAnswers);
 
       // Calculate initial timer value (in seconds) synchronized with server time
       const now = Date.now() + (serverTime?.iso_timestamp ? (new Date(serverTime.iso_timestamp).getTime() - Date.now()) : 0);
@@ -345,10 +360,10 @@ export default function TestRunnerPage({ params }) {
 
   const handleManualSubmit = async () => {
     setShowConfirmModal(false);
-    await handleAutoSubmit('Student Submitted', null, 'manual');
+    await handleAutoSubmit(null, null, 'manual', true);
   };
 
-  const handleAutoSubmit = async (reason, customLateReason = null, explicitSubmissionType = null) => {
+  const handleAutoSubmit = async (reason = null, customLateReason = null, explicitSubmissionType = null, isManualClick = false) => {
     if (autoSubmittedRef.current) return;
     const finalAtt = activeAttemptRef.current || activeAttempt;
     if (!finalAtt || !finalAtt.id) return; // Strict guard: no attempt launched = no auto-submission
@@ -359,36 +374,49 @@ export default function TestRunnerPage({ params }) {
     setSubmissionFailed(false);
 
     let subType = explicitSubmissionType;
-    if (!subType) {
+    if (isManualClick) {
+      subType = 'manual';
+    } else if (!subType || subType === 'manual') {
+      // Under no circumstances can an automated submit be labeled manual!
       if (reason && (reason.toLowerCase().includes('security') || reason.toLowerCase().includes('tab switch') || reason.toLowerCase().includes('lockdown') || reason.toLowerCase().includes('blur'))) {
         subType = 'security logs';
-      } else if (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed') || reason.toLowerCase().includes('deadline') || reason.toLowerCase().includes('end time') || reason.toLowerCase().includes('grace'))) {
-        subType = 'system';
       } else {
-        subType = 'manual';
+        subType = 'system';
       }
     }
 
-    let finalAnswers = answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers;
-    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
-      try {
-        const draftKey = `ciu_test_draft_${testId}_${user?.id}`;
-        const draftStr = localStorage.getItem(draftKey);
-        if (draftStr) {
-          const parsed = JSON.parse(draftStr);
-          if (parsed?.answers) finalAnswers = parsed.answers;
-        }
-      } catch (_) {}
+    // Merge answers across all possible sources to guarantee complete student progress
+    let mergedAnswers = {};
+    try {
+      const draftKey = `ciu_test_draft_${testId}_${user?.id}`;
+      const draftStr = localStorage.getItem(draftKey);
+      if (draftStr) {
+        const parsed = JSON.parse(draftStr);
+        const draftAns = parsed?.answers || parsed;
+        if (draftAns && typeof draftAns === 'object') mergedAnswers = { ...draftAns };
+      }
+    } catch (_) {}
+    if (answersRef.current && typeof answersRef.current === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answersRef.current };
     }
+    if (answers && typeof answers === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answers };
+    }
+
+    try {
+      const draftKey = `ciu_test_draft_${testId}_${user?.id}`;
+      localStorage.setItem(draftKey, JSON.stringify({ answers: mergedAnswers, flagged }));
+    } catch (_) {}
 
     try {
       const nowIso = new Date().toISOString();
       await api.post(`/test-attempts/${finalAtt.id}/submit/`, {
-        answers: finalAnswers || {},
+        answers: mergedAnswers,
         tab_switches: tabSwitchesRef.current || tabSwitches,
-        auto_submitted_reason: reason,
+        auto_submitted_reason: isManualClick ? null : reason,
         late_submission_reason: customLateReason || lateReason,
         submission_type: subType,
+        is_manual_click: isManualClick,
         start_time: finalAtt?.started_at || finalAtt?.start_time || null,
         submission_time: nowIso
       });
@@ -515,7 +543,7 @@ export default function TestRunnerPage({ params }) {
             </div>
           </div>
           <button
-            onClick={() => handleAutoSubmit('Submitted during 3-Minute Network Grace Period', null, 'manual')}
+            onClick={() => handleAutoSubmit(null, null, 'manual', true)}
             className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all shrink-0 cursor-pointer"
           >
             ⚡ Submit Test Now ({formatTime(graceTimeLeft)})
@@ -534,7 +562,7 @@ export default function TestRunnerPage({ params }) {
             </div>
           </div>
           <button
-            onClick={() => handleAutoSubmit('Retried Submission after Network Interruption', null, 'manual')}
+            onClick={() => handleAutoSubmit(null, null, 'manual', true)}
             className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow transition-all shrink-0 cursor-pointer"
           >
             🔄 Retry Submission Now

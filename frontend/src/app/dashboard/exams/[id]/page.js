@@ -113,6 +113,19 @@ export default function TakeExamPage() {
     } catch (_) {}
   }, [answers, examId, user]);
 
+  // Real-time debounced progress sync to backend database (non-blocking)
+  useEffect(() => {
+    const finalAttId = attemptRef.current?.id || attempt?.id;
+    if (!finalAttId || !answers || Object.keys(answers).length === 0) return;
+    const saveTimer = setTimeout(() => {
+      api.post(`/attempts/${finalAttId}/save-progress/`, {
+        answers,
+        tab_switches: tabSwitchesRef.current || tabSwitches
+      }).catch(() => {});
+    }, 2000);
+    return () => clearTimeout(saveTimer);
+  }, [answers, attempt?.id]);
+
   useEffect(() => {
     if (examId) {
       loadExamAttempt();
@@ -278,17 +291,18 @@ export default function TakeExamPage() {
       setAttempt(attemptData);
       setQuestions(qData || []);
 
-      // Restore answers from backend attempt or local draft backup
-      let loadedAnswers = attemptData.answers || {};
-      if (!loadedAnswers || Object.keys(loadedAnswers).length === 0) {
-        try {
-          const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
-          const localDraft = localStorage.getItem(draftKey);
-          if (localDraft) {
-            loadedAnswers = JSON.parse(localDraft);
+      // Restore answers by merging backend attempt answers and local draft backup
+      let loadedAnswers = { ...(attemptData.answers || {}) };
+      try {
+        const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
+        const localDraft = localStorage.getItem(draftKey);
+        if (localDraft) {
+          const parsed = JSON.parse(localDraft);
+          if (parsed && typeof parsed === 'object') {
+            loadedAnswers = { ...loadedAnswers, ...parsed };
           }
-        } catch (_) {}
-      }
+        }
+      } catch (_) {}
       setAnswers(loadedAnswers);
 
       // Check for late start (> 1/3 of set duration)
@@ -353,41 +367,56 @@ export default function TakeExamPage() {
     if (!finalAttId) return; // Strict guard: no attempt launched = no auto-submission
     autoSubmittedRef.current = true;
 
-    let finalAnswers = (currentAnswers && Object.keys(currentAnswers).length > 0)
-      ? currentAnswers
-      : (answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers);
-    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
-      try {
-        const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
-        const draftStr = localStorage.getItem(draftKey);
-        if (draftStr) {
-          const parsed = JSON.parse(draftStr);
-          if (parsed && typeof parsed === 'object') finalAnswers = parsed;
-        }
-      } catch (_) {}
-    }
-    const finalSwitches = switches !== null ? switches : (tabSwitchesRef.current || tabSwitches);
-
-    performSubmit(finalAttId, finalAnswers, finalSwitches, reason, explicitSubmissionType);
-  };
-
-  const performSubmit = async (attId, answersPayload = null, switches = null, reason = null, explicitSubmissionType = null) => {
-    let finalAnswers = (answersPayload && Object.keys(answersPayload).length > 0)
-      ? answersPayload
-      : (answersRef.current && Object.keys(answersRef.current).length > 0 ? answersRef.current : answers);
-    if (!finalAnswers || Object.keys(finalAnswers).length === 0) {
-      try {
-        const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
-        const draftStr = localStorage.getItem(draftKey);
-        if (draftStr) {
-          const parsed = JSON.parse(draftStr);
-          if (parsed && typeof parsed === 'object') finalAnswers = parsed;
-        }
-      } catch (_) {}
-    }
+    // Collect and merge all answers from local draft, refs, state, and arguments
+    let mergedAnswers = {};
     try {
       const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
-      localStorage.setItem(draftKey, JSON.stringify(finalAnswers));
+      const draftStr = localStorage.getItem(draftKey);
+      if (draftStr) {
+        const parsed = JSON.parse(draftStr);
+        if (parsed && typeof parsed === 'object') mergedAnswers = { ...parsed };
+      }
+    } catch (_) {}
+    if (answersRef.current && typeof answersRef.current === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answersRef.current };
+    }
+    if (answers && typeof answers === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answers };
+    }
+    if (currentAnswers && typeof currentAnswers === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...currentAnswers };
+    }
+
+    const finalSwitches = switches !== null ? switches : (tabSwitchesRef.current || tabSwitches);
+    const finalType = explicitSubmissionType || (reason && (reason.toLowerCase().includes('security') || reason.toLowerCase().includes('tab switch') || reason.toLowerCase().includes('lockdown') || reason.toLowerCase().includes('blur')) ? 'security logs' : 'system');
+
+    performSubmit(finalAttId, mergedAnswers, finalSwitches, reason, finalType, false);
+  };
+
+  const performSubmit = async (attId, answersPayload = null, switches = null, reason = null, explicitSubmissionType = null, isManualClick = false) => {
+    // Merge answers across all possible sources to guarantee complete student progress
+    let mergedAnswers = {};
+    try {
+      const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
+      const draftStr = localStorage.getItem(draftKey);
+      if (draftStr) {
+        const parsed = JSON.parse(draftStr);
+        if (parsed && typeof parsed === 'object') mergedAnswers = { ...parsed };
+      }
+    } catch (_) {}
+    if (answersRef.current && typeof answersRef.current === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answersRef.current };
+    }
+    if (answers && typeof answers === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answers };
+    }
+    if (answersPayload && typeof answersPayload === 'object') {
+      mergedAnswers = { ...mergedAnswers, ...answersPayload };
+    }
+
+    try {
+      const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
+      localStorage.setItem(draftKey, JSON.stringify(mergedAnswers));
     } catch (_) {}
 
     try {
@@ -397,24 +426,26 @@ export default function TakeExamPage() {
       setSuccessMsg('✅ Exam paper submitted successfully! Redirecting to results...');
 
       let subType = explicitSubmissionType;
-      if (!subType) {
+      if (isManualClick) {
+        subType = 'manual';
+      } else if (!subType || subType === 'manual') {
+        // Under no circumstances can an automated submit be labeled manual!
         if (reason && (reason.toLowerCase().includes('security') || reason.toLowerCase().includes('tab switch') || reason.toLowerCase().includes('lockdown') || reason.toLowerCase().includes('blur'))) {
           subType = 'security logs';
-        } else if (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed') || reason.toLowerCase().includes('deadline') || reason.toLowerCase().includes('end time') || reason.toLowerCase().includes('grace'))) {
-          subType = 'system';
         } else {
-          subType = 'manual';
+          subType = 'system';
         }
       }
 
       const finalSwitches = switches !== null ? switches : (tabSwitchesRef.current || tabSwitches);
       const nowIso = new Date().toISOString();
       await api.post(`/attempts/${attId}/submit/`, {
-        answers: finalAnswers,
+        answers: mergedAnswers,
         tab_switches: finalSwitches,
-        auto_submitted_reason: reason,
+        auto_submitted_reason: isManualClick ? null : reason,
         late_submission_reason: lateReason,
         submission_type: subType,
+        is_manual_click: isManualClick,
         start_time: attempt?.started_at || attempt?.start_time || null,
         submission_time: nowIso
       });
@@ -535,7 +566,7 @@ export default function TakeExamPage() {
             </div>
           </div>
           <button
-            onClick={() => performSubmit(attempt?.id, answers, tabSwitches, 'Submitted during 3-Minute Network Grace Period', 'manual')}
+            onClick={() => performSubmit(attempt?.id, answers, tabSwitches, null, 'manual', true)}
             className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition-all shrink-0 cursor-pointer"
           >
             ⚡ Submit Paper Now ({formatTime(graceTimeLeft)})
@@ -554,7 +585,7 @@ export default function TakeExamPage() {
             </div>
           </div>
           <button
-            onClick={() => performSubmit(attempt?.id, answers, tabSwitches, 'Retried Submission after Network Interruption', 'manual')}
+            onClick={() => performSubmit(attempt?.id, answers, tabSwitches, null, 'manual', true)}
             className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl shadow transition-all shrink-0 cursor-pointer"
           >
             🔄 Retry Submission Now
@@ -860,7 +891,7 @@ export default function TakeExamPage() {
                 disabled={!confirmCheckbox || (isLate && !lateReason.trim())}
                 onClick={() => {
                   setShowSubmitModal(false);
-                  performSubmit(attempt.id, answers, tabSwitches, 'Student Submitted', 'manual');
+                  performSubmit(attempt.id, answers, tabSwitches, null, 'manual', true);
                 }}
                 className="flex-1 py-2.5 bg-brand-emerald disabled:opacity-50 disabled:pointer-events-none text-brand-dark text-xs font-extrabold rounded-xl transition-all shadow hover:bg-brand-emerald/90"
               >

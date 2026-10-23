@@ -686,6 +686,8 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
         return obj.student.year_of_study or obj.exam.year_of_study or 1
 
     def get_submission_type_display(self, obj):
+        if not obj.completed_at:
+            return 'In Progress'
         return obj.get_submission_type_display_safe()
 
     def get_lecturer_name(self, obj):
@@ -697,9 +699,20 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get('request')
-        if not data.get('submission_type'):
-            data['submission_type'] = instance.submission_type or ('security logs' if instance.auto_submitted_reason and any(k in instance.auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown']) else ('system' if instance.auto_submitted_reason else 'manual'))
-        data['submission_type_display'] = instance.get_submission_type_display_safe()
+        if not instance.completed_at:
+            data['submission_type'] = 'in_progress'
+            data['submission_type_display'] = 'In Progress'
+        else:
+            if not data.get('submission_type') or data.get('submission_type') not in ['manual', 'system', 'security logs']:
+                if instance.submission_type == 'manual' and not instance.auto_submitted_reason:
+                    data['submission_type'] = 'manual'
+                elif instance.submission_type in ['system', 'security logs']:
+                    data['submission_type'] = instance.submission_type
+                elif instance.auto_submitted_reason:
+                    data['submission_type'] = 'security logs' if any(k in instance.auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown']) else 'system'
+                else:
+                    data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
+            data['submission_type_display'] = instance.get_submission_type_display_safe()
         # Mask score for student users if results are NOT released by the Academic Registrar yet!
         if request and request.user and request.user.role == 'student':
             if not instance.exam.is_results_released:
@@ -904,6 +917,8 @@ class TestAttemptSerializer(serializers.ModelSerializer):
         return obj.student.year_of_study or obj.test.year_of_study or 1
 
     def get_submission_type_display(self, obj):
+        if not obj.completed_at:
+            return 'In Progress'
         return obj.get_submission_type_display_safe()
 
     def get_lecturer_name(self, obj):
@@ -915,9 +930,20 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         request = self.context.get('request')
-        if not data.get('submission_type'):
-            data['submission_type'] = instance.submission_type or ('security logs' if instance.auto_submitted_reason and any(k in instance.auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown']) else ('system' if instance.auto_submitted_reason else 'manual'))
-        data['submission_type_display'] = instance.get_submission_type_display_safe()
+        if not instance.completed_at:
+            data['submission_type'] = 'in_progress'
+            data['submission_type_display'] = 'In Progress'
+        else:
+            if not data.get('submission_type') or data.get('submission_type') not in ['manual', 'system', 'security logs']:
+                if instance.submission_type == 'manual' and not instance.auto_submitted_reason:
+                    data['submission_type'] = 'manual'
+                elif instance.submission_type in ['system', 'security logs']:
+                    data['submission_type'] = instance.submission_type
+                elif instance.auto_submitted_reason:
+                    data['submission_type'] = 'security logs' if any(k in instance.auto_submitted_reason.lower() for k in ['tab switch', 'security', 'lockdown']) else 'system'
+                else:
+                    data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
+            data['submission_type_display'] = instance.get_submission_type_display_safe()
         if request and request.user and request.user.role == 'student':
             if not instance.test.is_results_released:
                 data['score'] = None

@@ -80,16 +80,26 @@ export default function TestPortalPage() {
   };
 
   const handleToggleSelectTest = (testId) => {
+    if (isLecturer) {
+      const testObj = tests.find(t => t.id === testId);
+      if (testObj && testObj.lecturer !== user?.id && testObj.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only select and manage tests that you created.');
+        return;
+      }
+    }
     setSelectedTestIds(prev =>
       prev.includes(testId) ? prev.filter(id => id !== testId) : [...prev, testId]
     );
   };
 
   const handleToggleSelectAllTests = () => {
-    if (selectedTestIds.length >= filteredTests.length && filteredTests.length > 0) {
+    const selectableTests = isLecturer
+      ? filteredTests.filter(t => t.lecturer === user?.id || t.lecturer_name === user?.username)
+      : filteredTests;
+    if (selectedTestIds.length >= selectableTests.length && selectableTests.length > 0) {
       setSelectedTestIds([]);
     } else {
-      setSelectedTestIds(filteredTests.map(t => t.id));
+      setSelectedTestIds(selectableTests.map(t => t.id));
     }
   };
 
@@ -719,6 +729,11 @@ export default function TestPortalPage() {
       }
 
       if (txtMode === 'append' && selectedTest) {
+        if (isLecturer && selectedTest.lecturer !== user?.id && selectedTest.lecturer_name !== user?.username) {
+          setErrorMsg('Permission Denied: You can only import questions into tests created by you.');
+          setSubmitting(false);
+          return;
+        }
         const res = await api.post(`/tests/${selectedTest.id}/import_txt_questions/`, formData);
         setSuccessMsg(res.detail || `Successfully imported ${res.questions_imported || 0} questions into test!`);
         setShowTxtModal(false);
@@ -795,6 +810,10 @@ ANSWER: C`;
 
   const handleTogglePublish = async (testItem) => {
     if (isExecutiveReadOnly) return;
+    if (isLecturer && testItem.lecturer !== user?.id && testItem.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only publish or unpublish tests created by you.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -821,6 +840,12 @@ ANSWER: C`;
   };
 
   const handleSaveScorecardQuestion = async (testId, qId = null) => {
+    if (isLecturer && scorecardPreviewData) {
+      if (scorecardPreviewData.lecturer !== user?.id && scorecardPreviewData.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only edit questions on tests that you created.');
+        return;
+      }
+    }
     try {
       if (qId) {
         await api.patch(`/test-questions/${qId}/`, qEditForm);
@@ -840,6 +865,12 @@ ANSWER: C`;
   };
 
   const handleDeleteScorecardQuestion = (testId, qId) => {
+    if (isLecturer && scorecardPreviewData) {
+      if (scorecardPreviewData.lecturer !== user?.id && scorecardPreviewData.lecturer_name !== user?.username) {
+        setErrorMsg('Permission Denied: You can only delete questions from tests that you created.');
+        return;
+      }
+    }
     showConfirm({
       title: 'Delete Question',
       description: 'Are you sure you want to delete this question from the scorecard?',
@@ -865,6 +896,10 @@ ANSWER: C`;
 
   const handleToggleResultsRelease = async (testItem) => {
     if (isExecutiveReadOnly) return;
+    if (isLecturer && testItem.lecturer !== user?.id && testItem.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only release or withhold results for tests you created.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -941,8 +976,16 @@ ANSWER: C`;
     setSelectedAcademicYearFilter('All');
   };
 
-  const renderSubmissionTypeBadge = (type, reason) => {
+  const renderSubmissionTypeBadge = (type, reason, completedAt = undefined) => {
     const t = (type || '').toLowerCase();
+    if (completedAt === null || completedAt === false || t === 'in_progress') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-800 border border-blue-200">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
+          <span>In Progress</span>
+        </span>
+      );
+    }
     if (t === 'security logs' || (reason && (reason.toLowerCase().includes('security') || reason.toLowerCase().includes('tab switch') || reason.toLowerCase().includes('lockdown')))) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-red-100 text-red-800 border border-red-300">
@@ -951,7 +994,7 @@ ANSWER: C`;
         </span>
       );
     }
-    if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed')))) {
+    if (t === 'system' || (reason && (reason.toLowerCase().includes('duration') || reason.toLowerCase().includes('timeout') || reason.toLowerCase().includes('window closed') || reason.toLowerCase().includes('auto-finalized') || reason.toLowerCase().includes('ended')))) {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-300">
           <span>⏱️</span>
@@ -959,10 +1002,18 @@ ANSWER: C`;
         </span>
       );
     }
+    if (t === 'manual') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+          <span>✅</span>
+          <span>Manual</span>
+        </span>
+      );
+    }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-        <span>✅</span>
-        <span>Manual</span>
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-700 border border-slate-300">
+        <span>⏱️</span>
+        <span>Auto-Submit</span>
       </span>
     );
   };
@@ -970,6 +1021,10 @@ ANSWER: C`;
   const handleAddQuestion = async (e) => {
     e.preventDefault();
     if (isExecutiveReadOnly) return;
+    if (isLecturer && selectedTest?.lecturer !== user?.id && selectedTest?.lecturer_name !== user?.username) {
+      setErrorMsg('Permission Denied: You can only add questions to tests created by you.');
+      return;
+    }
     if (!qText || !correctAnswer) {
       setErrorMsg('Please enter question text and specify correct answer.');
       return;
@@ -2034,9 +2089,16 @@ ANSWER: C`;
                                   <input
                                     type="checkbox"
                                     checked={isSelected}
+                                    disabled={isLecturer && !canManageThisTest}
                                     onChange={() => handleToggleSelectTest(testItem.id)}
-                                    className="w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-400 cursor-pointer"
-                                    title={`Select ${testItem.title}`}
+                                    className={`w-4 h-4 text-red-600 rounded border-slate-300 focus:ring-red-400 ${
+                                      isLecturer && !canManageThisTest ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer'
+                                    }`}
+                                    title={
+                                      isLecturer && !canManageThisTest
+                                        ? 'You can only manage tests that you created'
+                                        : `Select ${testItem.title}`
+                                    }
                                   />
                                 </td>
                               )}
@@ -3308,7 +3370,7 @@ ANSWER: C`;
                                 </span>
                               </td>
                               <td className="px-3 py-3 text-center whitespace-nowrap">
-                                {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason)}
+                                {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason, att.completed_at)}
                               </td>
                               <td className="px-3 py-3 text-center">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
@@ -4427,7 +4489,7 @@ ANSWER: C`;
                                 <div>
                                   <span>{formatUgandanTime(std.completed_at)}</span>
                                   <div className="mt-0.5">
-                                    {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason)}
+                                    {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason, std.completed_at)}
                                   </div>
                                 </div>
                               ) : '—'}
