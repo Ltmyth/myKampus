@@ -189,6 +189,10 @@ class Exam(models.Model):
         return f"{self.title} ({self.course.code})"
 
 class Question(models.Model):
+    QUESTION_TYPE_CHOICES = (
+        ('mcq', 'Multiple Choice'),
+        ('structured', 'Structured / Essay'),
+    )
     OPTION_CHOICES = (
         ('A', 'Option A'),
         ('B', 'Option B'),
@@ -197,21 +201,26 @@ class Question(models.Model):
     )
     exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name='questions')
     question_text = models.TextField()
-    option_a = models.CharField(max_length=255)
-    option_b = models.CharField(max_length=255)
-    option_c = models.CharField(max_length=255)
-    option_d = models.CharField(max_length=255)
-    correct_option = models.CharField(max_length=1, choices=OPTION_CHOICES)
+    question_type = models.CharField(max_length=20, choices=QUESTION_TYPE_CHOICES, default='mcq', db_index=True)
+    points = models.FloatField(default=1.0, help_text="Marks / points allocated to this question")
+    guidelines = models.TextField(blank=True, null=True, help_text="Marking guide or instructions for structured answers")
+    option_a = models.CharField(max_length=255, blank=True, null=True)
+    option_b = models.CharField(max_length=255, blank=True, null=True)
+    option_c = models.CharField(max_length=255, blank=True, null=True)
+    option_d = models.CharField(max_length=255, blank=True, null=True)
+    correct_option = models.CharField(max_length=1, choices=OPTION_CHOICES, blank=True, null=True)
 
     def __str__(self):
-        return f"Q: {self.question_text[:50]} (Exam: {self.exam.title})"
+        return f"Q [{self.get_question_type_display()}]: {self.question_text[:50]} (Exam: {self.exam.title})"
 
 class ExamAttempt(models.Model):
     student = models.ForeignKey(User, on_delete=models.CASCADE, limit_choices_to={'role': 'student'}, related_name='exam_attempts')
     exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name='attempts')
     started_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
-    answers = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': 'A/B/C/D'}")
+    answers = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': 'A/B/C/D' or text for structured answers}")
+    structured_grades = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': {'points_awarded': float, 'max_points': float, 'comment': str}}")
+    is_graded = models.BooleanField(default=True, help_text="False if manual grading of structured questions is pending")
     score = models.FloatField(default=0.0, help_text="Percentage score from 0 to 100")
     tab_switches_count = models.IntegerField(default=0)
     auto_submitted_reason = models.CharField(max_length=255, null=True, blank=True)
@@ -465,6 +474,7 @@ class SystemLog(models.Model):
 
 class ProctoringSetting(models.Model):
     is_proctoring_enabled = models.BooleanField(default=True, help_text="Global live assessment proctoring toggle controlled by System Admin")
+    auto_submit_on_tab_switch = models.BooleanField(default=True, help_text="Global switch: whether exceeding tab switch limit auto-submits assessments (True) or only logs (False)")
     require_webcam = models.BooleanField(default=True, help_text="Requires webcam / camera stream monitoring during assessment")
     strict_tab_switch_limit = models.IntegerField(default=3, help_text="Max tab switches allowed before auto-submit")
     updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)

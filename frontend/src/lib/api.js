@@ -26,9 +26,9 @@ export const API_BASE_URL = getApiBaseUrl();
  */
 function cleanErrorMessage(rawText, status) {
   if (!rawText || typeof rawText !== 'string') {
-    if (status === 504) return 'Gateway Timeout (504): The server took too long to respond under high load. Please retry in a moment.';
+    if (status === 504) return 'Gateway Timeout (504): The server connection timed out. Please check your network and retry.';
     if (status === 502) return 'Bad Gateway (502): The backend application server is momentarily restarting or updating. Please retry shortly.';
-    if (status === 503) return 'Service Unavailable (503): High traffic or scheduled maintenance. Please retry in a few moments.';
+    if (status === 503) return 'Service Unavailable (503): Service is temporarily unavailable. Please retry in a few moments.';
     return `Server Error (${status || 'Unknown'}). Please try again.`;
   }
 
@@ -37,18 +37,44 @@ function cleanErrorMessage(rawText, status) {
     const titleMatch = trimmed.match(/<title>(.*?)<\/title>/i);
     const title = titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '';
     if (status === 504 || title.toLowerCase().includes('timeout')) {
-      return 'Gateway Timeout (504): The server took too long to respond under heavy load. Please retry in a moment.';
+      return 'Gateway Timeout (504): The server connection timed out. Please check your network and retry in a moment.';
     }
     if (status === 502 || title.toLowerCase().includes('bad gateway')) {
       return 'Bad Gateway (502): The backend application server is momentarily restarting or updating. Please retry shortly.';
     }
     if (status === 503) {
-      return 'Service Unavailable (503): High traffic or scheduled maintenance. Please retry in a moment.';
+      return 'Service Unavailable (503): Service is temporarily unavailable. Please retry in a moment.';
     }
     return title ? `${title} (${status})` : `Server Error (${status}). Please try again shortly.`;
   }
 
   return trimmed;
+}
+
+export function getAccessToken() {
+  if (typeof window !== 'undefined') {
+    const tokensStr = localStorage.getItem('ciu_tokens');
+    if (tokensStr) {
+      try {
+        const tokens = JSON.parse(tokensStr);
+        return tokens?.access || '';
+      } catch (e) {
+        console.error("Error reading auth tokens", e);
+      }
+    }
+  }
+  return '';
+}
+
+export function downloadProtectedFile(endpoint) {
+  const token = getAccessToken();
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const baseUrl = getApiBaseUrl();
+  const separator = cleanEndpoint.includes('?') ? '&' : '?';
+  const url = `${baseUrl}${cleanEndpoint}${separator}token=${encodeURIComponent(token)}`;
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank');
+  }
 }
 
 export async function apiRequest(endpoint, options = {}) {
@@ -66,18 +92,9 @@ export async function apiRequest(endpoint, options = {}) {
   }
 
   // Inject Bearer token if present
-  if (typeof window !== 'undefined') {
-    const tokensStr = localStorage.getItem('ciu_tokens');
-    if (tokensStr) {
-      try {
-        const tokens = JSON.parse(tokensStr);
-        if (tokens && tokens.access) {
-          headers['Authorization'] = `Bearer ${tokens.access}`;
-        }
-      } catch (e) {
-        console.error("Error reading auth tokens", e);
-      }
-    }
+  const token = getAccessToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   const method = (options.method || 'GET').toUpperCase();
@@ -170,7 +187,7 @@ export async function apiRequest(endpoint, options = {}) {
 
       let formattedMessage = err.message || 'Request failed';
       if (isAbort) {
-        formattedMessage = 'Request Timeout (Gateway / Connection): The server took longer than expected to respond under heavy traffic. Please retry.';
+        formattedMessage = 'Request Timeout (Gateway / Connection): Connection to the server timed out. Please check your internet connection and retry.';
       } else if (isNetworkErr) {
         formattedMessage = 'Network Connection Error: Unable to reach the server. Please check your internet connectivity or retry.';
       }

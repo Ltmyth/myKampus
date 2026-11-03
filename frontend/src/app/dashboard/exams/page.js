@@ -2,9 +2,10 @@
 
 import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { api, getApiBaseUrl, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
+import { api, getApiBaseUrl, downloadProtectedFile, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
+import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function ExamsPage() {
@@ -21,6 +22,7 @@ export default function ExamsPage() {
   const [examCatalogPage, setExamCatalogPage] = useState(1);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
+  const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
 
   // Universal Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState({
@@ -258,13 +260,22 @@ export default function ExamsPage() {
   const [editingExamQId, setEditingExamQId] = useState(null);
   const [showExamAddQ, setShowExamAddQ] = useState(false);
   const [examQEditForm, setExamQEditForm] = useState({
+    question_type: 'mcq',
     question_text: '',
+    points: 1.0,
+    guidelines: '',
     option_a: '',
     option_b: '',
     option_c: '',
     option_d: '',
     correct_option: 'A'
   });
+
+  // Structured Questions Grading Modal State (Lecturers & Authorized Users)
+  const [gradingAttempt, setGradingAttempt] = useState(null);
+  const [gradingQuestions, setGradingQuestions] = useState([]);
+  const [gradingForm, setGradingForm] = useState({ grades: {}, feedback: '' });
+  const [gradingLoading, setGradingLoading] = useState(false);
 
   // Aiken TXT Upload Modal State
   const [showExamTxtModal, setShowExamTxtModal] = useState(false);
@@ -700,12 +711,36 @@ export default function ExamsPage() {
         return;
       }
     }
+
+    if (!examQEditForm.question_text?.trim()) {
+      setErrorMsg('Question text is required.');
+      return;
+    }
+
+    const isStructured = examQEditForm.question_type === 'structured';
+    if (!isStructured && (!examQEditForm.option_a?.trim() || !examQEditForm.option_b?.trim())) {
+      setErrorMsg('Option A and Option B are required for Multiple Choice questions.');
+      return;
+    }
+
+    const payload = {
+      question_type: isStructured ? 'structured' : 'mcq',
+      question_text: examQEditForm.question_text.trim(),
+      points: parseFloat(examQEditForm.points || 1.0),
+      guidelines: (examQEditForm.guidelines || '').trim(),
+      option_a: isStructured ? '' : (examQEditForm.option_a || '').trim(),
+      option_b: isStructured ? '' : (examQEditForm.option_b || '').trim(),
+      option_c: isStructured ? '' : (examQEditForm.option_c || '').trim(),
+      option_d: isStructured ? '' : (examQEditForm.option_d || '').trim(),
+      correct_option: isStructured ? '' : (examQEditForm.correct_option || 'A')
+    };
+
     try {
       if (qId) {
-        await api.patch(`/exam-questions/${qId}/`, examQEditForm);
+        await api.patch(`/exam-questions/${qId}/`, payload);
         setSuccessMsg('Exam question updated successfully!');
       } else {
-        await api.post(`/exams/${examId}/questions/`, examQEditForm);
+        await api.post(`/exams/${examId}/questions/`, payload);
         setSuccessMsg('New question added to exam scorecard!');
       }
       setEditingExamQId(null);
@@ -1006,6 +1041,58 @@ ANSWER: C`;
     }
   };
 
+  const handleOpenGradingModal = async (att) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    setGradingAttempt(att);
+    setGradingLoading(true);
+    try {
+      const examIdToFetch = att.exam || att.exam_id;
+      const qData = await api.get(`/exams/${examIdToFetch}/questions/`);
+      setGradingQuestions(qData || []);
+
+      const existingGrades = att.structured_grades || {};
+      const initialGrades = {};
+      (qData || []).forEach(q => {
+        if (q.question_type === 'structured') {
+          const prev = existingGrades[String(q.id)];
+          const pts = (prev && typeof prev === 'object') ? prev.points_awarded : (typeof prev === 'number' ? prev : 0);
+          const comm = (prev && typeof prev === 'object') ? prev.comment : '';
+          initialGrades[String(q.id)] = {
+            points_awarded: pts ?? 0,
+            comment: comm || '',
+            max_points: q.points || 1.0
+          };
+        }
+      });
+      setGradingForm({
+        grades: initialGrades,
+        feedback: existingGrades.general_feedback || ''
+      });
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to load exam questions for grading.');
+    } finally {
+      setGradingLoading(false);
+    }
+  };
+
+  const handleSubmitStructuredGrades = async () => {
+    if (!gradingAttempt) return;
+    setSubmitting(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post(`/attempts/${gradingAttempt.id}/grade_structured/`, gradingForm);
+      setSuccessMsg(`Successfully evaluated structured questions for candidate ${gradingAttempt.student_name || gradingAttempt.student_username}! Final Score: ${res.score}%`);
+      setGradingAttempt(null);
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to save structured grades.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const renderSubmissionTypeBadge = (type, reason, completedAt = undefined) => {
     const t = (type || '').toLowerCase();
     if (completedAt === null || completedAt === false || t === 'in_progress') {
@@ -1131,13 +1218,7 @@ ANSWER: C`;
   };
 
   const downloadResultsCSV = (examId) => {
-    const API_BASE_URL = getApiBaseUrl();
-    const tokensStr = localStorage.getItem('ciu_tokens');
-    let token = '';
-    if (tokensStr) {
-      try { token = JSON.parse(tokensStr).access; } catch (e) {}
-    }
-    window.open(`${API_BASE_URL}/exams/${examId}/export_csv/?token=${token}`, '_blank');
+    downloadProtectedFile(`/exams/${examId}/export_csv/`);
   };
 
   // Group Exams under Scoped Faculties for Staff & Students
@@ -1730,7 +1811,7 @@ ANSWER: C`;
                                               myAttempt.completed_at ? (
                                                 examItem.is_results_released ? (
                                                   <button
-                                                    onClick={() => router.push(`/dashboard/exams/${examItem.id}/results?attemptId=${myAttempt.id}`)}
+                                                    onClick={() => setSelectedScorecardAttempt({ id: myAttempt.id, paperId: examItem.id, type: 'exam', candidateName: user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.username })}
                                                     className="px-2.5 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-lg hover:bg-emerald-700 transition-all shadow-xs cursor-pointer"
                                                   >
                                                     Scorecard
@@ -1742,7 +1823,7 @@ ANSWER: C`;
                                                 (examItem.due_date && new Date(examItem.due_date).getTime() < Date.now()) || examItem.status === 'Ended' ? (
                                                   examItem.is_results_released ? (
                                                     <button
-                                                      onClick={() => router.push(`/dashboard/exams/${examItem.id}/results?attemptId=${myAttempt.id}`)}
+                                                      onClick={() => setSelectedScorecardAttempt({ id: myAttempt.id, paperId: examItem.id, type: 'exam', candidateName: user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.username })}
                                                       className="px-2.5 py-1 bg-emerald-600 text-white text-[10px] font-bold rounded-lg hover:bg-emerald-700 transition-all shadow-xs cursor-pointer"
                                                     >
                                                       Scorecard
@@ -2912,22 +2993,55 @@ ANSWER: C`;
         <div className="space-y-6 animate-fade-in">
           
           {/* Active Filter Alert Banner */}
-          {selectedExamFilter !== 'All' && (
-            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
-              <div className="flex items-center space-x-2 text-xs font-bold text-emerald-950">
-                <span>📌 Filtered Exam Submissions:</span>
-                <span className="bg-emerald-700 text-white px-2.5 py-1 rounded-lg">
-                  {exams.find(e => String(e.id) === String(selectedExamFilter))?.title || `Exam #${selectedExamFilter}`}
-                </span>
+          {selectedExamFilter !== 'All' && (() => {
+            const currentFilteredExam = exams.find(e => String(e.id) === String(selectedExamFilter));
+            return (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-sm">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-950">
+                  <span>📌 Filtered Exam Submissions:</span>
+                  <span className="bg-emerald-700 text-white px-2.5 py-1 rounded-lg">
+                    {currentFilteredExam?.title || `Exam #${selectedExamFilter}`}
+                  </span>
+                  {currentFilteredExam?.results_released ? (
+                    <span className="bg-blue-100 text-blue-800 border border-blue-300 px-2 py-0.5 rounded text-[11px] font-black">
+                      📢 Results Released to Students
+                    </span>
+                  ) : (
+                    <span className="bg-slate-100 text-slate-700 border border-slate-300 px-2 py-0.5 rounded text-[11px] font-bold">
+                      🔒 Results Withheld
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+                  <button
+                    onClick={() => downloadResultsCSV(selectedExamFilter)}
+                    className="inline-flex items-center gap-1.5 text-xs text-brand-dark hover:text-white font-bold bg-white hover:bg-brand-medium px-3 py-1.5 rounded-xl border border-brand-medium/30 shadow-sm transition-all cursor-pointer"
+                    title="Export class results to CSV spreadsheet"
+                  >
+                    <span>📥</span>
+                    <span>Download Class Results (CSV)</span>
+                  </button>
+                  <button
+                    onClick={() => handleReleaseExamResults(selectedExamFilter)}
+                    className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl border shadow-sm transition-all cursor-pointer ${
+                      currentFilteredExam?.results_released
+                        ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                        : 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                    }`}
+                  >
+                    <span>{currentFilteredExam?.results_released ? '🔒' : '📢'}</span>
+                    <span>{currentFilteredExam?.results_released ? 'Withhold Results' : 'Release Results to Students'}</span>
+                  </button>
+                  <button
+                    onClick={() => setSelectedExamFilter('All')}
+                    className="text-xs text-slate-600 hover:text-slate-900 font-bold bg-white px-3 py-1.5 rounded-xl border border-slate-300 shadow-sm transition-all cursor-pointer"
+                  >
+                    ✕ Clear Filter
+                  </button>
+                </div>
               </div>
-              <button
-                onClick={() => setSelectedExamFilter('All')}
-                className="text-xs text-emerald-800 hover:text-emerald-950 font-bold bg-white px-3 py-1.5 rounded-xl border border-emerald-300 shadow-sm transition-all self-start sm:self-auto"
-              >
-                ✕ Clear Filter (Show All Exams)
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Summary Metric Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -3046,11 +3160,12 @@ ANSWER: C`;
                             <th className="px-4 py-3">Exam Paper Title</th>
                             <th className="px-3 py-3 text-center">Score %</th>
                             <th className="px-3 py-3 text-center">Status</th>
+                            <th className="px-3 py-3 text-center">Grading</th>
                             <th className="px-3 py-3">Student Started (EAT)</th>
                             <th className="px-3 py-3">Submitted At (EAT)</th>
                             <th className="px-3 py-3 text-center">Submission Type</th>
                             <th className="px-3 py-3 text-center">Proctoring Logs</th>
-                            <th className="px-4 py-3 text-right">Scorecard Action</th>
+                            <th className="px-4 py-3 text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -3081,6 +3196,19 @@ ANSWER: C`;
                                     {isPassed ? 'PASSED' : 'FAILED'}
                                   </span>
                                 </td>
+                                <td className="px-3 py-3 text-center whitespace-nowrap">
+                                  {att.is_graded === false ? (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                                      <span>Needs Grading</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                      <span>✓</span>
+                                      <span>Graded</span>
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="px-3 py-3 text-slate-600 font-medium text-[11px] whitespace-nowrap">
                                   <span className="inline-flex items-center gap-1 font-mono text-[10.5px]">
                                     🟢 {formatUgandanTime(att.started_at || att.start_time)}
@@ -3100,12 +3228,28 @@ ANSWER: C`;
                                   </span>
                                 </td>
                                 <td className="px-4 py-3 text-right">
-                                  <button
-                                    onClick={() => router.push(`/dashboard/exams/${att.exam}/results?attemptId=${att.id}`)}
-                                    className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap"
-                                  >
-                                    📋 View Scorecard
-                                  </button>
+                                  <div className="flex items-center justify-end space-x-1.5">
+                                    <button
+                                      onClick={() => handleOpenGradingModal(att)}
+                                      className={`px-2.5 py-1.5 text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                                        att.is_graded === false
+                                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      }`}
+                                      title="Evaluate candidate's structured / essay answers"
+                                    >
+                                      <span>✍️</span>
+                                      <span>{att.is_graded === false ? 'Grade' : 'Review'}</span>
+                                    </button>
+                                    <button
+                                      onClick={() => setSelectedScorecardAttempt({ id: att.id, paperId: att.exam, type: 'exam', candidateName: att.student_name })}
+                                      className="px-2.5 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1"
+                                      title="View candidate scorecard"
+                                    >
+                                      <span>📋</span>
+                                      <span>Scorecard</span>
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -3618,7 +3762,10 @@ ANSWER: C`;
                     onClick={() => {
                       setEditingExamQId(null);
                       setExamQEditForm({
+                        question_type: 'mcq',
                         question_text: '',
+                        points: 1.0,
+                        guidelines: '',
                         option_a: '',
                         option_b: '',
                         option_c: '',
@@ -3627,7 +3774,7 @@ ANSWER: C`;
                       });
                       setShowExamAddQ(true);
                     }}
-                    className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+                    className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
                   >
                     ➕ Add Question to Score Card
                   </button>
@@ -3637,73 +3784,141 @@ ANSWER: C`;
               {/* Add New Exam Question Form */}
               {showExamAddQ && (
                 <div className="p-4 bg-purple-50/70 border-2 border-purple-200 rounded-2xl space-y-3 animate-fade-in text-xs">
-                  <h5 className="font-extrabold text-purple-950 uppercase text-xs">Add New Examination Question</h5>
+                  <div className="flex items-center justify-between">
+                    <h5 className="font-extrabold text-purple-950 uppercase text-xs">Add New Examination Question</h5>
+                    <span className="text-[10px] text-purple-700 font-bold">Both MCQs &amp; Structured Questions Supported</span>
+                  </div>
+
+                  {/* Format Selector */}
+                  <div>
+                    <label className="block font-bold text-[10px] text-purple-900 uppercase mb-1">Question Format</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'mcq' })}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
+                          examQEditForm.question_type !== 'structured'
+                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span>🔘</span>
+                        <span>Multiple Choice (MCQ)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'structured' })}
+                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
+                          examQEditForm.question_type === 'structured'
+                            ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span>✍️</span>
+                        <span>Structured / Essay</span>
+                      </button>
+                    </div>
+                  </div>
                   
-                  <textarea
-                    placeholder="Type exam question text..."
-                    value={examQEditForm.question_text}
-                    onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl"
-                    rows={2}
-                  />
+                  <div>
+                    <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Question Prompt / Problem Statement</label>
+                    <textarea
+                      placeholder={examQEditForm.question_type === 'structured' ? "Type structured/essay question prompt requiring students to type their detailed answer..." : "Type multiple choice question text..."}
+                      value={examQEditForm.question_text}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl"
+                      rows={3}
+                    />
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      placeholder="Option A"
-                      value={examQEditForm.option_a}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
-                      className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Option B"
-                      value={examQEditForm.option_b}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
-                      className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Option C"
-                      value={examQEditForm.option_c}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
-                      className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Option D"
-                      value={examQEditForm.option_d}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
-                      className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                    />
+                    <div>
+                      <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Points / Marks Awardable</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0.5"
+                        value={examQEditForm.points ?? 1}
+                        onChange={(e) => setExamQEditForm({ ...examQEditForm, points: parseFloat(e.target.value) || 1 })}
+                        className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
+                        placeholder="e.g. 1, 5, 10, 20"
+                      />
+                    </div>
+                    {examQEditForm.question_type === 'structured' && (
+                      <div>
+                        <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Grading Guidelines / Instructions (Optional)</label>
+                        <input
+                          type="text"
+                          value={examQEditForm.guidelines || ''}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, guidelines: e.target.value })}
+                          className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                          placeholder="e.g. Expected concepts, length guide, marking rubric"
+                        />
+                      </div>
+                    )}
                   </div>
 
-                  <div>
-                    <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Correct Option</label>
-                    <select
-                      value={examQEditForm.correct_option}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
-                      className="w-full max-w-xs px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
-                    >
-                      <option value="A">Option A</option>
-                      <option value="B">Option B</option>
-                      <option value="C">Option C</option>
-                      <option value="D">Option D</option>
-                    </select>
-                  </div>
+                  {examQEditForm.question_type !== 'structured' && (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          placeholder="Option A"
+                          value={examQEditForm.option_a}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
+                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Option B"
+                          value={examQEditForm.option_b}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
+                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Option C"
+                          value={examQEditForm.option_c}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
+                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Option D"
+                          value={examQEditForm.option_d}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
+                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Correct Option</label>
+                        <select
+                          value={examQEditForm.correct_option}
+                          onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
+                          className="w-full max-w-xs px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
+                        >
+                          <option value="A">Option A</option>
+                          <option value="B">Option B</option>
+                          <option value="C">Option C</option>
+                          <option value="D">Option D</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
 
                   <div className="flex space-x-2 pt-1">
                     <button
                       type="button"
                       onClick={() => handleSaveExamScorecardQuestion(examScorecardPreviewData.id)}
-                      className="px-4 py-1.5 bg-brand-light text-white font-bold rounded-xl text-xs"
+                      className="px-4 py-1.5 bg-brand-light hover:bg-brand-medium text-white font-bold rounded-xl text-xs cursor-pointer shadow-xs transition"
                     >
                       💾 Save Question
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowExamAddQ(false)}
-                      className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
+                      className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition"
                     >
                       Cancel
                     </button>
@@ -3725,74 +3940,132 @@ ANSWER: C`;
                         <div key={q.id} className="p-4 bg-amber-50/80 border-2 border-amber-300 rounded-2xl space-y-3 text-xs animate-fade-in">
                           <div className="flex items-center justify-between font-extrabold text-amber-950">
                             <span>Editing Exam Q{idx + 1}</span>
-                            <button onClick={() => setEditingExamQId(null)} className="text-slate-500 hover:text-slate-800">✕</button>
+                            <button onClick={() => setEditingExamQId(null)} className="text-slate-500 hover:text-slate-800 cursor-pointer">✕</button>
+                          </div>
+
+                          {/* Format Selector in Edit */}
+                          <div>
+                            <label className="block font-bold text-[10px] text-amber-900 uppercase mb-1">Question Format</label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'mcq' })}
+                                className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 cursor-pointer ${
+                                  examQEditForm.question_type !== 'structured'
+                                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span>🔘 MCQ</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'structured' })}
+                                className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 cursor-pointer ${
+                                  examQEditForm.question_type === 'structured'
+                                    ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
+                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                }`}
+                              >
+                                <span>✍️ Structured / Essay</span>
+                              </button>
+                            </div>
                           </div>
 
                           <textarea
                             value={examQEditForm.question_text}
                             onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
                             className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl font-bold"
-                            rows={2}
+                            rows={3}
                           />
 
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              placeholder="Option A"
-                              value={examQEditForm.option_a}
-                              onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
-                              className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                            />
-                            <input
-                              type="text"
-                              placeholder="Option B"
-                              value={examQEditForm.option_b}
-                              onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
-                              className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                            />
-                            <input
-                              type="text"
-                              placeholder="Option C"
-                              value={examQEditForm.option_c}
-                              onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
-                              className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                            />
-                            <input
-                              type="text"
-                              placeholder="Option D"
-                              value={examQEditForm.option_d}
-                              onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
-                              className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                            />
+                            <div>
+                              <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Points / Marks Awardable</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0.5"
+                                value={examQEditForm.points ?? 1}
+                                onChange={(e) => setExamQEditForm({ ...examQEditForm, points: parseFloat(e.target.value) || 1 })}
+                                className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
+                              />
+                            </div>
+                            {examQEditForm.question_type === 'structured' && (
+                              <div>
+                                <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Answer Guidelines (Optional)</label>
+                                <input
+                                  type="text"
+                                  value={examQEditForm.guidelines || ''}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, guidelines: e.target.value })}
+                                  className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl"
+                                />
+                              </div>
+                            )}
                           </div>
 
-                          <div>
-                            <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Correct Option</label>
-                            <select
-                              value={examQEditForm.correct_option}
-                              onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
-                              className="w-full max-w-xs px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
-                            >
-                              <option value="A">Option A</option>
-                              <option value="B">Option B</option>
-                              <option value="C">Option C</option>
-                              <option value="D">Option D</option>
-                            </select>
-                          </div>
+                          {examQEditForm.question_type !== 'structured' && (
+                            <>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  placeholder="Option A"
+                                  value={examQEditForm.option_a}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
+                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Option B"
+                                  value={examQEditForm.option_b}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
+                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Option C"
+                                  value={examQEditForm.option_c}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
+                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Option D"
+                                  value={examQEditForm.option_d}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
+                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Correct Option</label>
+                                <select
+                                  value={examQEditForm.correct_option}
+                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
+                                  className="w-full max-w-xs px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
+                                >
+                                  <option value="A">Option A</option>
+                                  <option value="B">Option B</option>
+                                  <option value="C">Option C</option>
+                                  <option value="D">Option D</option>
+                                </select>
+                              </div>
+                            </>
+                          )}
 
                           <div className="flex items-center justify-between pt-1">
                             <div className="flex space-x-2">
                               <button
                                 type="button"
                                 onClick={() => handleSaveExamScorecardQuestion(examScorecardPreviewData.id, q.id)}
-                                className="px-4 py-1.5 bg-emerald-600 text-white font-bold rounded-xl text-xs"
+                                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs cursor-pointer shadow-xs transition"
                               >
                                 💾 Save Changes
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setEditingExamQId(null)}
-                                className="px-3 py-1.5 bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
+                                className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition"
                               >
                                 Cancel
                               </button>
@@ -3800,7 +4073,7 @@ ANSWER: C`;
                             <button
                               type="button"
                               onClick={() => handleDeleteExamScorecardQuestion(examScorecardPreviewData.id, q.id)}
-                              className="px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 font-bold rounded-xl text-xs"
+                              className="px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 font-bold rounded-xl text-xs cursor-pointer"
                             >
                               🗑️ Delete Question
                             </button>
@@ -3809,25 +4082,42 @@ ANSWER: C`;
                       );
                     }
 
+                    const isStructured = q.question_type === 'structured';
+                    const qPoints = q.points || 1.0;
+
                     return (
                       <div key={q.id || idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
                         <div className="flex items-start justify-between gap-3">
-                          <span className="font-bold text-slate-800 text-xs">
-                            Q{idx + 1}: {q.question_text}
-                          </span>
+                          <div className="space-y-1">
+                            <div className="flex items-center space-x-2">
+                              <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${isStructured ? 'bg-purple-100 text-purple-900 border border-purple-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
+                                {isStructured ? '✍️ Structured / Essay' : '🔘 MCQ'}
+                              </span>
+                              <span className="text-[10px] font-bold bg-white text-slate-600 px-2 py-0.5 rounded border border-slate-200">
+                                {qPoints} Mark{qPoints > 1 ? 's' : ''}
+                              </span>
+                            </div>
+                            <span className="font-bold text-slate-800 text-xs block whitespace-pre-wrap">
+                              Q{idx + 1}: {q.question_text}
+                            </span>
+                            {q.guidelines && (
+                              <p className="text-[10.5px] text-slate-500 italic">
+                                <strong className="not-italic text-slate-600">Guidelines:</strong> {q.guidelines}
+                              </p>
+                            )}
+                          </div>
                           
                           <div className="flex items-center space-x-2 shrink-0">
-                            <span className="text-[10px] font-bold bg-white text-slate-600 px-2 py-0.5 rounded border border-slate-200">
-                              1 Point
-                            </span>
-
                             {!isExecutiveReadOnly && canBuildExam && (
                               <button
                                 onClick={() => {
                                   setEditingExamQId(q.id);
                                   setShowExamAddQ(false);
                                   setExamQEditForm({
+                                    question_type: q.question_type || 'mcq',
                                     question_text: q.question_text || '',
+                                    points: q.points || 1.0,
+                                    guidelines: q.guidelines || '',
                                     option_a: q.option_a || '',
                                     option_b: q.option_b || '',
                                     option_c: q.option_c || '',
@@ -3835,7 +4125,7 @@ ANSWER: C`;
                                     correct_option: q.correct_option || 'A'
                                   });
                                 }}
-                                className="px-2 py-0.5 bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-extrabold rounded border border-amber-300"
+                                className="px-2.5 py-1 bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-extrabold rounded-lg border border-amber-300 cursor-pointer"
                               >
                                 ✏️ Edit
                               </button>
@@ -3843,22 +4133,24 @@ ANSWER: C`;
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-medium">
-                          {['A', 'B', 'C', 'D'].map((optKey) => {
-                            const optText = q[`option_${optKey.toLowerCase()}`];
-                            const isCorrect = String(q.correct_option).toUpperCase() === optKey;
-                            if (!optText) return null;
-                            return (
-                              <div key={optKey} className={`p-2.5 rounded-xl border flex items-center space-x-2 ${isCorrect ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950 font-bold' : 'bg-white border-slate-200 text-slate-700'}`}>
-                                <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                                  {optKey}
-                                </span>
-                                <span>{optText}</span>
-                                {isCorrect && <span className="ml-auto text-xs text-emerald-700 font-bold">✓ Official Key</span>}
-                              </div>
-                            );
-                          })}
-                        </div>
+                        {!isStructured && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-medium">
+                            {['A', 'B', 'C', 'D'].map((optKey) => {
+                              const optText = q[`option_${optKey.toLowerCase()}`];
+                              const isCorrect = String(q.correct_option).toUpperCase() === optKey;
+                              if (!optText) return null;
+                              return (
+                                <div key={optKey} className={`p-2.5 rounded-xl border flex items-center space-x-2 ${isCorrect ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950 font-bold' : 'bg-white border-slate-200 text-slate-700'}`}>
+                                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                                    {optKey}
+                                  </span>
+                                  <span>{optText}</span>
+                                  {isCorrect && <span className="ml-auto text-xs text-emerald-700 font-bold">✓ Official Key</span>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -4332,6 +4624,246 @@ ANSWER: C`;
         </div>
       )}
 
+      {/* Structured & Essay Questions Grading Pop-up Modal (No Page Reload) */}
+      {gradingAttempt && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-scale-up">
+            
+            {/* Modal Header */}
+            <div className="p-6 border-b border-slate-100 flex items-start justify-between bg-gradient-to-r from-emerald-50/50 to-white">
+              <div className="space-y-1">
+                <div className="flex items-center space-x-2">
+                  <span className="text-xl">✍️</span>
+                  <h3 className="text-lg font-black text-slate-850">
+                    Grade Candidate Submission
+                  </h3>
+                  {gradingAttempt.is_graded === false ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                      Needs Grading
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      Evaluated
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-semibold pt-1">
+                  <span>Candidate: <strong className="text-slate-900">{gradingAttempt.student_name || gradingAttempt.student_username}</strong></span>
+                  <span>•</span>
+                  <span>Reg No: <strong className="text-slate-900">{gradingAttempt.student_reg_number || 'N/A'}</strong></span>
+                  <span>•</span>
+                  <span>Exam: <strong className="text-brand-dark">{gradingAttempt.exam_title}</strong></span>
+                  <span>•</span>
+                  <span>Current Score: <strong className="text-emerald-700">{gradingAttempt.score !== null ? `${gradingAttempt.score}%` : 'Pending'}</strong></span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGradingAttempt(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-sm font-bold transition-all cursor-pointer"
+                aria-label="Close grading modal"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="p-6 overflow-y-auto custom-scrollbar space-y-6 flex-1 bg-slate-50/40">
+              {gradingLoading ? (
+                <div className="py-16 text-center space-y-3">
+                  <div className="w-10 h-10 border-4 border-brand-light border-t-transparent rounded-full animate-spin mx-auto"></div>
+                  <p className="text-xs font-bold text-slate-500">Loading structured questions and candidate responses...</p>
+                </div>
+              ) : (() => {
+                const structuredQuestions = (gradingQuestions || []).filter(q => q.question_type === 'structured');
+                if (structuredQuestions.length === 0) {
+                  return (
+                    <div className="bg-blue-50 border border-blue-200 rounded-2xl p-6 text-center space-y-2">
+                      <span className="text-2xl">ℹ️</span>
+                      <h4 className="text-sm font-black text-blue-900">All Questions Are Autograded MCQs</h4>
+                      <p className="text-xs text-blue-700 max-w-md mx-auto">
+                        This examination does not contain open-ended or structured essay questions. The candidate's score ({gradingAttempt.score}%) was autograded directly against official question keys.
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-6">
+                    <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 text-xs text-emerald-950 flex items-center justify-between">
+                      <div className="space-y-0.5">
+                        <span className="font-extrabold uppercase text-[11px] tracking-wide text-emerald-800">Lecturer Evaluation Guidelines</span>
+                        <p className="text-slate-600">Review student typed answers below, assign points awarded against each question's max points, and optionally provide examiner feedback.</p>
+                      </div>
+                      <span className="bg-emerald-700 text-white font-black px-2.5 py-1 rounded-xl text-xs whitespace-nowrap">
+                        {structuredQuestions.length} Structured {structuredQuestions.length === 1 ? 'Question' : 'Questions'}
+                      </span>
+                    </div>
+
+                    {structuredQuestions.map((q, idx) => {
+                      const studentAnswer = (gradingAttempt.answers || {})[String(q.id)] || (gradingAttempt.answers || {})[Number(q.id)] || '';
+                      const wordCount = studentAnswer ? studentAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
+                      const maxPts = q.points || 1.0;
+                      const gradeItem = gradingForm.grades?.[String(q.id)] || { points_awarded: 0, comment: '', max_points: maxPts };
+
+                      return (
+                        <div key={q.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+                          {/* Question Title & Max Points */}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <span className="text-[10px] font-black text-brand-dark uppercase tracking-wider bg-brand-light/10 px-2 py-0.5 rounded-md">
+                                Question {idx + 1} • Structured / Essay
+                              </span>
+                              <h4 className="text-sm font-extrabold text-slate-850">{q.text}</h4>
+                            </div>
+                            <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 whitespace-nowrap">
+                              Max: {maxPts} pts
+                            </span>
+                          </div>
+
+                          {/* Lecturer Grading Scheme / Guidelines (if configured) */}
+                          {q.guidelines && (
+                            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
+                              <span className="font-bold text-amber-950">📋 Marking Scheme / Key Points: </span>
+                              <span>{q.guidelines}</span>
+                            </div>
+                          )}
+
+                          {/* Student Typed Answer */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
+                              <span>Candidate's Response:</span>
+                              <span className="font-mono text-slate-400">{wordCount} words</span>
+                            </div>
+                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-800 font-normal leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto custom-scrollbar font-sans selection:bg-brand-light/20">
+                              {studentAnswer ? (
+                                studentAnswer
+                              ) : (
+                                <span className="text-slate-400 italic font-medium">[Candidate left this question blank / No answer provided]</span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Grade Input & Examiner Feedback */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+                            <div>
+                              <label className="block text-[11px] font-extrabold text-slate-700 uppercase mb-1">
+                                Points Awarded (0 - {maxPts})
+                              </label>
+                              <div className="relative">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={maxPts}
+                                  step="0.5"
+                                  value={gradeItem.points_awarded ?? 0}
+                                  onChange={(e) => {
+                                    const val = parseFloat(e.target.value) || 0;
+                                    const clamped = Math.min(Math.max(0, val), maxPts);
+                                    setGradingForm(prev => ({
+                                      ...prev,
+                                      grades: {
+                                        ...prev.grades,
+                                        [String(q.id)]: {
+                                          ...(prev.grades[String(q.id)] || {}),
+                                          points_awarded: clamped,
+                                          max_points: maxPts
+                                        }
+                                      }
+                                    }));
+                                  }}
+                                  className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-black text-sm rounded-xl px-3 py-2 focus:ring-2 focus:ring-brand-light"
+                                />
+                                <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">/ {maxPts}</span>
+                              </div>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-extrabold text-slate-700 uppercase mb-1">
+                                Examiner Remark / Specific Feedback
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g. Excellent explanation of system constraints, partial credit on schema..."
+                                value={gradeItem.comment || ''}
+                                onChange={(e) => {
+                                  const comm = e.target.value;
+                                  setGradingForm(prev => ({
+                                    ...prev,
+                                    grades: {
+                                      ...prev.grades,
+                                      [String(q.id)]: {
+                                        ...(prev.grades[String(q.id)] || {}),
+                                        comment: comm,
+                                        max_points: maxPts
+                                      }
+                                    }
+                                  }));
+                                }}
+                                className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs rounded-xl px-3 py-2.5 focus:ring-2 focus:ring-brand-light"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Overall Lecturer Comments */}
+                    <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-2">
+                      <label className="block text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                        Overall Examiner Remarks / Commendations
+                      </label>
+                      <textarea
+                        rows={3}
+                        placeholder="Provide overall feedback, strengths, and areas for academic improvement..."
+                        value={gradingForm.feedback || ''}
+                        onChange={(e) => setGradingForm(prev => ({ ...prev, feedback: e.target.value }))}
+                        className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs rounded-xl p-3 focus:ring-2 focus:ring-brand-light"
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 border-t border-slate-100 flex items-center justify-between bg-white">
+              <span className="text-xs text-slate-500 font-semibold">
+                Grades are instantly updated and recalculated without full-page reload.
+              </span>
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setGradingAttempt(null)}
+                  disabled={submitting}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSubmitStructuredGrades}
+                  disabled={submitting || gradingLoading}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-2"
+                >
+                  {submitting ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                      <span>Saving Grades...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>💾</span>
+                      <span>Save & Finalize Grades</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      )}
+
       {/* Universal Fluid Confirmation Modal */}
       <ConfirmationModal
         isOpen={confirmModal.isOpen}
@@ -4344,6 +4876,16 @@ ANSWER: C`;
         variant={confirmModal.variant}
         icon={confirmModal.icon}
         loading={confirmModal.loading}
+      />
+
+      {/* Interactive Official Scorecard Pop-up Modal (No Page Reload) */}
+      <ScorecardModal
+        isOpen={Boolean(selectedScorecardAttempt)}
+        onClose={() => setSelectedScorecardAttempt(null)}
+        attemptId={selectedScorecardAttempt?.id}
+        paperId={selectedScorecardAttempt?.paperId}
+        type="exam"
+        candidateName={selectedScorecardAttempt?.candidateName}
       />
 
     </div>

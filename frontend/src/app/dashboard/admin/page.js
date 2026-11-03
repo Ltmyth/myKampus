@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { api, getApiBaseUrl } from '@/lib/api';
+import { api, getApiBaseUrl, downloadProtectedFile } from '@/lib/api';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import BulkPasswordResetModal from '@/components/BulkPasswordResetModal';
 import { TableSkeleton } from '@/components/PortalSkeletons';
@@ -948,6 +948,22 @@ export default function AdminPage() {
     }
   };
 
+  const handleToggleAutoSubmit = async () => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-settings/toggle_autosubmit/');
+      setSuccessMsg(res.detail || 'Tab switch auto-submission setting updated.');
+      setProctoringSetting(prev => ({
+        ...prev,
+        auto_submit_on_tab_switch: res.auto_submit_on_tab_switch
+      }));
+      loadAdminData();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to toggle tab switch auto-submission.');
+    }
+  };
+
   const handleSyncCIUClearance = async (acad = '2026/2027', sem = selectedClearanceSem || 'both') => {
     setErrorMsg('');
     setSuccessMsg('');
@@ -1328,13 +1344,7 @@ export default function AdminPage() {
   };
 
   const downloadAuditLogsCSV = () => {
-    const API_BASE_URL = getApiBaseUrl();
-    const tokensStr = localStorage.getItem('ciu_tokens');
-    let token = '';
-    if (tokensStr) {
-      try { token = JSON.parse(tokensStr).access; } catch (e) {}
-    }
-    window.open(`${API_BASE_URL}/system-logs/export_csv/?token=${token}&level=${logLevelFilter}&search=${logSearch}`, '_blank');
+    downloadProtectedFile(`/system-logs/export_csv/?level=${logLevelFilter}&search=${encodeURIComponent(logSearch)}`);
   };
 
   // Page shell renders immediately without blocking; sub-views render TableSkeleton while fetching
@@ -1498,9 +1508,23 @@ export default function AdminPage() {
             </span>
             <button
               onClick={handleToggleProctoring}
-              className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium transition-all"
+              className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium transition-all cursor-pointer"
             >
               Toggle
+            </button>
+          </div>
+
+          <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+            <span className={`w-2.5 h-2.5 rounded-full ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-500' : 'bg-slate-400'}`}></span>
+            <span className="text-xs font-extrabold uppercase">
+              3 Tab Switches Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
+            </span>
+            <button
+              onClick={handleToggleAutoSubmit}
+              className={`ml-2 px-2.5 py-0.5 text-white text-[10px] font-bold rounded transition-all cursor-pointer ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-700 hover:bg-amber-800' : 'bg-slate-700 hover:bg-slate-800'}`}
+              title="Turn on/off automatic submissions when candidate reaches 3 tab switches. Tab switches are logged in security audit logs regardless."
+            >
+              {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Turn OFF' : 'Turn ON'}
             </button>
           </div>
         </div>
@@ -2860,16 +2884,43 @@ export default function AdminPage() {
       {/* TAB 4: LIVE EXAM PROCTORING MONITOR GRID */}
       {activeTab === 'proctoring_monitor' && (
         <div className="space-y-6">
-          <div className="green-card p-5 rounded-2xl flex justify-between items-center">
+          <div className="green-card p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div>
               <h3 className="font-bold text-slate-850 text-base">🎥 Live Exam Candidate Proctoring Monitor</h3>
               <p className="text-slate-500 text-xs">Real-time candidate camera feeds and tab-switching surveillance for ongoing exams/tests.</p>
             </div>
+            <div className="flex items-center space-x-2">
+              <button
+                onClick={fetchLiveProctorFeeds}
+                className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
+              >
+                {loadingProctorFeeds ? 'Refreshing...' : '🔄 Refresh Camera Feeds'}
+              </button>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200">
+            <div className="space-y-0.5">
+              <div className="flex items-center space-x-2">
+                <span className="text-sm">🛡️</span>
+                <h4 className="text-xs font-black uppercase text-amber-950">Security Policy: 3 Tab Switches Auto-Submission</h4>
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-600 text-white' : 'bg-slate-300 text-slate-800'}`}>
+                  {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ACTIVE (Auto-Submit Enabled)' : 'OFF (Audit Logging Only)'}
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                When enabled, candidates who accumulate 3 tab switches are automatically locked down and auto-submitted with security logs. When disabled, tab switches are logged and recorded in the audit trail without auto-submitting the exam.
+              </p>
+            </div>
             <button
-              onClick={fetchLiveProctorFeeds}
-              className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+              onClick={handleToggleAutoSubmit}
+              className={`px-4 py-2 text-xs font-bold rounded-xl transition-all shadow-sm shrink-0 cursor-pointer ${
+                proctoringSetting.auto_submit_on_tab_switch !== false
+                  ? 'bg-amber-700 hover:bg-amber-800 text-white'
+                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+              }`}
             >
-              {loadingProctorFeeds ? 'Refreshing...' : '🔄 Refresh Camera Feeds'}
+              {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Disable Auto-Submit' : 'Enable Auto-Submit'}
             </button>
           </div>
 

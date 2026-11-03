@@ -55,6 +55,7 @@ export default function TestRunnerPage({ params }) {
   const testObjRef = useRef(null);
   const tabSwitchesRef = useRef(0);
   const answersRef = useRef({});
+  const proctoringSettingRef = useRef({ is_proctoring_enabled: true, auto_submit_on_tab_switch: true });
 
   // Webcam Proctoring Refs & States
   const videoRef = useRef(null);
@@ -76,6 +77,10 @@ export default function TestRunnerPage({ params }) {
   useEffect(() => {
     tabSwitchesRef.current = tabSwitches;
   }, [tabSwitches]);
+
+  useEffect(() => {
+    proctoringSettingRef.current = proctoringSetting;
+  }, [proctoringSetting]);
 
   // Live Kampala EAT Clock Updater
   useEffect(() => {
@@ -143,7 +148,9 @@ export default function TestRunnerPage({ params }) {
       setTestObj(testData);
       setQuestions(qData || []);
       setActiveAttempt(attemptData);
-      setProctoringSetting(procData || { is_proctoring_enabled: true });
+      const safeProc = procData || { is_proctoring_enabled: true, auto_submit_on_tab_switch: true };
+      setProctoringSetting(safeProc);
+      proctoringSettingRef.current = safeProc;
 
       if (attemptData.completed_at) {
         router.push(`/dashboard/tests/${testId}/results?attemptId=${attemptData.id}`);
@@ -317,15 +324,19 @@ export default function TestRunnerPage({ params }) {
               attempt_id: activeAttemptRef.current?.id,
               tab_switches: newCount,
               title: testObjRef.current?.title || 'Test'
+            }).then(res => {
+              if (res && typeof res.auto_submit_on_tab_switch === 'boolean') {
+                proctoringSettingRef.current.auto_submit_on_tab_switch = res.auto_submit_on_tab_switch;
+              }
             }).catch(err => {
               console.warn('Proctoring log tab switch error:', err);
             });
           }
 
-          if (newCount >= 3) {
+          if (newCount >= 3 && proctoringSettingRef.current?.auto_submit_on_tab_switch !== false) {
             handleAutoSubmit('Security Lockdown: Exceeded maximum allowed tab switches (3/3).', null, 'security logs');
           } else {
-            setSecurityNotice(`⚠️ Security Warning (${newCount}/3): Leaving the test window is prohibited and tracked.`);
+            setSecurityNotice(`⚠️ Security Alert (${newCount} tab switch${newCount > 1 ? 'es' : ''} logged): Leaving test window is recorded in audit logs.`);
           }
           return newCount;
         });

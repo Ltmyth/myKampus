@@ -2,9 +2,10 @@
 
 import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { api, getApiBaseUrl, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
+import { api, getApiBaseUrl, downloadProtectedFile, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
+import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function TestPortalPage() {
@@ -18,6 +19,7 @@ export default function TestPortalPage() {
   const [attempts, setAttempts] = useState([]);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
+  const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
 
   // Universal Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState({
@@ -1107,13 +1109,7 @@ ANSWER: C`;
   };
 
   const downloadResultsCSV = (testId) => {
-    const API_BASE_URL = getApiBaseUrl();
-    const tokensStr = localStorage.getItem('ciu_tokens');
-    let token = '';
-    if (tokensStr) {
-      try { token = JSON.parse(tokensStr).access; } catch (e) {}
-    }
-    window.open(`${API_BASE_URL}/tests/${testId}/export_csv/?token=${token}`, '_blank');
+    downloadProtectedFile(`/tests/${testId}/export_csv/`);
   };
 
   // Filtered Tests
@@ -1799,7 +1795,7 @@ ANSWER: C`;
                                     myAttempt.completed_at ? (
                                       testItem.is_results_released ? (
                                         <button
-                                          onClick={() => router.push(`/dashboard/tests/${testItem.id}/results?attemptId=${myAttempt.id}`)}
+                                          onClick={() => setSelectedScorecardAttempt({ id: myAttempt.id, paperId: testItem.id, type: 'test', candidateName: user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.username })}
                                           className="px-2.5 py-1 bg-brand-light text-white text-[10px] font-bold rounded-lg hover:bg-brand-medium transition-all shadow-xs cursor-pointer"
                                         >
                                           Scorecard
@@ -1811,7 +1807,7 @@ ANSWER: C`;
                                       (testItem.due_date && new Date(testItem.due_date).getTime() < Date.now()) || testItem.status === 'Ended' ? (
                                         testItem.is_results_released ? (
                                           <button
-                                            onClick={() => router.push(`/dashboard/tests/${testItem.id}/results?attemptId=${myAttempt.id}`)}
+                                            onClick={() => setSelectedScorecardAttempt({ id: myAttempt.id, paperId: testItem.id, type: 'test', candidateName: user?.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user?.username })}
                                             className="px-2.5 py-1 bg-brand-light text-white text-[10px] font-bold rounded-lg hover:bg-brand-medium transition-all shadow-xs cursor-pointer"
                                           >
                                             Scorecard
@@ -3379,7 +3375,7 @@ ANSWER: C`;
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <button
-                                  onClick={() => router.push(`/dashboard/tests/${att.test}/results?attemptId=${att.id}`)}
+                                  onClick={() => setSelectedScorecardAttempt({ id: att.id, paperId: att.test, type: 'test', candidateName: att.student_name })}
                                   className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap"
                                 >
                                   📋 View Scorecard
@@ -4583,6 +4579,16 @@ ANSWER: C`;
         variant={confirmModal.variant}
         icon={confirmModal.icon}
         loading={confirmModal.loading}
+      />
+
+      {/* Interactive Official Scorecard Pop-up Modal (No Page Reload) */}
+      <ScorecardModal
+        isOpen={Boolean(selectedScorecardAttempt)}
+        onClose={() => setSelectedScorecardAttempt(null)}
+        attemptId={selectedScorecardAttempt?.id}
+        paperId={selectedScorecardAttempt?.paperId}
+        type="test"
+        candidateName={selectedScorecardAttempt?.candidateName}
       />
 
     </div>

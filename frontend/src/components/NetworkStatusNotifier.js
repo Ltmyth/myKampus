@@ -32,8 +32,8 @@ export default function NetworkStatusNotifier() {
       const detail = e.detail || {};
       setAlert({
         type: detail.isTimeout ? 'warning' : 'error',
-        title: detail.isTimeout ? 'Gateway Timeout' : 'Connection Notice',
-        message: detail.message || 'Server is taking longer to respond under heavy load. Retrying...',
+        title: detail.isTimeout ? 'Connection Timeout' : 'Connection Notice',
+        message: detail.message || 'Connecting to server. Please check your network connection and retry...',
         autoHide: false,
       });
     };

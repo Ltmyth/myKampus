@@ -512,7 +512,7 @@ class QuestionLecturerSerializer(serializers.ModelSerializer):
 class QuestionStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Question
-        fields = ('id', 'exam', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d')
+        fields = ('id', 'exam', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'question_type', 'points', 'guidelines')
 
 class ExamSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)

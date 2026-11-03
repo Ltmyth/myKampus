@@ -55,6 +55,7 @@ export default function TakeExamPage() {
   const examRef = useRef(null);
   const tabSwitchesRef = useRef(0);
   const answersRef = useRef({});
+  const proctoringSettingRef = useRef({ is_proctoring_enabled: true, auto_submit_on_tab_switch: true });
 
   // Webcam Proctoring Refs & States
   const videoRef = useRef(null);
@@ -76,6 +77,10 @@ export default function TakeExamPage() {
   useEffect(() => {
     tabSwitchesRef.current = tabSwitches;
   }, [tabSwitches]);
+
+  useEffect(() => {
+    proctoringSettingRef.current = proctoringSetting;
+  }, [proctoringSetting]);
 
   // Live Kampala EAT Clock Updater
   useEffect(() => {
@@ -146,12 +151,17 @@ export default function TakeExamPage() {
               attempt_id: attemptRef.current?.id,
               tab_switches: updated,
               title: examRef.current?.title || 'Examination'
+            }).then(res => {
+              if (res && typeof res.auto_submit_on_tab_switch === 'boolean') {
+                proctoringSettingRef.current.auto_submit_on_tab_switch = res.auto_submit_on_tab_switch;
+              }
             }).catch(err => {
               console.warn('Proctoring log tab switch error:', err);
             });
           }
 
-          if (updated >= 3) {
+          // Check if admin has enabled auto-submission on 3 tab switches
+          if (updated >= 3 && proctoringSettingRef.current?.auto_submit_on_tab_switch !== false) {
             autoSubmitExam(attemptRef.current?.id, null, updated, 'Security Lockdown: Exceeded maximum allowed tab switches (3/3).', 'security logs');
           }
           return updated;
@@ -282,7 +292,9 @@ export default function TakeExamPage() {
       }
 
       setExam(examData);
-      setProctoringSetting(procData || { is_proctoring_enabled: true });
+      const safeProc = procData || { is_proctoring_enabled: true, auto_submit_on_tab_switch: true };
+      setProctoringSetting(safeProc);
+      proctoringSettingRef.current = safeProc;
 
       if (attemptData.completed_at) {
         router.push(`/dashboard/exams/${examId}/results`);
@@ -600,7 +612,12 @@ export default function TakeExamPage() {
             <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-red-700 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
             </svg>
-            <span>SECURITY WARNING: Tab switching or page blur detected! Tab changes recorded: <strong className="text-sm">{tabSwitches}</strong>. Switching tabs may result in automatic disqualification.</span>
+            <span>
+              SECURITY WARNING: Tab switching or page blur detected! Tab changes recorded: <strong className="text-sm">{tabSwitches}</strong>
+              {proctoringSetting?.auto_submit_on_tab_switch !== false
+                ? ' / 3. Switching tabs 3 times will trigger automatic exam submission.'
+                : '. Tab switches are strictly audited in real-time proctoring security logs.'}
+            </span>
           </div>
           <button onClick={() => setShowSecurityWarning(false)} className="text-red-700 hover:text-red-950 font-bold px-2 py-1 hover:bg-red-200 rounded">
             Acknowledge
@@ -685,38 +702,68 @@ export default function TakeExamPage() {
             {/* Question Text */}
             <div className="space-y-4">
               <div className="flex justify-between items-center text-xs text-slate-400 font-semibold border-b border-slate-100 pb-3">
-                <span>Question {currentIdx + 1} of {questions.length}</span>
-                <span>Value: 1 Mark</span>
+                <div className="flex items-center space-x-2">
+                  <span>Question {currentIdx + 1} of {questions.length}</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${currentQ.question_type === 'structured' ? 'bg-purple-100 text-purple-900 border border-purple-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
+                    {currentQ.question_type === 'structured' ? '✍️ Structured / Essay' : '🔘 Multiple Choice (MCQ)'}
+                  </span>
+                </div>
+                <span className="font-bold text-slate-700">Value: {currentQ.points ?? 1} {Number(currentQ.points ?? 1) === 1 ? 'Mark' : 'Marks'}</span>
               </div>
-              <h3 className="text-base font-bold text-slate-880 leading-relaxed">
+              <h3 className="text-base font-bold text-slate-880 leading-relaxed whitespace-pre-wrap">
                 {currentQ.question_text}
               </h3>
 
-              {/* Options */}
-              <div className="space-y-3 pt-2">
-                {[
-                  { label: 'A', text: currentQ.option_a },
-                  { label: 'B', text: currentQ.option_b },
-                  { label: 'C', text: currentQ.option_c },
-                  { label: 'D', text: currentQ.option_d },
-                ].map((opt) => {
-                  const isSelected = answers[currentQ.id] === opt.label;
-                  return (
-                    <button
-                      key={opt.label}
-                      disabled={inGracePeriod}
-                      onClick={() => selectOption(currentQ.id, opt.label)}
-                      title={inGracePeriod ? 'Answers are locked during 3-minute grace period' : ''}
-                      className={`w-full text-left px-5 py-3.5 rounded-xl border text-xs font-semibold transition-all flex items-center space-x-3 active:scale-[0.99] ${inGracePeriod ? 'cursor-not-allowed opacity-80 ' : ''}${isSelected ? 'bg-brand-light/5 border-brand-light text-brand-dark shadow-sm' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'}`}
-                    >
-                      <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs border ${isSelected ? 'bg-brand-light text-white border-brand-light' : 'bg-white border-slate-300 text-slate-500'}`}>
-                        {opt.label}
-                      </span>
-                      <span>{opt.text}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              {currentQ.guidelines && (
+                <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl text-purple-950 text-xs">
+                  <span className="font-extrabold uppercase text-[10px] block text-purple-800 tracking-wider">Answer Guidelines &amp; Instructions:</span>
+                  <p className="mt-0.5 text-[11px] leading-relaxed">{currentQ.guidelines}</p>
+                </div>
+              )}
+
+              {/* Answers Input: Structured Essay vs MCQ options */}
+              {currentQ.question_type === 'structured' ? (
+                <div className="space-y-2 pt-2">
+                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-500">
+                    <span>Type your answer below:</span>
+                    <span>{String(answers[currentQ.id] || '').trim() ? `${String(answers[currentQ.id]).trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}</span>
+                  </div>
+                  <textarea
+                    disabled={inGracePeriod}
+                    value={answers[currentQ.id] || ''}
+                    onChange={(e) => selectOption(currentQ.id, e.target.value)}
+                    placeholder="Type your comprehensive structured answer here as required by the lecturer..."
+                    rows={8}
+                    className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
+                  />
+                  <p className="text-[10px] text-slate-400 italic">Your response is continuously autosaved to CIU exam cloud storage.</p>
+                </div>
+              ) : (
+                <div className="space-y-3 pt-2">
+                  {[
+                    { label: 'A', text: currentQ.option_a },
+                    { label: 'B', text: currentQ.option_b },
+                    { label: 'C', text: currentQ.option_c },
+                    { label: 'D', text: currentQ.option_d },
+                  ].map((opt) => {
+                    const isSelected = answers[currentQ.id] === opt.label;
+                    return (
+                      <button
+                        key={opt.label}
+                        disabled={inGracePeriod}
+                        onClick={() => selectOption(currentQ.id, opt.label)}
+                        title={inGracePeriod ? 'Answers are locked during 3-minute grace period' : ''}
+                        className={`w-full text-left px-5 py-3.5 rounded-xl border text-xs font-semibold transition-all flex items-center space-x-3 active:scale-[0.99] ${inGracePeriod ? 'cursor-not-allowed opacity-80 ' : ''}${isSelected ? 'bg-brand-light/5 border-brand-light text-brand-dark shadow-sm' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'}`}
+                      >
+                        <span className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-xs border ${isSelected ? 'bg-brand-light text-white border-brand-light' : 'bg-white border-slate-300 text-slate-500'}`}>
+                          {opt.label}
+                        </span>
+                        <span>{opt.text}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Navigation buttons */}
