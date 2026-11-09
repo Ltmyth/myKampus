@@ -143,7 +143,13 @@ def test_all():
 
     # Prepare open exam and test
     test_gate, _ = Test.objects.get_or_create(title="Gate Test - Intro to Programming", defaults={"course": course_cs, "course_unit": cu_prog, "duration_minutes": 30, "is_published": True, "lecturer": lecturer})
+    test_gate.is_published = True
+    test_gate.save()
     exam_gate, _ = Exam.objects.get_or_create(title="Gate Exam - Intro to Programming", defaults={"course": course_cs, "course_unit": cu_prog, "duration_minutes": 60, "is_published": True, "is_approved_by_dean": True, "lecturer": lecturer})
+    exam_gate.is_published = True
+    exam_gate.is_active = True
+    exam_gate.is_approved_by_dean = True
+    exam_gate.save()
 
     test_start = TestViewSet.as_view({'post': 'start_attempt'})
     exam_start = ExamViewSet.as_view({'post': 'start_attempt'})

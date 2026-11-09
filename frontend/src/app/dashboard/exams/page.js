@@ -790,9 +790,9 @@ export default function ExamsPage() {
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      const res = await api.post(`/exams/${examItem.id}/publish/`);
-      setSuccessMsg(res.detail);
-      loadExamData();
+      const res = await api.post(`/exams/${examItem.id}/publish/`, {});
+      setSuccessMsg(res?.detail || 'Exam publication status updated successfully.');
+      await loadExamData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to toggle exam publish status.');
     }
@@ -810,13 +810,15 @@ export default function ExamsPage() {
     setErrorMsg('');
     setSuccessMsg('');
     try {
-      const res = await api.post(`/exams/${examItem.id}/approve_exam/`);
-      setSuccessMsg(res.detail || 'Examination approval status updated.');
+      const res = await api.post(`/exams/${examItem.id}/approve_exam/`, {});
+      setSuccessMsg(res?.detail || 'Examination approval status updated.');
       if (examScorecardPreviewData && examScorecardPreviewData.id === examItem.id) {
-        const updated = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
-        setExamScorecardPreviewData(updated);
+        try {
+          const updated = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
+          setExamScorecardPreviewData(updated);
+        } catch (e) {}
       }
-      loadExamData();
+      await loadExamData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to update Dean approval status.');
     }

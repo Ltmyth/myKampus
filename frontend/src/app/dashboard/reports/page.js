@@ -68,11 +68,11 @@ export default function ReportsDashboardPage() {
       setErrorMsg('');
 
       const queryParams = [];
-      if (selectedFaculty && selectedFaculty !== 'ALL') {
-        queryParams.push(`faculty=${encodeURIComponent(selectedFaculty)}`);
+      if (selectedFaculty && !['ALL', 'undefined', 'null', ''].includes(String(selectedFaculty).trim())) {
+        queryParams.push(`faculty=${encodeURIComponent(String(selectedFaculty).trim())}`);
       }
-      if (selectedCourse && selectedCourse !== 'ALL') {
-        queryParams.push(`course=${encodeURIComponent(selectedCourse)}`);
+      if (selectedCourse && !['ALL', 'undefined', 'null', ''].includes(String(selectedCourse).trim())) {
+        queryParams.push(`course=${encodeURIComponent(String(selectedCourse).trim())}`);
       }
       const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
 
@@ -107,11 +107,11 @@ export default function ReportsDashboardPage() {
     async function loadData() {
       try {
         const queryParams = [];
-        if (selectedFaculty && selectedFaculty !== 'ALL') {
-          queryParams.push(`faculty=${encodeURIComponent(selectedFaculty)}`);
+        if (selectedFaculty && !['ALL', 'undefined', 'null', ''].includes(String(selectedFaculty).trim())) {
+          queryParams.push(`faculty=${encodeURIComponent(String(selectedFaculty).trim())}`);
         }
-        if (selectedCourse && selectedCourse !== 'ALL') {
-          queryParams.push(`course=${encodeURIComponent(selectedCourse)}`);
+        if (selectedCourse && !['ALL', 'undefined', 'null', ''].includes(String(selectedCourse).trim())) {
+          queryParams.push(`course=${encodeURIComponent(String(selectedCourse).trim())}`);
         }
         const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
 
