@@ -12,7 +12,7 @@ from datetime import timedelta
 from rest_framework.test import APIRequestFactory, force_authenticate
 from ciu_portal.models import User, Faculty, Course, CourseUnit, Exam, Test, ExamAttempt, TestAttempt, ProctorSnapshot, SystemLog, ExamTimetable, Question
 from ciu_portal.views import (
-    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet, ExamTimetableViewSet, QuestionViewSet
+    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet, ExamTimetableViewSet, QuestionViewSet, ReportsViewSet
 )
 
 def test_all():
@@ -571,8 +571,129 @@ def test_all():
     assert ser_unappr.data['is_without_approval'] is True
     print("✓ ExamSerializer correctly exposes has_timetable, is_without_timetabling, and is_without_approval flags.")
 
+    # 15. Testing Shared Multi-Course Timetable, Proctoring Categorization & Role Scoping, and Custom Reports
+    print("\n--- 15. Testing Shared Timetable, Live Proctoring Role Scoping & Categorization, and Custom Reports ---")
+    
+    # 15a. Multi-Course Shared Timetable
+    tt_shared = ExamTimetable.objects.create(
+        faculty=fac_sci,
+        course=course_cs,
+        course_unit=cu_prog,
+        lecturer=lecturer,
+        title="Cross-Faculty Programming Examination",
+        exam_date=timezone.now().date() + timedelta(days=5),
+        start_time="09:00:00",
+        end_time="12:00:00",
+        year_of_study=0, # Year 0 = All Years
+        semester=1,
+        academic_year="2026/2027",
+        venue="Auditorium Hall A"
+    )
+    tt_shared.additional_courses.add(course_bba) # Shared with Business Administration!
+    
+    # Verify that a student from course_bba can see the shared exam timetable
+    student_bba, _ = User.objects.get_or_create(
+        username="st_bba_test",
+        defaults={"role": "student", "faculty": fac_bus, "reg_number": "2026BBA001", "tuition_paid_percentage": 100.0}
+    )
+    student_bba.assigned_courses.set([course_bba])
+    
+    tt_list_view = ExamTimetableViewSet.as_view({'get': 'list'})
+    req_bba_tt = factory.get('/exam-timetables/')
+    force_authenticate(req_bba_tt, user=student_bba)
+    resp_bba_tt = tt_list_view(req_bba_tt)
+    bba_tt_ids = [t['id'] for t in (resp_bba_tt.data.get('results', resp_bba_tt.data) if isinstance(resp_bba_tt.data, dict) else resp_bba_tt.data)]
+    assert tt_shared.id in bba_tt_ids, "Student enrolled in additional_course BBA must see the shared exam timetable"
+    print("✓ Multi-course exam timetable successfully links shared units across courses (BCS & BBA).")
+
+    # 15b. Proctoring Snapshots Categorization & Enriched Metadata
+    test_prog, _ = Test.objects.get_or_create(
+        title="Midterm Test 1 - Intro to Programming",
+        defaults={"course": course_cs, "course_unit": cu_prog, "lecturer": lecturer, "duration_minutes": 60, "is_published": True}
+    )
+    
+    snap_exam = ProctorSnapshot.objects.create(
+        student=student_bba,
+        exam=exam_fst,
+        image_data="data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+        tab_switches_count=1,
+        is_camera_active=True
+    )
+    snap_test = ProctorSnapshot.objects.create(
+        student=student_bba,
+        test=test_prog,
+        image_data="data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+        tab_switches_count=0,
+        is_camera_active=True
+    )
+
+    from ciu_portal.serializers import ProctorSnapshotSerializer
+    snap_exam_data = ProctorSnapshotSerializer(snap_exam).data
+    snap_test_data = ProctorSnapshotSerializer(snap_test).data
+
+    assert snap_exam_data['assessment_type'] == 'Exam', "snap_exam should have assessment_type Exam"
+    assert "[EXAM]" in snap_exam_data['category_title'], "Exam snapshot category_title must contain [EXAM]"
+    assert "Intro to Programming" in snap_exam_data['category_title']
+    assert snap_test_data['assessment_type'] == 'Test', "snap_test should have assessment_type Test"
+    assert "[TEST]" in snap_test_data['category_title'], "Test snapshot category_title must contain [TEST]"
+    assert snap_exam_data['student_username'] == student_bba.username
+    print("✓ Proctor snapshot serialization accurately categorizes assessments under [EXAM] and [TEST] with course unit details.")
+
+    # 15c. Live Proctoring Monitor Role-Based Scoping
+    proc_live_view = ProctoringMonitorViewSet.as_view({'get': 'live_feeds'})
+    
+    # Lecturer CIU006 is assigned to cu_prog and cu_acct, and authored exam_fst and test_prog
+    req_lec_proc = factory.get('/proctoring-monitor/live_feeds/')
+    force_authenticate(req_lec_proc, user=lecturer)
+    resp_lec_proc = proc_live_view(req_lec_proc)
+    assert resp_lec_proc.status_code == 200
+    lec_snap_ids = [s['id'] for s in resp_lec_proc.data]
+    assert snap_exam.id in lec_snap_ids, "Lecturer must see proctor snapshots for assigned exams"
+    assert snap_test.id in lec_snap_ids, "Lecturer must see proctor snapshots for assigned tests"
+
+    # Foreign lecturer from Medicine only
+    foreign_lec, _ = User.objects.get_or_create(
+        username="CIU_MED_LEC",
+        defaults={"role": "lecturer", "faculty": fac_med, "email": "medlec@ciu.ac.ug"}
+    )
+    req_for_proc = factory.get('/proctoring-monitor/live_feeds/')
+    force_authenticate(req_for_proc, user=foreign_lec)
+    resp_for_proc = proc_live_view(req_for_proc)
+    assert resp_for_proc.status_code == 200
+    for_snap_ids = [s['id'] for s in resp_for_proc.data]
+    assert snap_exam.id not in for_snap_ids, "Foreign lecturer must NOT see FST exam proctor snapshots"
+    assert snap_test.id not in for_snap_ids, "Foreign lecturer must NOT see FST test proctor snapshots"
+
+    # Admin retains full access
+    req_adm_proc = factory.get('/proctoring-monitor/live_feeds/?type=exam')
+    force_authenticate(req_adm_proc, user=admin_user)
+    resp_adm_proc = proc_live_view(req_adm_proc)
+    assert resp_adm_proc.status_code == 200
+    adm_snap_ids = [s['id'] for s in resp_adm_proc.data]
+    assert snap_exam.id in adm_snap_ids, "Admin must see exam snapshot"
+    assert snap_test.id not in adm_snap_ids, "Filtering by type=exam must exclude test snapshots"
+    print("✓ Live proctoring monitor strictly enforces role-based privileges and assessment filtering.")
+
+    # 15d. Proctor Termination Action
+    proc_warn_view = ProctoringMonitorViewSet.as_view({'post': 'issue_warning'})
+    req_term = factory.post('/proctoring-monitor/issue_warning/', {'student_id': student_bba.id, 'action': 'terminate', 'message': 'Candidate unauthorized assistance detected'})
+    force_authenticate(req_term, user=lecturer)
+    resp_term = proc_warn_view(req_term)
+    assert resp_term.status_code == 200
+    assert resp_term.data['action'] == 'terminate'
+    print("✓ Proctor termination action successfully processed and audit logged.")
+
+    # 15e. Customizable Academic Reports Filters
+    reports_view = ReportsViewSet.as_view({'get': 'summary'})
+    req_custom_rep = factory.get('/reports/summary/?semester=1&academic_year=2026/2027')
+    force_authenticate(req_custom_rep, user=admin_user)
+    resp_custom_rep = reports_view(req_custom_rep)
+    assert resp_custom_rep.status_code == 200
+    assert 'course_test_analytics' in resp_custom_rep.data or 'total_students' in resp_custom_rep.data
+    print("✓ Customizable academic reports summary responds cleanly to semester and academic year filters.")
+
     print("\n==================================================")
-    print("✅ ALL 14 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 15 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":

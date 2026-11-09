@@ -451,6 +451,7 @@ class ClassTimetable(models.Model):
 class ExamTimetable(models.Model):
     faculty = models.ForeignKey(Faculty, on_delete=models.CASCADE, related_name='exam_timetables')
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name='exam_timetables')
+    additional_courses = models.ManyToManyField(Course, blank=True, related_name='shared_exam_timetables', help_text="Additional target courses for shared course units")
     course_unit = models.ForeignKey(CourseUnit, on_delete=models.CASCADE, null=True, blank=True, related_name='exam_timetables')
     lecturer = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, limit_choices_to={'role': 'lecturer'}, related_name='timetabled_exams')
     exam = models.ForeignKey(Exam, on_delete=models.SET_NULL, null=True, blank=True, related_name='timetables')

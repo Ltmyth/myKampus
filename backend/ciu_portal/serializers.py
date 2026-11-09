@@ -1048,6 +1048,8 @@ class ExamTimetableSerializer(serializers.ModelSerializer):
     course_unit_name = serializers.CharField(source='course_unit.name', read_only=True, allow_null=True)
     lecturer_name = serializers.SerializerMethodField()
     invigilator_name = serializers.CharField(source='invigilator.get_full_name', read_only=True, allow_null=True)
+    additional_courses = serializers.PrimaryKeyRelatedField(many=True, queryset=Course.objects.all(), required=False)
+    additional_courses_details = serializers.SerializerMethodField()
     assigned_lecturers_details = serializers.SerializerMethodField()
     duration_minutes = serializers.SerializerMethodField()
     linked_exam_id = serializers.SerializerMethodField()
@@ -1126,6 +1128,20 @@ class ExamTimetableSerializer(serializers.ModelSerializer):
                 'is_primary': (obj.lecturer_id == l.id)
             }
             for l in lecs
+        ]
+
+    def get_additional_courses_details(self, obj):
+        if not hasattr(obj, 'additional_courses'):
+            return []
+        return [
+            {
+                'id': c.id,
+                'code': c.code,
+                'name': c.name,
+                'faculty_code': c.faculty.code if c.faculty else None,
+                'faculty_name': c.faculty.name if c.faculty else None
+            }
+            for c in obj.additional_courses.all()
         ]
 
     def get_duration_minutes(self, obj):
@@ -1222,12 +1238,93 @@ class QuestionBankSerializer(serializers.ModelSerializer):
 class ProctorSnapshotSerializer(serializers.ModelSerializer):
     student_name = serializers.CharField(source='student.get_full_name', read_only=True)
     student_reg_number = serializers.CharField(source='student.registration_number', read_only=True)
+    student_username = serializers.CharField(source='student.username', read_only=True)
+    student_email = serializers.CharField(source='student.email', read_only=True)
     faculty_code = serializers.CharField(source='student.faculty.code', read_only=True, allow_null=True)
     test_title = serializers.CharField(source='test.title', read_only=True, allow_null=True)
     exam_title = serializers.CharField(source='exam.title', read_only=True, allow_null=True)
+    assessment_type = serializers.SerializerMethodField()
+    assessment_title = serializers.SerializerMethodField()
+    course_unit_name = serializers.SerializerMethodField()
+    course_unit_code = serializers.SerializerMethodField()
+    course_code = serializers.SerializerMethodField()
+    category_title = serializers.SerializerMethodField()
+    duration_minutes = serializers.SerializerMethodField()
+    scheduled_start = serializers.SerializerMethodField()
+    due_date = serializers.SerializerMethodField()
 
     class Meta:
         model = ProctorSnapshot
         fields = '__all__'
         read_only_fields = ('captured_at',)
+
+    def get_assessment_type(self, obj):
+        if obj.exam:
+            return 'Exam'
+        if obj.test:
+            return 'Test'
+        return 'Assessment'
+
+    def get_assessment_title(self, obj):
+        if obj.exam:
+            return obj.exam.title
+        if obj.test:
+            return obj.test.title
+        return 'Ongoing Assessment'
+
+    def get_course_unit_name(self, obj):
+        if obj.exam and obj.exam.course_unit:
+            return obj.exam.course_unit.name
+        if obj.test and obj.test.course_unit:
+            return obj.test.course_unit.name
+        return None
+
+    def get_course_unit_code(self, obj):
+        if obj.exam and obj.exam.course_unit:
+            return obj.exam.course_unit.code
+        if obj.test and obj.test.course_unit:
+            return obj.test.course_unit.code
+        return None
+
+    def get_course_code(self, obj):
+        if obj.exam and obj.exam.course:
+            return obj.exam.course.code
+        if obj.test and obj.test.course:
+            return obj.test.course.code
+        return None
+
+    def get_category_title(self, obj):
+        u_name = self.get_course_unit_name(obj)
+        u_code = self.get_course_unit_code(obj)
+        c_code = self.get_course_code(obj)
+        prefix = '[EXAM]' if obj.exam else ('[TEST]' if obj.test else '[ASSESSMENT]')
+        if u_name and u_code:
+            return f"{prefix} {u_name} ({u_code})"
+        if u_name:
+            return f"{prefix} {u_name}"
+        title = self.get_assessment_title(obj)
+        if c_code:
+            return f"{prefix} {title} ({c_code})"
+        return f"{prefix} {title}"
+
+    def get_duration_minutes(self, obj):
+        if obj.exam:
+            return obj.exam.duration_minutes
+        if obj.test:
+            return obj.test.duration_minutes
+        return None
+
+    def get_scheduled_start(self, obj):
+        if obj.exam:
+            return obj.exam.scheduled_start
+        if obj.test:
+            return obj.test.scheduled_start
+        return None
+
+    def get_due_date(self, obj):
+        if obj.exam:
+            return obj.exam.due_date
+        if obj.test:
+            return obj.test.due_date
+        return None
 

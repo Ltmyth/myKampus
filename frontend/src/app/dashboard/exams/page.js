@@ -246,6 +246,7 @@ export default function ExamsPage() {
   const [ttFormData, setTtFormData] = useState({
     faculty: '',
     course: '',
+    additional_courses: [],
     course_unit: '',
     lecturer: '',
     semester: 1,
@@ -259,6 +260,20 @@ export default function ExamsPage() {
     invigilator: ''
   });
   const [selectedTimetableId, setSelectedTimetableId] = useState('');
+
+  // Live Assessment Proctoring Monitor State (Exams & Tests)
+  const [liveProctorFeeds, setLiveProctorFeeds] = useState([]);
+  const [loadingProctorFeeds, setLoadingProctorFeeds] = useState(false);
+  const [proctorFilterType, setProctorFilterType] = useState('ALL');
+  const [proctorSearch, setProctorSearch] = useState('');
+  const [proctorModal, setProctorModal] = useState({
+    isOpen: false,
+    studentId: null,
+    studentName: '',
+    actionType: 'warning',
+    message: '',
+    loading: false
+  });
 
   // UI notifications
   const [errorMsg, setErrorMsg] = useState('');
@@ -593,12 +608,13 @@ export default function ExamsPage() {
     }
     if (tt.course) {
       setSelectedCourse(String(tt.course));
-      setTargetCourseIds([String(tt.course)]);
+      const extraCourses = (tt.additional_courses || []).map(c => String(typeof c === 'object' ? c.id : c));
+      setTargetCourseIds(Array.from(new Set([String(tt.course), ...extraCourses])));
     }
-    const yr = tt.year_of_study || 1;
+    const yr = tt.year_of_study ?? 1;
     setExamYearOfStudy(yr);
-    setTargetYears([yr]);
-    setExamSemester(String(tt.semester || 1));
+    setTargetYears(yr === 0 ? [1, 2, 3, 4] : [yr]);
+    setExamSemester(String(tt.semester ?? 1));
     setExamAcademicYear(tt.academic_year || '2026/2027');
     if (tt.duration_minutes) {
       setDuration(tt.duration_minutes);
@@ -662,6 +678,65 @@ export default function ExamsPage() {
       }
     }
   };
+
+  const fetchLiveProctorFeeds = async (type = proctorFilterType, search = proctorSearch) => {
+    setLoadingProctorFeeds(true);
+    try {
+      const params = new URLSearchParams();
+      if (type && type !== 'ALL') params.append('type', type.toLowerCase());
+      if (search && search.trim()) params.append('search', search.trim());
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const res = await api.get(`/proctoring-monitor/live_feeds/${query}`);
+      setLiveProctorFeeds(res || []);
+    } catch (err) {
+      console.warn('Failed to load live proctoring feeds:', err);
+    } finally {
+      setLoadingProctorFeeds(false);
+    }
+  };
+
+  const handleOpenProctorModal = (studentId, studentName, actionType) => {
+    setProctorModal({
+      isOpen: true,
+      studentId,
+      studentName: studentName || 'Candidate',
+      actionType,
+      message: actionType === 'terminate' ? 'Violation of examination proctoring regulations' : 'Please ensure your face is fully visible on webcam stream',
+      loading: false
+    });
+  };
+
+  const handleConfirmProctorAction = async (e) => {
+    e?.preventDefault();
+    if (!proctorModal.message.trim() || proctorModal.loading) return;
+
+    setProctorModal(prev => ({ ...prev, loading: true }));
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-monitor/issue_warning/', {
+        student_id: proctorModal.studentId,
+        message: proctorModal.message.trim(),
+        action: proctorModal.actionType
+      });
+      setSuccessMsg(res?.detail || 'Proctor action executed successfully.');
+      setProctorModal({ isOpen: false, studentId: null, studentName: '', actionType: 'warning', message: '', loading: false });
+      fetchLiveProctorFeeds();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to dispatch proctor action.');
+      setProctorModal(prev => ({ ...prev, loading: false }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'proctoring' && isStaff) {
+      fetchLiveProctorFeeds();
+      const interval = setInterval(() => {
+        fetchLiveProctorFeeds();
+      }, 10000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab, isStaff, proctorFilterType]);
 
   const handleToggleProctoring = async () => {
     if (isExecutiveReadOnly) return;
@@ -1536,6 +1611,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
     setTtFormData({
       faculty: defaultFacId,
       course: '',
+      additional_courses: [],
       course_unit: '',
       lecturer: '',
       semester: 1,
@@ -1553,14 +1629,16 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
 
   const handleOpenEditTimetable = (tt) => {
     setEditingTimetableId(tt.id);
+    const extraCourses = (tt.additional_courses || []).map(c => typeof c === 'object' ? c.id : c);
     setTtFormData({
       faculty: tt.faculty || '',
       course: tt.course || '',
+      additional_courses: extraCourses,
       course_unit: tt.course_unit || '',
       lecturer: tt.lecturer || '',
-      semester: tt.semester || 1,
+      semester: tt.semester ?? 1,
       academic_year: tt.academic_year || '2026/2027',
-      year_of_study: tt.year_of_study || 1,
+      year_of_study: tt.year_of_study ?? 1,
       title: tt.title || '',
       exam_date: tt.exam_date || '',
       start_time: String(tt.start_time || '09:00').slice(0, 5),
@@ -1586,11 +1664,12 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
       const payload = {
         faculty: parseInt(ttFormData.faculty),
         course: parseInt(ttFormData.course),
+        additional_courses: (ttFormData.additional_courses || []).map(id => parseInt(id)),
         course_unit: ttFormData.course_unit ? parseInt(ttFormData.course_unit) : null,
         lecturer: ttFormData.lecturer ? parseInt(ttFormData.lecturer) : null,
-        semester: parseInt(ttFormData.semester || 1),
+        semester: parseInt(ttFormData.semester ?? 1),
         academic_year: ttFormData.academic_year || '2026/2027',
-        year_of_study: parseInt(ttFormData.year_of_study || 1),
+        year_of_study: parseInt(ttFormData.year_of_study ?? 1),
         title: ttFormData.title,
         exam_date: ttFormData.exam_date,
         start_time: ttFormData.start_time.length === 5 ? `${ttFormData.start_time}:00` : ttFormData.start_time,
@@ -1905,6 +1984,14 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
           >
             📅 Academic Registrar Exam Timetable ({examTimetables.length})
           </button>
+          {isStaff && (
+            <button
+              onClick={() => setActiveTab('proctoring')}
+              className={`pb-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${activeTab === 'proctoring' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+            >
+              🎥 Live Proctoring Monitor ({liveProctorFeeds.length})
+            </button>
+          )}
           {isStaff && (
             <button
               onClick={() => setActiveTab('submissions')}
@@ -3739,6 +3826,16 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                       </p>
                     )}
                     <p className="text-xs text-slate-500">Course Program: <span className="font-bold text-slate-800">[{tt.course_code}] {tt.course_name}</span></p>
+                    {tt.additional_courses_details && tt.additional_courses_details.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[10px] text-indigo-900 font-extrabold uppercase">Shared with:</span>
+                        {tt.additional_courses_details.map(ac => (
+                          <span key={ac.id} className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                            [{ac.code}] {ac.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     <div className="pt-2 text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
                       <p>⏰ Time: <strong className="text-slate-800">{String(tt.start_time || '').slice(0, 5)} - {String(tt.end_time || '').slice(0, 5)}</strong> <span className="text-[10px] text-slate-500">({tt.duration_minutes || 180} mins · {tt.academic_year || '2026/2027'})</span></p>
@@ -3813,6 +3910,185 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* TAB: LIVE ASSESSMENT PROCTORING MONITOR (Staff - Lecturers, Deans, Admins) */}
+      {isStaff && activeTab === 'proctoring' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="green-card p-5 rounded-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border border-emerald-200 shadow-sm">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <h3 className="font-extrabold text-slate-900 text-base">🎥 Live Assessment Proctoring Monitor</h3>
+              </div>
+              <p className="text-slate-500 text-xs mt-0.5">
+                Real-time webcam frames and anti-cheating browser tab-switch alerts categorized by Exam, Test, and Course Unit. Scoped to your authorized course units & faculties.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fetchLiveProctorFeeds(proctorFilterType, proctorSearch)}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
+              >
+                <span>{loadingProctorFeeds ? '🔄' : '⚡'}</span>
+                <span>{loadingProctorFeeds ? 'Refreshing...' : 'Refresh Now'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Assessment Filter Pills and Search Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-700">Filter Assessment:</span>
+              <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('ALL');
+                    fetchLiveProctorFeeds('ALL', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Active ({liveProctorFeeds.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('EXAM');
+                    fetchLiveProctorFeeds('EXAM', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'EXAM' ? 'bg-purple-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  📝 Examinations
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('TEST');
+                    fetchLiveProctorFeeds('TEST', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'TEST' ? 'bg-blue-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🧪 Continuous Tests
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="Search candidate name, reg, unit..."
+                value={proctorSearch}
+                onChange={(e) => setProctorSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') fetchLiveProctorFeeds(proctorFilterType, proctorSearch);
+                }}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-light w-56"
+              />
+            </div>
+          </div>
+
+          {/* Feeds Grid */}
+          {liveProctorFeeds.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+              {liveProctorFeeds.map((feed) => (
+                <div key={feed.id} className="green-card rounded-2xl p-4 space-y-3 border border-slate-200 shadow-sm flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="relative aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
+                      {feed.image_data ? (
+                        <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="text-slate-500 text-xs font-bold">No Video Signal</div>
+                      )}
+                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur text-white text-[10px] font-bold flex items-center space-x-1">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                        <span>LIVE</span>
+                      </div>
+                      <div className="absolute top-2 right-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shadow-xs ${
+                          feed.assessment_type === 'Exam'
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-blue-600 text-white'
+                        }`}>
+                          {feed.assessment_type === 'Exam' ? '📝 EXAM' : '🧪 TEST'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between items-start gap-2">
+                      <div>
+                        <h4 className="font-bold text-slate-900 text-xs leading-tight">{feed.student_name}</h4>
+                        <p className="text-[10px] font-mono text-brand-medium font-bold">{feed.student_reg_number}</p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                        feed.tab_switches_count >= 3
+                          ? 'bg-red-50 text-red-700 border-red-200 animate-pulse'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}>
+                        {feed.tab_switches_count >= 3 ? '⚠️ ' : '✓ '}Tabs: {feed.tab_switches_count}
+                      </span>
+                    </div>
+
+                    {/* Categorized assessment information */}
+                    <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-[11px] space-y-1">
+                      <p className="font-extrabold text-slate-800 truncate" title={feed.category_title || feed.assessment_title}>
+                        {feed.category_title || feed.assessment_title}
+                      </p>
+                      {feed.course_unit_name && (
+                        <p className="text-[10px] text-brand-dark font-bold">
+                          Unit: [{feed.course_unit_code}] {feed.course_unit_name}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 pt-0.5">
+                        <span>Faculty: <strong>{feed.faculty_code || 'CIU'}</strong></span>
+                        {feed.duration_minutes && <span>Duration: <strong>{feed.duration_minutes}m</strong></span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProctorModal(feed.student, feed.student_name, 'warning')}
+                      className="flex-1 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
+                    >
+                      ⚠️ Warn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProctorModal(feed.student, feed.student_name, 'terminate')}
+                      className="flex-1 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer"
+                    >
+                      🛑 Terminate
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="p-16 text-center bg-white rounded-3xl border border-slate-200 text-slate-500 text-xs space-y-2">
+              <div className="text-3xl">📡</div>
+              <div className="font-bold text-slate-800">No Live Candidate Feeds Currently Streaming</div>
+              <p className="max-w-md mx-auto text-slate-500">
+                When students launch their proctored tests or final examination papers, their active webcam feeds and anti-cheating alerts will appear here in real time.
+              </p>
+              <button
+                type="button"
+                onClick={() => fetchLiveProctorFeeds(proctorFilterType, proctorSearch)}
+                className="mt-2 px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                🔄 Refresh Stream
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -4273,6 +4549,43 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                   </select>
                 </div>
 
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-slate-700 font-bold uppercase">
+                      Additional Target Courses (For Shared / Cross-Cutting Units)
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-medium">Multi-Program Timetabling</span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 mb-1.5">
+                    Select additional academic programs sharing this course unit to include all candidate cohorts on this timetable slot.
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded-xl max-h-28 overflow-y-auto custom-scrollbar">
+                    {courses
+                      .filter(c => String(c.id) !== String(ttFormData.course))
+                      .map(c => {
+                        const isSelected = (ttFormData.additional_courses || []).includes(c.id);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              const current = ttFormData.additional_courses || [];
+                              const updated = isSelected ? current.filter(id => id !== c.id) : [...current, c.id];
+                              setTtFormData({ ...ttFormData, additional_courses: updated });
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {isSelected ? '✓ ' : '+ '}[{c.code}] {c.name}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+
                 {/* Automatically Populated / Indicated Assigned Lecturer(s) Banner */}
                 <div className="p-3 bg-emerald-50/90 border border-emerald-200 rounded-2xl space-y-2">
                   <div className="flex items-center justify-between">
@@ -4367,6 +4680,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                       onChange={(e) => setTtFormData({ ...ttFormData, year_of_study: parseInt(e.target.value) })}
                       className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
                     >
+                      <option value={0}>All Years / Common (Yr 0)</option>
                       <option value={1}>Year 1</option>
                       <option value={2}>Year 2</option>
                       <option value={3}>Year 3</option>
@@ -4380,6 +4694,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                       onChange={(e) => setTtFormData({ ...ttFormData, semester: parseInt(e.target.value) })}
                       className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
                     >
+                      <option value={0}>All Semesters / Common (Sem 0)</option>
                       <option value={1}>Semester 1</option>
                       <option value={2}>Semester 2</option>
                     </select>
@@ -6931,6 +7246,85 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
               </div>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Proctor Warning / Termination Modal */}
+      {proctorModal.isOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
+          onClick={() => {
+            if (!proctorModal.loading) setProctorModal(prev => ({ ...prev, isOpen: false }));
+          }}
+        >
+          <div
+            className="bg-white rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2.5">
+                <span className={`text-2xl p-2 rounded-2xl border ${proctorModal.actionType === 'terminate' ? 'bg-red-50 border-red-200 text-red-600' : 'bg-amber-50 border-amber-200 text-amber-600'}`}>
+                  {proctorModal.actionType === 'terminate' ? '🛑' : '⚠️'}
+                </span>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-base">
+                    {proctorModal.actionType === 'terminate' ? 'Terminate Assessment Attempt' : 'Issue Proctor Warning'}
+                  </h3>
+                  <p className="text-slate-500 text-xs">
+                    Candidate: <strong>{proctorModal.studentName}</strong>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={proctorModal.loading}
+                onClick={() => setProctorModal(prev => ({ ...prev, isOpen: false }))}
+                className="text-slate-400 hover:text-slate-700 text-lg font-bold p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmProctorAction} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold uppercase mb-1">
+                  {proctorModal.actionType === 'terminate' ? 'Termination Reason' : 'Alert Message'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={proctorModal.message}
+                  onChange={(e) => setProctorModal(prev => ({ ...prev, message: e.target.value }))}
+                  placeholder="Enter message for candidate..."
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:ring-2 focus:ring-brand-light/20 resize-none"
+                  required
+                />
+              </div>
+
+              <div className="flex items-center space-x-2 pt-2">
+                <button
+                  type="button"
+                  disabled={proctorModal.loading}
+                  onClick={() => setProctorModal(prev => ({ ...prev, isOpen: false }))}
+                  className="flex-1 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={proctorModal.loading || !proctorModal.message.trim()}
+                  className={`flex-1 py-2 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer disabled:opacity-50 ${
+                    proctorModal.actionType === 'terminate'
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  {proctorModal.loading ? 'Processing...' : (proctorModal.actionType === 'terminate' ? '🛑 Confirm Terminate' : '⚠️ Send Warning')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

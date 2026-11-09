@@ -71,6 +71,8 @@ export default function AdminPage() {
   // Live Proctoring State
   const [liveProctorFeeds, setLiveProctorFeeds] = useState([]);
   const [loadingProctorFeeds, setLoadingProctorFeeds] = useState(false);
+  const [proctorCategoryFilter, setProctorCategoryFilter] = useState('ALL');
+  const [proctorFeedSearch, setProctorFeedSearch] = useState('');
 
   // Logs filters & server pagination
   const [logLevelFilter, setLogLevelFilter] = useState('ALL');
@@ -420,10 +422,14 @@ export default function AdminPage() {
     }
   };
 
-  const fetchLiveProctorFeeds = async () => {
+  const fetchLiveProctorFeeds = async (type = proctorCategoryFilter, search = proctorFeedSearch) => {
     setLoadingProctorFeeds(true);
     try {
-      const res = await api.get('/proctoring-monitor/live_feeds/');
+      const params = new URLSearchParams();
+      if (type && type !== 'ALL') params.append('type', type.toLowerCase());
+      if (search && search.trim()) params.append('search', search.trim());
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const res = await api.get(`/proctoring-monitor/live_feeds/${query}`);
       setLiveProctorFeeds(res || []);
     } catch (err) {
       setErrorMsg('Failed to load live proctoring feeds.');
@@ -2924,10 +2930,69 @@ export default function AdminPage() {
             </button>
           </div>
 
+          {/* Proctoring Assessment Filters & Search Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-700">Filter By Assessment:</span>
+              <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorCategoryFilter('ALL');
+                    fetchLiveProctorFeeds('ALL', proctorFeedSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  All Feeds
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorCategoryFilter('EXAM');
+                    fetchLiveProctorFeeds('EXAM', proctorFeedSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'EXAM' ? 'bg-purple-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  📝 Exams Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorCategoryFilter('TEST');
+                    fetchLiveProctorFeeds('TEST', proctorFeedSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'TEST' ? 'bg-blue-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  🧪 Tests Only
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="Search candidate name, reg, unit..."
+                value={proctorFeedSearch}
+                onChange={(e) => setProctorFeedSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch);
+                }}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-light w-56"
+              />
+              <button
+                type="button"
+                onClick={() => fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch)}
+                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition cursor-pointer"
+              >
+                {loadingProctorFeeds ? '🔄 Loading...' : '🔄 Refresh Feeds'}
+              </button>
+            </div>
+          </div>
+
           {liveProctorFeeds.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {liveProctorFeeds.map((feed) => (
-                <div key={feed.id} className="green-card rounded-2xl p-4 space-y-3 border border-slate-200">
+                <div key={feed.id} className="green-card rounded-2xl p-4 space-y-3 border border-slate-200 shadow-sm">
                   <div className="relative aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
                     {feed.image_data ? (
                       <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
@@ -2938,6 +3003,15 @@ export default function AdminPage() {
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                       <span>LIVE</span>
                     </div>
+                    <div className="absolute top-2 right-2">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shadow-xs ${
+                        feed.assessment_type === 'Exam'
+                          ? 'bg-purple-600 text-white'
+                          : 'bg-blue-600 text-white'
+                      }`}>
+                        {feed.assessment_type === 'Exam' ? '📝 EXAM' : '🧪 TEST'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="flex justify-between items-start">
@@ -2945,21 +3019,37 @@ export default function AdminPage() {
                       <h4 className="font-bold text-slate-900 text-xs">{feed.student_name}</h4>
                       <p className="text-[10px] font-mono text-brand-medium font-bold">{feed.student_reg_number}</p>
                     </div>
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${feed.tab_switches_count >= 3 ? 'bg-red-50 text-red-700 border-red-200' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${feed.tab_switches_count >= 3 ? 'bg-red-50 text-red-700 border-red-200 animate-pulse' : 'bg-emerald-50 text-emerald-800 border-emerald-200'}`}>
                       Tab Switches: {feed.tab_switches_count}
                     </span>
+                  </div>
+
+                  {/* Assessment & Course Unit Categorization */}
+                  <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-[11px] space-y-1">
+                    <p className="font-extrabold text-slate-800 truncate" title={feed.category_title || feed.assessment_title}>
+                      {feed.category_title || feed.assessment_title}
+                    </p>
+                    {feed.course_unit_name && (
+                      <p className="text-[10px] text-brand-dark font-bold">
+                        Unit: [{feed.course_unit_code}] {feed.course_unit_name}
+                      </p>
+                    )}
+                    <div className="flex items-center justify-between text-[10px] text-slate-500 pt-0.5">
+                      <span>Faculty: <strong>{feed.faculty_code || 'CIU'}</strong></span>
+                      {feed.duration_minutes && <span>Duration: <strong>{feed.duration_minutes}m</strong></span>}
+                    </div>
                   </div>
 
                   <div className="flex items-center space-x-2 pt-2 border-t border-slate-100">
                     <button
                       onClick={() => handleOpenProctorModal(feed.student, 'warning')}
-                      className="flex-1 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
+                      className="flex-1 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
                     >
                       ⚠️ Warn Candidate
                     </button>
                     <button
                       onClick={() => handleOpenProctorModal(feed.student, 'terminate')}
-                      className="flex-1 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer"
+                      className="flex-1 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer"
                     >
                       🛑 Terminate
                     </button>

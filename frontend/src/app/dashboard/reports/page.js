@@ -15,6 +15,7 @@ export default function ReportsDashboardPage() {
 
   const [facultiesList, setFacultiesList] = useState([]);
   const [coursesList, setCoursesList] = useState([]);
+  const [courseUnitsList, setCourseUnitsList] = useState([]);
 
   // Compute locked faculty ID for scoped roles
   const lockedFacultyId = (user && ['lecturer', 'student', 'faculty_admin', 'dean'].includes(user.role))
@@ -23,6 +24,9 @@ export default function ReportsDashboardPage() {
 
   const [selectedFaculty, setSelectedFaculty] = useState(() => (lockedFacultyId ? String(lockedFacultyId) : 'ALL'));
   const [selectedCourse, setSelectedCourse] = useState('ALL');
+  const [selectedSemester, setSelectedSemester] = useState('ALL');
+  const [selectedAcademicYear, setSelectedAcademicYear] = useState('2026/2027');
+  const [selectedCourseUnit, setSelectedCourseUnit] = useState('ALL');
 
   // Navigation tab for authorized staff
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'test_analytics' | 'cleared_non_attempting' | 'submissions_hierarchy'
@@ -46,13 +50,15 @@ export default function ReportsDashboardPage() {
     let ignore = false;
     async function fetchFilters() {
       try {
-        const [facs, crs] = await Promise.all([
+        const [facs, crs, units] = await Promise.all([
           api.get('/faculties/').catch(() => []),
-          api.get('/courses/').catch(() => [])
+          api.get('/courses/').catch(() => []),
+          api.get('/course-units/').catch(() => [])
         ]);
         if (!ignore) {
           setFacultiesList(facs || []);
           setCoursesList(crs || []);
+          setCourseUnitsList(units || []);
         }
       } catch (e) {
         console.warn('Error loading filter lists', e);
@@ -74,6 +80,18 @@ export default function ReportsDashboardPage() {
       }
       if (selectedCourse && !['ALL', 'undefined', 'null', ''].includes(String(selectedCourse).trim())) {
         queryParams.push(`course=${encodeURIComponent(String(selectedCourse).trim())}`);
+      }
+      if (selectedSemester && !['ALL', 'undefined', 'null', ''].includes(String(selectedSemester).trim())) {
+        queryParams.push(`semester=${encodeURIComponent(String(selectedSemester).trim())}`);
+      }
+      if (selectedAcademicYear && !['ALL', 'undefined', 'null', ''].includes(String(selectedAcademicYear).trim())) {
+        queryParams.push(`academic_year=${encodeURIComponent(String(selectedAcademicYear).trim())}`);
+      }
+      if (selectedCourseUnit && !['ALL', 'undefined', 'null', ''].includes(String(selectedCourseUnit).trim())) {
+        queryParams.push(`course_unit=${encodeURIComponent(String(selectedCourseUnit).trim())}`);
+      }
+      if (clearedFilter && !['ALL', 'undefined', 'null', ''].includes(String(clearedFilter).trim())) {
+        queryParams.push(`clearance=${encodeURIComponent(String(clearedFilter).trim())}`);
       }
       const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
 
@@ -101,51 +119,11 @@ export default function ReportsDashboardPage() {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [selectedFaculty, selectedCourse]);
+  }, [selectedFaculty, selectedCourse, selectedSemester, selectedAcademicYear, selectedCourseUnit, clearedFilter]);
 
   useEffect(() => {
-    let ignore = false;
-    async function loadData() {
-      try {
-        const queryParams = [];
-        if (selectedFaculty && !['ALL', 'undefined', 'null', ''].includes(String(selectedFaculty).trim())) {
-          queryParams.push(`faculty=${encodeURIComponent(String(selectedFaculty).trim())}`);
-        }
-        if (selectedCourse && !['ALL', 'undefined', 'null', ''].includes(String(selectedCourse).trim())) {
-          queryParams.push(`course=${encodeURIComponent(String(selectedCourse).trim())}`);
-        }
-        const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
-
-        const res = await api.get(`/reports/summary/${queryString}`);
-        if (!ignore) {
-          setReport(res);
-          setErrorMsg('');
-          setLoading(false);
-          setIsRefreshing(false);
-          if (res.submissions_hierarchy && res.submissions_hierarchy.length > 0) {
-            const firstFac = res.submissions_hierarchy[0];
-            setExpandedHierarchyFaculties(prev => ({ ...prev, [firstFac.faculty_id]: true }));
-            if (firstFac.courses && firstFac.courses.length > 0) {
-              const firstCourse = firstFac.courses[0];
-              setExpandedHierarchyCourses(prev => ({ ...prev, [firstCourse.course_id]: true }));
-              if (firstCourse.course_units && firstCourse.course_units.length > 0) {
-                setExpandedHierarchyUnits(prev => ({ ...prev, [firstCourse.course_units[0].course_unit_id]: true }));
-              }
-            }
-          }
-        }
-      } catch (err) {
-        if (!ignore) {
-          setErrorMsg(err?.message || 'Failed to load academic reports.');
-          setLoading(false);
-          setIsRefreshing(false);
-        }
-      }
-    }
-
-    loadData();
-    return () => { ignore = true; };
-  }, [selectedFaculty, selectedCourse]);
+    fetchReportSummary();
+  }, [fetchReportSummary]);
 
   // Toggle helpers for tree nodes
   const toggleCourseUnits = (courseId) => {
@@ -385,13 +363,53 @@ export default function ReportsDashboardPage() {
 
               <select
                 value={selectedCourse}
-                onChange={(e) => setSelectedCourse(e.target.value)}
+                onChange={(e) => {
+                  setSelectedCourse(e.target.value);
+                  setSelectedCourseUnit('ALL');
+                }}
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
               >
                 <option value="ALL">All Assigned Courses</option>
                 {coursesList.map(c => (
                   <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
                 ))}
+              </select>
+
+              {/* Course Unit Filter */}
+              <select
+                value={selectedCourseUnit}
+                onChange={(e) => setSelectedCourseUnit(e.target.value)}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+              >
+                <option value="ALL">All Course Units</option>
+                {courseUnitsList
+                  .filter(u => selectedCourse === 'ALL' || String(u.course) === String(selectedCourse) || String(u.course_code) === String(selectedCourse))
+                  .map(u => (
+                    <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
+                  ))}
+              </select>
+
+              {/* Semester Filter */}
+              <select
+                value={selectedSemester}
+                onChange={(e) => setSelectedSemester(e.target.value)}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+              >
+                <option value="ALL">All Semesters</option>
+                <option value="1">Semester 1</option>
+                <option value="2">Semester 2</option>
+              </select>
+
+              {/* Academic Year Filter */}
+              <select
+                value={selectedAcademicYear}
+                onChange={(e) => setSelectedAcademicYear(e.target.value)}
+                className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+              >
+                <option value="2026/2027">AY 2026/2027</option>
+                <option value="2025/2026">AY 2025/2026</option>
+                <option value="2024/2025">AY 2024/2025</option>
+                <option value="ALL">All Academic Years</option>
               </select>
             </>
           )}

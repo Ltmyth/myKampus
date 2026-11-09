@@ -4367,6 +4367,14 @@ class ExamViewSet(viewsets.ModelViewSet):
         if timetable_obj and timetable_obj.exam_id != exam.id:
             timetable_obj.exam = exam
             timetable_obj.save(update_fields=['exam'])
+        if timetable_obj and hasattr(timetable_obj, 'additional_courses') and timetable_obj.additional_courses.exists():
+            for ac in timetable_obj.additional_courses.all():
+                if ac != exam.course:
+                    exam.additional_courses.add(ac)
+        if timetable_obj and hasattr(timetable_obj, 'additional_courses') and timetable_obj.additional_courses.exists():
+            for ac in timetable_obj.additional_courses.all():
+                if ac != exam.course:
+                    exam.additional_courses.add(ac)
         log_system_event(user, f"Exam Created (Draft): {exam.title} ({exam.course.code})", level="INFO")
 
     def perform_update(self, serializer):
@@ -4908,6 +4916,10 @@ class ExamViewSet(viewsets.ModelViewSet):
         if timetable_obj and timetable_obj.exam_id != exam.id:
             timetable_obj.exam = exam
             timetable_obj.save(update_fields=['exam'])
+        if timetable_obj and hasattr(timetable_obj, 'additional_courses') and timetable_obj.additional_courses.exists():
+            for ac in timetable_obj.additional_courses.all():
+                if ac != exam.course:
+                    exam.additional_courses.add(ac)
 
         created_objs = []
         for idx, q in enumerate(parsed_questions, start=1):
@@ -6781,7 +6793,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 import collections
 
 # Helper function to compute comprehensive academic analytics per course, course unit, and faculty
-def compute_academic_reports_analytics(user, faculty_param=None, course_param=None, preloaded_exams_data=None, preloaded_tests_data=None):
+def compute_academic_reports_analytics(user, faculty_param=None, course_param=None, semester_param=None, acad_param=None, course_unit_param=None, clearance_param=None, preloaded_exams_data=None, preloaded_tests_data=None):
     """
     Computes comprehensive academic performance, test analytics, clearance status,
     cleared non-attempting students, and submissions hierarchy.
@@ -6846,9 +6858,23 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
                 models.Q(course_applications__course__code__iexact=c_clean, course_applications__status='approved')
             ).distinct()
 
+    if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        u_clean = str(course_unit_param).strip()
+        if u_clean.isdigit():
+            course_units_qs = course_units_qs.filter(id=int(u_clean))
+        else:
+            course_units_qs = course_units_qs.filter(models.Q(code__iexact=u_clean) | models.Q(name__icontains=u_clean))
+
+    if semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        s_clean = str(semester_param).strip()
+        if s_clean.isdigit() and int(s_clean) > 0:
+            course_units_qs = course_units_qs.filter(semester=int(s_clean))
+
     # Preload clearance data safely (using passed preloaded payloads when available to prevent duplicate API latency)
-    exams_data = preloaded_exams_data if preloaded_exams_data is not None else fetch_external_cleared_students(examtype='EXAMS', acad='2026/2027', sem='1')
-    tests_data = preloaded_tests_data if preloaded_tests_data is not None else fetch_external_cleared_students(examtype='TESTS', acad='2026/2027', sem='1')
+    acad_effective = acad_param if (acad_param and str(acad_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '2026/2027'
+    sem_effective = semester_param if (semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '1'
+    exams_data = preloaded_exams_data if preloaded_exams_data is not None else fetch_external_cleared_students(examtype='EXAMS', acad=acad_effective, sem=sem_effective)
+    tests_data = preloaded_tests_data if preloaded_tests_data is not None else fetch_external_cleared_students(examtype='TESTS', acad=acad_effective, sem=sem_effective)
 
     def _to_lookup_set(records):
         s = set()
@@ -6937,6 +6963,12 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
 
     # Test attempts indexing
     test_attempts_qs = TestAttempt.objects.filter(test__course__in=courses_qs).select_related('test', 'test__course', 'test__course_unit')
+    if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        test_attempts_qs = test_attempts_qs.filter(test__course_unit__in=course_units_qs)
+    if semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        s_clean = str(semester_param).strip()
+        if s_clean.isdigit() and int(s_clean) > 0:
+            test_attempts_qs = test_attempts_qs.filter(test__semester=int(s_clean))
 
     course_test_attempts_students = collections.defaultdict(set)
     course_test_completed_students = collections.defaultdict(set)
@@ -7013,6 +7045,12 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     exam_attempts_qs = ExamAttempt.objects.filter(exam__course__in=courses_qs, completed_at__isnull=False).select_related(
         'student', 'exam', 'exam__course', 'exam__course_unit', 'exam__course__faculty'
     ).order_by('-completed_at')
+    if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        exam_attempts_qs = exam_attempts_qs.filter(exam__course_unit__in=course_units_qs)
+    if semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        s_clean = str(semester_param).strip()
+        if s_clean.isdigit() and int(s_clean) > 0:
+            exam_attempts_qs = exam_attempts_qs.filter(exam__semester=int(s_clean))
 
     for att in exam_attempts_qs:
         sc = float(att.score or 0.0)
@@ -7044,6 +7082,12 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             is_100 = sid in students_100_set
             is_50 = sid in students_50_set
             if is_100 or is_50:
+                if clearance_param and str(clearance_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+                    cl_clean = str(clearance_param).strip()
+                    if cl_clean == '100' and not is_100:
+                        continue
+                    elif cl_clean == '50' and not is_50:
+                        continue
                 key = (sid, c.id)
                 if key not in seen_cleared:
                     seen_cleared.add(key)
@@ -7514,6 +7558,10 @@ class ReportsViewSet(viewsets.ViewSet):
 
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
+        semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
 
         exam_attempts = ExamAttempt.objects.filter(completed_at__isnull=False)
         test_attempts = TestAttempt.objects.filter(completed_at__isnull=False)
@@ -7550,6 +7598,21 @@ class ReportsViewSet(viewsets.ViewSet):
                 exam_attempts = exam_attempts.filter(exam__course__code__iexact=c_clean)
                 test_attempts = test_attempts.filter(test__course__code__iexact=c_clean)
 
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            u_clean = str(course_unit_param).strip()
+            if u_clean.isdigit():
+                exam_attempts = exam_attempts.filter(exam__course_unit_id=int(u_clean))
+                test_attempts = test_attempts.filter(test__course_unit_id=int(u_clean))
+            else:
+                exam_attempts = exam_attempts.filter(models.Q(exam__course_unit__code__iexact=u_clean) | models.Q(exam__course_unit__name__icontains=u_clean))
+                test_attempts = test_attempts.filter(models.Q(test__course_unit__code__iexact=u_clean) | models.Q(test__course_unit__name__icontains=u_clean))
+
+        if semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            s_clean = str(semester_param).strip()
+            if s_clean.isdigit() and int(s_clean) > 0:
+                exam_attempts = exam_attempts.filter(exam__semester=int(s_clean))
+                test_attempts = test_attempts.filter(test__semester=int(s_clean))
+
         exam_agg = exam_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
@@ -7569,8 +7632,10 @@ class ReportsViewSet(viewsets.ViewSet):
         test_pass_rate = round(((test_agg['passed'] or 0) / test_total) * 100, 1) if test_total > 0 else 0.0
 
         # Optimized single-pass clearance computation with preloaded lookup sets
-        exams_data = fetch_external_cleared_students(examtype="EXAMS", acad="2026/2027", sem="1")
-        tests_data = fetch_external_cleared_students(examtype="TESTS", acad="2026/2027", sem="1")
+        acad_effective = academic_year_param if (academic_year_param and str(academic_year_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '2026/2027'
+        sem_effective = semester_param if (semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '1'
+        exams_data = fetch_external_cleared_students(examtype="EXAMS", acad=acad_effective, sem=sem_effective)
+        tests_data = fetch_external_cleared_students(examtype="TESTS", acad=acad_effective, sem=sem_effective)
 
         def _to_lookup_set_summary(records):
             s = set()
@@ -7784,8 +7849,12 @@ class ReportsViewSet(viewsets.ViewSet):
             try:
                 analytics = compute_academic_reports_analytics(
                     user,
-                    faculty_param,
-                    course_param,
+                    faculty_param=faculty_param,
+                    course_param=course_param,
+                    semester_param=semester_param,
+                    acad_param=academic_year_param,
+                    course_unit_param=course_unit_param,
+                    clearance_param=clearance_param,
                     preloaded_exams_data=exams_data,
                     preloaded_tests_data=tests_data
                 )
@@ -7839,8 +7908,20 @@ class ReportsViewSet(viewsets.ViewSet):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
+        semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
         try:
-            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            analytics = compute_academic_reports_analytics(
+                user,
+                faculty_param=faculty_param,
+                course_param=course_param,
+                semester_param=semester_param,
+                acad_param=academic_year_param,
+                course_unit_param=course_unit_param,
+                clearance_param=clearance_param
+            )
             return Response({
                 'course_test_analytics': analytics.get('course_test_analytics', []),
                 'faculty_test_analytics': analytics.get('faculty_test_analytics', []),
@@ -7854,8 +7935,20 @@ class ReportsViewSet(viewsets.ViewSet):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
+        semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
         try:
-            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            analytics = compute_academic_reports_analytics(
+                user,
+                faculty_param=faculty_param,
+                course_param=course_param,
+                semester_param=semester_param,
+                acad_param=academic_year_param,
+                course_unit_param=course_unit_param,
+                clearance_param=clearance_param
+            )
             cleared = analytics.get('cleared_non_attempting_students', [])
             return Response({
                 'cleared_non_attempting_students': cleared,
@@ -7870,8 +7963,20 @@ class ReportsViewSet(viewsets.ViewSet):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
+        semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
         try:
-            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            analytics = compute_academic_reports_analytics(
+                user,
+                faculty_param=faculty_param,
+                course_param=course_param,
+                semester_param=semester_param,
+                acad_param=academic_year_param,
+                course_unit_param=course_unit_param,
+                clearance_param=clearance_param
+            )
             return Response({
                 'submissions_hierarchy': analytics.get('submissions_hierarchy', []),
             })
@@ -7940,7 +8045,7 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
 
 # 15. Exam Timetable ViewSet
 class ExamTimetableViewSet(viewsets.ModelViewSet):
-    queryset = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers').all().order_by('exam_date', 'start_time')
+    queryset = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers', 'additional_courses').all().order_by('exam_date', 'start_time')
     serializer_class = ExamTimetableSerializer
 
     def get_permissions(self):
@@ -7950,7 +8055,7 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers').all().order_by('exam_date', 'start_time')
+        qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers', 'additional_courses').all().order_by('exam_date', 'start_time')
         if not user or not user.is_authenticated:
             return qs.none()
 
@@ -7962,15 +8067,19 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
             student_courses = get_user_scoped_courses(user)
-            qs = qs.filter(course__in=student_courses).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
+            qs = qs.filter(
+                models.Q(course__in=student_courses) |
+                models.Q(additional_courses__in=student_courses)
+            ).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
             if course_id and str(course_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
                 if str(course_id).strip().isdigit():
-                    qs = qs.filter(course_id=int(str(course_id).strip()))
+                    c_int = int(str(course_id).strip())
+                    qs = qs.filter(models.Q(course_id=c_int) | models.Q(additional_courses__id=c_int))
                 else:
-                    qs = qs.filter(course__code__iexact=str(course_id).strip())
+                    qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
             if course_code:
-                qs = qs.filter(course__code__iexact=course_code)
-            return qs
+                qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
+            return qs.distinct()
 
         if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
@@ -7985,16 +8094,18 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 models.Q(lecturer=user) |
                 models.Q(invigilator=user) |
                 models.Q(course_unit__in=assigned_units) |
-                models.Q(course__in=assigned_courses)
+                models.Q(course__in=assigned_courses) |
+                models.Q(additional_courses__in=assigned_courses)
             ).distinct()
 
         if course_id and str(course_id).strip() and str(course_id).strip() != 'All':
             if str(course_id).isdigit():
-                qs = qs.filter(course_id=int(course_id))
+                c_int = int(course_id)
+                qs = qs.filter(models.Q(course_id=c_int) | models.Q(additional_courses__id=c_int))
             else:
-                qs = qs.filter(course__code__iexact=str(course_id).strip())
+                qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
         if course_code:
-            qs = qs.filter(course__code__iexact=course_code)
+            qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
         if course_unit_param and str(course_unit_param).isdigit():
             qs = qs.filter(course_unit_id=int(course_unit_param))
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
@@ -8003,7 +8114,7 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
             else:
                 qs = qs.filter(models.Q(faculty__code__iexact=str(faculty_param).strip()) | models.Q(course__faculty__code__iexact=str(faculty_param).strip()))
 
-        return qs
+        return qs.distinct()
 
     def _populate_and_validate_timetable(self, user, serializer):
         from rest_framework.exceptions import PermissionDenied
@@ -8046,12 +8157,20 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         user = self.request.user
         self._populate_and_validate_timetable(user, serializer)
         timetable = serializer.save(created_by=user)
+        target_course_ids = self.request.data.get('target_course_ids') or self.request.data.get('additional_courses', [])
+        if target_course_ids and isinstance(target_course_ids, list):
+            target_courses = Course.objects.filter(id__in=[int(cid) for cid in target_course_ids if str(cid).isdigit()])
+            timetable.additional_courses.set(target_courses)
         log_system_event(user, f"Exam Timetable Created: {timetable.title} on {timetable.exam_date}", level='INFO')
 
     def perform_update(self, serializer):
         user = self.request.user
         self._populate_and_validate_timetable(user, serializer)
         timetable = serializer.save()
+        target_course_ids = self.request.data.get('target_course_ids') or self.request.data.get('additional_courses')
+        if target_course_ids is not None and isinstance(target_course_ids, list):
+            target_courses = Course.objects.filter(id__in=[int(cid) for cid in target_course_ids if str(cid).isdigit()])
+            timetable.additional_courses.set(target_courses)
         log_system_event(user, f"Exam Timetable Updated: {timetable.title} on {timetable.exam_date}", level='INFO')
 
     def perform_destroy(self, instance):
@@ -8535,11 +8654,38 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = ProctorSnapshot.objects.select_related('student', 'test', 'exam', 'student__faculty').all().order_by('-captured_at')
+        qs = ProctorSnapshot.objects.select_related(
+            'student', 'test', 'exam', 'student__faculty',
+            'test__course', 'test__course_unit',
+            'exam__course', 'exam__course_unit'
+        ).all().order_by('-captured_at')
+        if not user or not user.is_authenticated:
+            return qs.none()
         if user.role == 'student':
             qs = qs.filter(student=user)
         elif user.role == 'lecturer':
-            qs = qs.filter(models.Q(test__lecturer=user) | models.Q(exam__lecturer=user))
+            assigned_units = user.assigned_course_units.all()
+            assigned_courses = user.assigned_courses.all()
+            qs = qs.filter(
+                models.Q(test__lecturer=user) |
+                models.Q(exam__lecturer=user) |
+                models.Q(test__course_unit__in=assigned_units) |
+                models.Q(exam__course_unit__in=assigned_units) |
+                models.Q(test__course_unit__lecturers=user) |
+                models.Q(exam__course_unit__lecturers=user) |
+                models.Q(test__course__in=assigned_courses) |
+                models.Q(exam__course__in=assigned_courses) |
+                models.Q(exam__additional_courses__in=assigned_courses) |
+                models.Q(exam__timetables__invigilator=user) |
+                models.Q(exam__timetables__lecturer=user)
+            ).distinct()
+        elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            qs = qs.filter(
+                models.Q(test__course__faculty__in=assigned_facs) |
+                models.Q(exam__course__faculty__in=assigned_facs) |
+                models.Q(student__faculty__in=assigned_facs)
+            ).distinct()
         return qs
 
     @action(detail=False, methods=['post'])
@@ -8611,15 +8757,71 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def live_feeds(self, request):
         latest_snapshots = []
-        students_seen = set()
-        recent_cutoff = timezone.now() - timezone.timedelta(minutes=15)
+        candidates_seen = set()
+        recent_cutoff = timezone.now() - timezone.timedelta(minutes=30)
         
-        snapshots = ProctorSnapshot.objects.select_related('student', 'test', 'exam', 'student__faculty').filter(captured_at__gte=recent_cutoff).order_by('-captured_at')
-        if request.user.role == 'lecturer':
-            snapshots = snapshots.filter(models.Q(test__lecturer=request.user) | models.Q(exam__lecturer=request.user))
-        for snap in snapshots:
-            if snap.student_id not in students_seen:
-                students_seen.add(snap.student_id)
+        qs = self.get_queryset().filter(captured_at__gte=recent_cutoff).select_related(
+            'student', 'test', 'exam', 'student__faculty',
+            'test__course', 'test__course_unit',
+            'exam__course', 'exam__course_unit'
+        ).order_by('-captured_at')
+
+        # Filter by assessment type
+        atype = request.query_params.get('type') or request.query_params.get('assessment_type')
+        if atype:
+            if atype.lower() == 'exam':
+                qs = qs.filter(exam__isnull=False)
+            elif atype.lower() == 'test':
+                qs = qs.filter(test__isnull=False)
+
+        # Filter by course unit
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_str = str(course_unit_param).strip()
+            if c_str.isdigit():
+                c_uid = int(c_str)
+                qs = qs.filter(models.Q(exam__course_unit_id=c_uid) | models.Q(test__course_unit_id=c_uid))
+            else:
+                qs = qs.filter(
+                    models.Q(exam__course_unit__code__iexact=c_str) |
+                    models.Q(exam__course_unit__name__icontains=c_str) |
+                    models.Q(test__course_unit__code__iexact=c_str) |
+                    models.Q(test__course_unit__name__icontains=c_str)
+                )
+
+        # Filter by course
+        course_param = request.query_params.get('course')
+        if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_str = str(course_param).strip()
+            if c_str.isdigit():
+                cid = int(c_str)
+                qs = qs.filter(models.Q(exam__course_id=cid) | models.Q(test__course_id=cid) | models.Q(exam__additional_courses__id=cid))
+            else:
+                qs = qs.filter(
+                    models.Q(exam__course__code__iexact=c_str) |
+                    models.Q(test__course__code__iexact=c_str) |
+                    models.Q(exam__additional_courses__code__iexact=c_str)
+                )
+
+        # Search parameter
+        search = request.query_params.get('search')
+        if search and search.strip():
+            s_term = search.strip()
+            qs = qs.filter(
+                models.Q(student__first_name__icontains=s_term) |
+                models.Q(student__last_name__icontains=s_term) |
+                models.Q(student__username__icontains=s_term) |
+                models.Q(student__reg_number__icontains=s_term) |
+                models.Q(exam__title__icontains=s_term) |
+                models.Q(test__title__icontains=s_term) |
+                models.Q(exam__course_unit__name__icontains=s_term) |
+                models.Q(test__course_unit__name__icontains=s_term)
+            )
+
+        for snap in qs:
+            key = (snap.student_id, snap.exam_id, snap.test_id)
+            if key not in candidates_seen:
+                candidates_seen.add(key)
                 latest_snapshots.append(snap)
 
         return Response(ProctorSnapshotSerializer(latest_snapshots, many=True).data)
@@ -8633,6 +8835,10 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         try:
             student = User.objects.get(id=student_id, role='student')
             if action_type == 'terminate':
+                now = timezone.now()
+                # Terminate active unsubmitted exam or test attempts for this candidate
+                ExamAttempt.objects.filter(student=student, completed_at__isnull=True).update(completed_at=now)
+                TestAttempt.objects.filter(student=student, completed_at__isnull=True).update(completed_at=now)
                 log_system_event(request.user, "PROCTOR_ATTEMPT_TERMINATED", level="AUDIT", details=f"Terminated exam attempt for student {student.username}. Reason: {warning_msg}")
                 return Response({'detail': f'Terminated exam attempt for {student.username}.', 'action': 'terminate'})
             else:
