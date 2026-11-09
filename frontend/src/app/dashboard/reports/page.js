@@ -64,6 +64,7 @@ export default function ReportsDashboardPage() {
 
   const fetchReportSummary = useCallback(async () => {
     try {
+      setLoading(true);
       setIsRefreshing(true);
       setErrorMsg('');
 

@@ -6696,7 +6696,7 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 import collections
 
 # Helper function to compute comprehensive academic analytics per course, course unit, and faculty
-def compute_academic_reports_analytics(user, faculty_param=None, course_param=None):
+def compute_academic_reports_analytics(user, faculty_param=None, course_param=None, preloaded_exams_data=None, preloaded_tests_data=None):
     """
     Computes comprehensive academic performance, test analytics, clearance status,
     cleared non-attempting students, and submissions hierarchy.
@@ -6761,9 +6761,9 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
                 models.Q(course_applications__course__code__iexact=c_clean, course_applications__status='approved')
             ).distinct()
 
-    # Preload clearance data
-    exams_data = fetch_external_cleared_students(examtype='EXAMS', acad='2026/2027', sem='1')
-    tests_data = fetch_external_cleared_students(examtype='TESTS', acad='2026/2027', sem='1')
+    # Preload clearance data safely (using passed preloaded payloads when available to prevent duplicate API latency)
+    exams_data = preloaded_exams_data if preloaded_exams_data is not None else fetch_external_cleared_students(examtype='EXAMS', acad='2026/2027', sem='1')
+    tests_data = preloaded_tests_data if preloaded_tests_data is not None else fetch_external_cleared_students(examtype='TESTS', acad='2026/2027', sem='1')
 
     def _to_lookup_set(records):
         s = set()
@@ -6875,7 +6875,11 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     grade_counts = {'distinction': 0, 'credit': 0, 'pass': 0, 'fail': 0}
 
     for att in test_attempts_qs:
+        if not att.test:
+            continue
         cid = att.test.course_id
+        if not cid:
+            continue
         uid = att.test.course_unit_id
         fid = att.test.course.faculty_id if att.test.course else None
         sid = att.student_id
@@ -6893,24 +6897,24 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             faculty_test_attempts_students[fid].add(sid)
 
         if att.completed_at:
+            sc = float(att.score or 0.0)
             course_test_completed_students[cid].add(sid)
-            course_test_scores[cid].append(att.score)
-            if att.passed or att.score >= 50.0:
+            course_test_scores[cid].append(sc)
+            if att.passed or sc >= 50.0:
                 course_test_passed[cid] += 1
 
             if uid:
                 unit_test_completed_students[uid].add(sid)
-                unit_test_scores[uid].append(att.score)
-                if att.passed or att.score >= 50.0:
+                unit_test_scores[uid].append(sc)
+                if att.passed or sc >= 50.0:
                     unit_test_passed[uid] += 1
 
             if fid:
                 faculty_test_completed_students[fid].add(sid)
-                faculty_test_scores[fid].append(att.score)
-                if att.passed or att.score >= 50.0:
+                faculty_test_scores[fid].append(sc)
+                if att.passed or sc >= 50.0:
                     faculty_test_passed[fid] += 1
 
-            sc = att.score
             if sc >= 80.0:
                 grade_counts['distinction'] += 1
             elif sc >= 65.0:
@@ -6926,7 +6930,7 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     ).order_by('-completed_at')
 
     for att in exam_attempts_qs:
-        sc = att.score
+        sc = float(att.score or 0.0)
         if sc >= 80.0:
             grade_counts['distinction'] += 1
         elif sc >= 65.0:
@@ -7080,6 +7084,8 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
 
     for att in exam_attempts_qs:
         ex = att.exam
+        if not ex:
+            continue
         c = ex.course
         u = ex.course_unit
         fac = c.faculty if c else None
@@ -7094,18 +7100,24 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         if u:
             unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
 
+        st = att.student
+        st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
+        st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
+        st_email = st.email if st else ''
+        sc = float(att.score or 0.0)
+
         fac_map[fid][cid][uid].append({
             'id': att.id,
             'attempt_id': att.id,
             'type': 'exam',
             'paper_id': ex.id,
             'paper_title': ex.title,
-            'student_id': att.student_id,
-            'student_name': att.student.get_full_name() or att.student.username,
-            'student_reg_number': att.student.reg_number or att.student.registration_number,
-            'student_email': att.student.email,
-            'score': att.score,
-            'passed': att.score >= 50.0,
+            'student_id': att.student_id or 0,
+            'student_name': st_name,
+            'student_reg_number': st_reg,
+            'student_email': st_email,
+            'score': sc,
+            'passed': sc >= 50.0,
             'completed_at': att.completed_at.isoformat() if att.completed_at else None,
             'submission_type': getattr(att, 'submission_type', 'manual'),
             'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
@@ -7125,6 +7137,8 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         'student', 'test', 'test__course', 'test__course_unit', 'test__course__faculty'
     ).order_by('-completed_at'):
         ts = att.test
+        if not ts:
+            continue
         c = ts.course
         u = ts.course_unit
         fac = c.faculty if c else None
@@ -7139,18 +7153,24 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         if u:
             unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
 
+        st = att.student
+        st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
+        st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
+        st_email = st.email if st else ''
+        sc = float(att.score or 0.0)
+
         fac_map[fid][cid][uid].append({
             'id': att.id,
             'attempt_id': att.id,
             'type': 'test',
             'paper_id': ts.id,
             'paper_title': ts.title,
-            'student_id': att.student_id,
-            'student_name': att.student.get_full_name() or att.student.username,
-            'student_reg_number': att.student.reg_number or att.student.registration_number,
-            'student_email': att.student.email,
-            'score': att.score,
-            'passed': att.passed or att.score >= 50.0,
+            'student_id': att.student_id or 0,
+            'student_name': st_name,
+            'student_reg_number': st_reg,
+            'student_email': st_email,
+            'score': sc,
+            'passed': bool(att.passed or sc >= 50.0),
             'completed_at': att.completed_at.isoformat() if att.completed_at else None,
             'submission_type': getattr(att, 'submission_type', 'manual'),
             'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
@@ -7656,8 +7676,8 @@ class ReportsViewSet(viewsets.ViewSet):
                 latest_exam_att = exam_by_unit.get(unit.id) or exam_by_course.get(unit.course_id)
                 latest_test_att = test_by_unit.get(unit.id) or test_by_course.get(unit.course_id)
 
-                exam_score = latest_exam_att.score if latest_exam_att else 0.0
-                test_score = latest_test_att.score if latest_test_att else 0.0
+                exam_score = float(latest_exam_att.score or 0.0) if (latest_exam_att and latest_exam_att.score is not None) else 0.0
+                test_score = float(latest_test_att.score or 0.0) if (latest_test_att and latest_test_att.score is not None) else 0.0
 
                 course_reports.append({
                     'id': unit.id,
@@ -7676,8 +7696,32 @@ class ReportsViewSet(viewsets.ViewSet):
             # For all authorized staff (lecturer, dean, secretary, admin, execs):
             # Compute comprehensive test analytics per course & faculty, cleared non-attempting students,
             # submissions hierarchy, and performance & clearance graphs!
-            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
-            res_data.update(analytics)
+            try:
+                analytics = compute_academic_reports_analytics(
+                    user,
+                    faculty_param,
+                    course_param,
+                    preloaded_exams_data=exams_data,
+                    preloaded_tests_data=tests_data
+                )
+                res_data.update(analytics)
+            except Exception as e:
+                logger.exception("Error computing academic reports analytics: %s", e)
+                res_data.update({
+                    'course_test_analytics': [],
+                    'faculty_test_analytics': [],
+                    'cleared_non_attempting_students': [],
+                    'submissions_hierarchy': [],
+                    'performance_and_clearance_graphs': {
+                        'clearance_distribution': {'cleared_100': 0, 'cleared_50': 0, 'below_50': 0, 'cleared_attempted': 0, 'cleared_not_attempted': 0, 'total_students': total_students},
+                        'grade_distribution': {'distinction': 0, 'distinction_pct': 0, 'credit': 0, 'credit_pct': 0, 'pass': 0, 'pass_pct': 0, 'fail': 0, 'fail_pct': 0, 'total_graded': 0},
+                        'performance_trends': [],
+                        'clearance_decision': {'total_students': total_students, 'cleared_100': 0, 'cleared_50': 0, 'uncleared': total_students, 'cleared_100_not_attempted': 0, 'cleared_50_not_attempted': 0, 'cleared_attempted': 0, 'clearance_rate_pct': 0.0, 'exam_readiness_pct': 0.0, 'urgent_mobilization_needed': 0},
+                        'faculty_comparison': [],
+                        'course_comparison': [],
+                        'assessment_funnel': {'enrolled': total_students, 'cleared': 0, 'attempted': 0, 'completed': 0, 'passed': 0}
+                    }
+                })
 
             if user.role == 'lecturer':
                 lecturer_exams = Exam.objects.filter(lecturer=user)
@@ -7710,32 +7754,45 @@ class ReportsViewSet(viewsets.ViewSet):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
-        analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
-        return Response({
-            'course_test_analytics': analytics['course_test_analytics'],
-            'faculty_test_analytics': analytics['faculty_test_analytics'],
-        })
+        try:
+            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            return Response({
+                'course_test_analytics': analytics.get('course_test_analytics', []),
+                'faculty_test_analytics': analytics.get('faculty_test_analytics', []),
+            })
+        except Exception as e:
+            logger.exception("Error in ReportsViewSet.test_analytics: %s", e)
+            return Response({'course_test_analytics': [], 'faculty_test_analytics': []})
 
     @action(detail=False, methods=['get'])
     def cleared_non_attempting(self, request):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
-        analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
-        return Response({
-            'cleared_non_attempting_students': analytics['cleared_non_attempting_students'],
-            'total_count': len(analytics['cleared_non_attempting_students']),
-        })
+        try:
+            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            cleared = analytics.get('cleared_non_attempting_students', [])
+            return Response({
+                'cleared_non_attempting_students': cleared,
+                'total_count': len(cleared),
+            })
+        except Exception as e:
+            logger.exception("Error in ReportsViewSet.cleared_non_attempting: %s", e)
+            return Response({'cleared_non_attempting_students': [], 'total_count': 0})
 
     @action(detail=False, methods=['get'])
     def submissions_hierarchy(self, request):
         user = request.user
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
-        analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
-        return Response({
-            'submissions_hierarchy': analytics['submissions_hierarchy'],
-        })
+        try:
+            analytics = compute_academic_reports_analytics(user, faculty_param, course_param)
+            return Response({
+                'submissions_hierarchy': analytics.get('submissions_hierarchy', []),
+            })
+        except Exception as e:
+            logger.exception("Error in ReportsViewSet.submissions_hierarchy: %s", e)
+            return Response({'submissions_hierarchy': []})
 
 
 # 14. Class Timetable ViewSet
