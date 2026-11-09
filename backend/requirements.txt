@@ -10,3 +10,5 @@ gunicorn>=21.2.0
 gevent>=24.2.1
 psycogreen>=1.0.2
 psutil>=5.9.0
+packaging>=23.0
+setuptools>=68.0.0

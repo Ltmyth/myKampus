@@ -35,7 +35,7 @@ echo "🐍 Updating Python backend environment..."
 cd "${BACKEND_DIR}"
 source venv/bin/activate
 pip install -q -r requirements.txt
-pip install -q gunicorn gevent psycogreen psutil
+pip install -q gunicorn gevent psycogreen psutil packaging setuptools
 
 # 5. Database Connection Audit
 echo "🔍 Auditing live database connection..."
