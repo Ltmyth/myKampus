@@ -681,7 +681,7 @@ export default function TestPortalPage() {
         description,
         semester: parseInt(testSemester || 0),
         academic_year: testAcademicYear || '2026/2027',
-        is_published: true,
+        is_published: false,
         scheduled_start: getUgandanISOString(scheduledStart),
         due_date: getUgandanISOString(dueDate),
         is_special: isSpecialTest,
@@ -689,7 +689,7 @@ export default function TestPortalPage() {
       };
 
       const created = await api.post('/tests/', payload);
-      setSuccessMsg('Test paper(s) created successfully! You can manage questions below.');
+      setSuccessMsg('Test paper saved as DRAFT upon creation! Add your questions below and click "Publish Test" when ready for students.');
       setTitle('');
       setSelectedCourse('');
       setTargetCourseIds([]);
@@ -2930,9 +2930,9 @@ ANSWER: C`;
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold uppercase tracking-wide rounded-xl shadow-md transition-all flex items-center justify-center space-x-2"
+                className="w-full py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold uppercase tracking-wide rounded-xl shadow-md transition-all flex items-center justify-center space-x-2 cursor-pointer"
               >
-                <span>💾 Save Test Paper & Build Questions</span>
+                <span>📝 Confirm & Save Test as Draft</span>
               </button>
             </form>
           </div>
@@ -2945,17 +2945,40 @@ ANSWER: C`;
                 {/* Scorecard Header */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-100 pb-3">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-850 flex items-center space-x-2">
-                      <span>📋 Question Paper Scorecard Preview & Editor</span>
-                    </h3>
+                    <div className="flex items-center space-x-2">
+                      <h3 className="text-sm font-bold text-slate-850 flex items-center space-x-2">
+                        <span>📋 Question Paper Scorecard Preview & Editor</span>
+                      </h3>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                        selectedTest.is_published
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          : 'bg-amber-100 text-amber-800 border-amber-300'
+                      }`}>
+                        {selectedTest.is_published ? '🚀 PUBLISHED' : '📝 DRAFT'}
+                      </span>
+                    </div>
                     <p className="text-xs text-brand-medium font-semibold mt-0.5">
                       Test: {selectedTest.title} ({selectedTest.course_code}) · Questions: {questions.length}
                     </p>
                   </div>
 
-                  <div className="flex items-center space-x-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {!isExecutiveReadOnly && (
                       <>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await togglePublishTest(selectedTest.id);
+                            setSelectedTest(prev => prev ? { ...prev, is_published: !prev.is_published } : null);
+                          }}
+                          className={`px-3 py-1.5 text-white text-xs font-extrabold rounded-lg shadow-sm transition-all flex items-center space-x-1 cursor-pointer ${
+                            selectedTest.is_published
+                              ? 'bg-amber-600 hover:bg-amber-700'
+                              : 'bg-emerald-600 hover:bg-emerald-700'
+                          }`}
+                        >
+                          <span>{selectedTest.is_published ? '📝 Unpublish to Draft' : '🚀 Publish Test'}</span>
+                        </button>
                         <button
                           onClick={() => handleOpenEditTestModal(selectedTest)}
                           className="px-3 py-1.5 bg-brand-light text-white hover:bg-brand-medium text-xs font-bold rounded-lg shadow-sm transition-all flex items-center space-x-1"

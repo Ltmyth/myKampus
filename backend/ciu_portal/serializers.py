@@ -512,7 +512,14 @@ class QuestionLecturerSerializer(serializers.ModelSerializer):
 class QuestionStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Question
-        fields = ('id', 'exam', 'question_text', 'option_a', 'option_b', 'option_c', 'option_d', 'question_type', 'points', 'guidelines')
+        fields = (
+            'id', 'exam', 'section', 'question_number', 'question_text',
+            'option_a', 'option_b', 'option_c', 'option_d',
+            'question_type', 'points', 'guidelines',
+            'sub_parts', 'table_data', 'image_data', 'image_caption',
+            'formula_data', 'allow_student_table', 'allow_student_calculation',
+            'order_index'
+        )
 
 class ExamSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
@@ -527,6 +534,8 @@ class ExamSerializer(serializers.ModelSerializer):
     course_unit_year = serializers.IntegerField(source='course_unit.year_of_study', read_only=True, allow_null=True)
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
+    approved_by_name = serializers.SerializerMethodField()
+    timetable_id = serializers.SerializerMethodField()
     questions_count = serializers.SerializerMethodField()
     additional_courses = serializers.PrimaryKeyRelatedField(many=True, queryset=Course.objects.all(), required=False)
     additional_course_units = serializers.PrimaryKeyRelatedField(many=True, queryset=CourseUnit.objects.all(), required=False)
@@ -562,7 +571,25 @@ class ExamSerializer(serializers.ModelSerializer):
     class Meta:
         model = Exam
         fields = '__all__'
-        read_only_fields = ('lecturer', 'is_approved_by_dean', 'is_results_released')
+        read_only_fields = ('lecturer', 'is_approved_by_dean', 'approved_by', 'approved_at', 'is_results_released')
+        extra_kwargs = {
+            'course': {'required': False}
+        }
+
+    def get_approved_by_name(self, obj):
+        if obj.approved_by:
+            return obj.approved_by.get_full_name() or obj.approved_by.username
+        return None
+
+    def get_timetable_id(self, obj):
+        tt = obj.timetables.first()
+        if tt:
+            return tt.id
+        if obj.course_unit_id:
+            tt_match = ExamTimetable.objects.filter(course_unit_id=obj.course_unit_id).order_by('-exam_date').first()
+            if tt_match:
+                return tt_match.id
+        return None
 
     def get_special_students_details(self, obj):
         return [
@@ -1006,12 +1033,119 @@ class ExamTimetableSerializer(serializers.ModelSerializer):
     course_code = serializers.CharField(source='course.code', read_only=True)
     course_name = serializers.CharField(source='course.name', read_only=True)
     course_unit_code = serializers.CharField(source='course_unit.code', read_only=True, allow_null=True)
+    course_unit_name = serializers.CharField(source='course_unit.name', read_only=True, allow_null=True)
+    lecturer_name = serializers.SerializerMethodField()
     invigilator_name = serializers.CharField(source='invigilator.get_full_name', read_only=True, allow_null=True)
+    assigned_lecturers_details = serializers.SerializerMethodField()
+    duration_minutes = serializers.SerializerMethodField()
+    linked_exam_id = serializers.SerializerMethodField()
+    linked_exam_status = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamTimetable
         fields = '__all__'
         read_only_fields = ('created_by', 'created_at')
+        extra_kwargs = {
+            'faculty': {'required': False},
+            'title': {'required': False},
+        }
+
+    def to_internal_value(self, data):
+        mutable = data.copy() if hasattr(data, 'copy') else dict(data)
+        course_id = mutable.get('course')
+        cu_id = mutable.get('course_unit')
+        if not mutable.get('course') and cu_id:
+            cu_obj = CourseUnit.objects.filter(id=cu_id).select_related('course', 'course__faculty').first()
+            if cu_obj and cu_obj.course_id:
+                mutable['course'] = cu_obj.course_id
+                course_id = cu_obj.course_id
+        if not mutable.get('faculty') and course_id:
+            c_obj = Course.objects.filter(id=course_id).first()
+            if c_obj and c_obj.faculty_id:
+                mutable['faculty'] = c_obj.faculty_id
+        if not mutable.get('title'):
+            if cu_id:
+                cu_obj = CourseUnit.objects.filter(id=cu_id).first()
+                if cu_obj:
+                    mutable['title'] = f"End of Semester Exam - {cu_obj.name}"
+            elif course_id:
+                c_obj = Course.objects.filter(id=course_id).first()
+                if c_obj:
+                    mutable['title'] = f"End of Semester Exam - {c_obj.name}"
+        return super().to_internal_value(mutable)
+
+    def _collect_lecturers(self, obj):
+        lecturers = []
+        seen_ids = set()
+        if obj.lecturer:
+            lecturers.append(obj.lecturer)
+            seen_ids.add(obj.lecturer.id)
+        if obj.course_unit:
+            for lec in obj.course_unit.lecturers.all():
+                if lec.id not in seen_ids:
+                    lecturers.append(lec)
+                    seen_ids.add(lec.id)
+        if not lecturers and obj.course:
+            for lec in User.objects.filter(role='lecturer', assigned_courses=obj.course):
+                if lec.id not in seen_ids:
+                    lecturers.append(lec)
+                    seen_ids.add(lec.id)
+        if obj.invigilator and obj.invigilator.id not in seen_ids:
+            lecturers.append(obj.invigilator)
+            seen_ids.add(obj.invigilator.id)
+        return lecturers
+
+    def get_lecturer_name(self, obj):
+        if obj.lecturer:
+            return obj.lecturer.get_full_name() or obj.lecturer.username
+        lecs = self._collect_lecturers(obj)
+        if lecs:
+            return ", ".join([(l.get_full_name() or l.username) for l in lecs])
+        return None
+
+    def get_assigned_lecturers_details(self, obj):
+        lecs = self._collect_lecturers(obj)
+        return [
+            {
+                'id': l.id,
+                'username': l.username,
+                'name': l.get_full_name() or l.username,
+                'email': l.email,
+                'is_primary': (obj.lecturer_id == l.id)
+            }
+            for l in lecs
+        ]
+
+    def get_duration_minutes(self, obj):
+        if obj.start_time and obj.end_time:
+            from datetime import datetime, date
+            dt_start = datetime.combine(date.today(), obj.start_time)
+            dt_end = datetime.combine(date.today(), obj.end_time)
+            diff = int((dt_end - dt_start).total_seconds() // 60)
+            return diff if diff > 0 else 120
+        return 120
+
+    def _resolve_linked_exam(self, obj):
+        if obj.exam_id:
+            return obj.exam
+        qs = Exam.objects.filter(course=obj.course)
+        if obj.course_unit_id:
+            qs = qs.filter(course_unit_id=obj.course_unit_id)
+        return qs.order_by('-created_at').first()
+
+    def get_linked_exam_id(self, obj):
+        ex = self._resolve_linked_exam(obj)
+        return ex.id if ex else None
+
+    def get_linked_exam_status(self, obj):
+        ex = self._resolve_linked_exam(obj)
+        if not ex:
+            return None
+        if ex.is_approved_by_dean:
+            return 'approved'
+        if ex.is_published or ex.is_active:
+            return 'published'
+        return 'draft'
 
 class SystemLogSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True, allow_null=True)

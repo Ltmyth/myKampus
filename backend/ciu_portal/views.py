@@ -207,9 +207,9 @@ class VerifyPasswordView(APIView):
         if not password:
             return Response({'detail': 'Password is required to unlock your session.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        user = None
+        user = getattr(request, '_force_auth_user', None) or (request.user if getattr(request, 'user', None) and request.user.is_authenticated else None)
         auth_header = request.headers.get('Authorization', '')
-        if auth_header.startswith('Bearer '):
+        if not user and auth_header.startswith('Bearer '):
             raw_token = auth_header.split(' ')[1]
             try:
                 from rest_framework_simplejwt.tokens import UntypedToken
@@ -3522,40 +3522,358 @@ class ApplicationViewSet(viewsets.ModelViewSet):
         serializer.save()
         return Response(ApplicationSerializer(application).data)
 
-def parse_aiken_questions(raw_text):
+SAMPLE_EXAM_QUESTION_PAPER_TEMPLATE = """================================================================================
+CLARKE INTERNATIONAL UNIVERSITY (CIU)
+OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
+================================================================================
+INSTRUCTIONS:
+1. Attempt ALL questions in Section A and Section B.
+2. Answer ANY TWO (2) questions from Section C.
+3. Show all mathematical formulas, statistical workings, and schedules clearly.
+================================================================================
+
+================================================================================
+SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Each question carries 2 marks.
+================================================================================
+
+Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or current date. How should this clinical finding be documented?
+A. Alert and oriented ×3
+B. Oriented to person only
+C. Comatose and unresponsive
+D. Delirious with focal deficit
+ANSWER: B
+
+Q2. [TYPE: mcq] [MARKS: 2] In capital budgeting, which decision rule accepts an investment project when its Net Present Value (NPV) is evaluated at the cost of capital?
+A. Accept when NPV is strictly less than zero (NPV < 0)
+B. Accept when NPV is equal to or greater than zero (NPV >= 0)
+C. Accept only when Internal Rate of Return is zero (IRR = 0)
+D. Reject whenever cash inflows exceed initial outlay
+ANSWER: B
+
+Q3. [TYPE: mcq] [MARKS: 2] Which epidemiological measure is calculated as (New cases during a specified period ÷ Population at risk at start of period) × 1,000?
+A. Point Prevalence Rate
+B. Cumulative Incidence Rate
+C. Case Fatality Ratio
+D. Crude Mortality Rate
+ANSWER: B
+
+================================================================================
+SECTION B: CALCULATIONS, DIAGRAMS & TABULAR DATA (40 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas, tables, and intermediate workings.
+================================================================================
+
+Q4. [TYPE: calculation] [MARKS: 20] Kampala Medical Diagnostics Ltd is evaluating the acquisition of an automated hematology analyzer costing UGX 80,000,000. The projected cash flows over 3 years are presented in the schedule below:
+FORMULA: NPV = ∑ [CF_t / (1 + r)^t] - C_0  |  Discount Rate (r) = 10%  |  Profitability Index (PI) = PV of Inflows ÷ Initial Outlay
+TABLE_TITLE: Projected Cash Flow Schedule (2025 - 2027)
+| Year | Cash Inflow (UGX) | Operating Outflow (UGX) | Net Cash Flow (UGX) |
+| 2025 | 55,000,000 | 15,000,000 | ? |
+| 2026 | 65,000,000 | 20,000,000 | ? |
+| 2027 | 70,000,000 | 20,000,000 | ? |
+(a) Complete the schedule to determine the annual Net Cash Flows for 2025, 2026, and 2027. [6 marks]
+(b) Calculate the Net Present Value (NPV) of the equipment at a 10% discount rate. [10 marks]
+(c) Compute the Profitability Index (PI) and advise management on whether to procure the analyzer. [4 marks]
+ALLOW_STUDENT_CALCULATION: YES
+ALLOW_STUDENT_TABLE: YES
+MARKING GUIDE: Award 2 marks per year for net cash flows (40M, 45M, 50M); 10 marks for discounted PV and NPV working; 4 marks for PI calculation and decision rule.
+
+Q5. [TYPE: calculation] [MARKS: 20] A district biostatistician conducted a cross-sectional screening study on hypertension and smoking status among 400 adults. Refer to the diagram and contingency table below:
+FORMULA: Odds Ratio (OR) = (a × d) ÷ (b × c)  |  chi^2 = ∑ [(O - E)^2 ÷ E]
+IMAGE: data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180"><rect width="520" height="180" rx="12" fill="%23f8fafc" stroke="%23cbd5e1" stroke-width="2"/><text x="260" y="28" font-family="Arial" font-size="13" font-weight="bold" text-anchor="middle" fill="%230f172a">Fig 1.1: Epidemiological 2x2 Exposure-Outcome Study Design</text><rect x="30" y="55" width="130" height="45" rx="8" fill="%23dbeafe" stroke="%232563eb"/><text x="95" y="82" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%231e3a8a">Population (N = 400)</text><line x1="160" y1="77" x2="210" y2="55" stroke="%23475569" stroke-width="2"/><line x1="160" y1="77" x2="210" y2="125" stroke="%23475569" stroke-width="2"/><rect x="210" y="35" width="135" height="40" rx="8" fill="%23fef3c7" stroke="%23d97706"/><text x="277" y="59" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%2392400e">Smokers (n = 150)</text><rect x="210" y="105" width="135" height="40" rx="8" fill="%23dcfce7" stroke="%2316a34a"/><text x="277" y="129" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%23166534">Non-Smokers (n = 250)</text><rect x="375" y="35" width="120" height="40" rx="8" fill="%23fee2e2" stroke="%23dc2626"/><text x="435" y="59" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23991b1b">Hypertensive: a=60</text><rect x="375" y="105" width="120" height="40" rx="8" fill="%23f1f5f9" stroke="%2364748b"/><text x="435" y="129" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23334155">Hypertensive: c=50</text></svg>
+IMAGE_CAPTION: Fig 1.1: Cohort Distribution of Smoking Exposure and Hypertension Status (N = 400)
+TABLE_TITLE: 2x2 Epidemiological Contingency Table
+| Exposure Status | Hypertensive (Cases) | Normotensive (Controls) | Total |
+| Smokers (Exposed) | a = 60 | b = 90 | 150 |
+| Non-Smokers (Unexposed) | c = 50 | d = 200 | 250 |
+| Total | 110 | 290 | 400 |
+(a) Calculate the prevalence of hypertension among smokers and non-smokers respectively. [6 marks]
+(b) Compute the Odds Ratio (OR) of hypertension associated with smoking. [8 marks]
+(c) Interpret your findings for the District Health Officer. [6 marks]
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Prevalence in smokers = 60/150 (40%), non-smokers = 50/250 (20%). OR = (60*200)/(90*50) = 12000/4500 = 2.67.
+
+================================================================================
+SECTION C: STRUCTURED CASE SCENARIOS & ESSAY QUESTIONS (40 MARKS)
+SECTION INSTRUCTIONS: Answer ANY TWO (2) questions from this section. Each question carries 20 marks.
+================================================================================
+
+Q6. [TYPE: tabular] [MARKS: 20] Reconcile the following trial balance extract and prepare the adjusted schedule of Current Assets and Current Liabilities as at 31st December 2026:
+TABLE_TITLE: Trial Balance Extract as at 31st December 2026
+| Account Code | Account Description | Debit (UGX '000) | Credit (UGX '000) |
+| 1010 | Cash and Bank Balances | 42,500 | - |
+| 1020 | Accounts Receivable | 28,000 | - |
+| 2010 | Accounts Payable | - | 19,500 |
+| 2020 | Accrued Utilities | - | 4,500 |
+(a) Construct the classified Statement of Working Capital schedule showing Net Current Assets. [12 marks]
+(b) Calculate the Current Ratio and Quick Acid-Test Ratio, commenting on liquidity. [8 marks]
+ALLOW_STUDENT_TABLE: YES
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Current Assets = 70,500; Current Liabilities = 24,000; Net Working Capital = 46,500; Current Ratio = 2.94 : 1.
+
+Q7. [TYPE: structured] [MARKS: 20] Discuss the institutional governance, cybersecurity, and clinical data privacy frameworks required when deploying an Electronic Medical Record (EMR) system across a multi-campus teaching hospital.
+(a) Explain four (4) role-based access control (RBAC) safeguards for protecting patient records. [10 marks]
+(b) Evaluate the disaster recovery and audit logging protocols mandated by national health data regulations. [10 marks]
+MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks) and 5 marks each for disaster recovery and immutable audit trail architecture (10 marks).
+"""
+
+
+def parse_rich_exam_txt(raw_text, image_map=None):
     """
-    Parses Aiken-formatted text files into structured question dictionaries.
-    Compatible with neuro.txt format:
-    Question text line(s)...
-    A. Option 1
-    B. Option 2
-    C. Option 3
-    D. Option 4
-    ANSWER: B
+    Parses both standard Aiken MCQ text files and rich CIU Exam Studio .txt templates
+    containing Sections (A, B, C, D), Candidate Instructions, Calculations/Formulas,
+    Tabular Data (pipe tables), Image Uploads/References, Sub-parts (a, b, c), and Marking Guides.
     """
+    if not raw_text:
+        return {'instructions': '', 'sections_config': [], 'questions': []}
+
+    image_map = image_map or {}
     lines = raw_text.splitlines()
     questions = []
-    curr_q = {'question_text': '', 'option_a': '', 'option_b': '', 'option_c': '', 'option_d': '', 'correct_answer': ''}
+    sections_config = []
+    seen_sections = {}
+    paper_instructions_lines = []
+
+    current_section = 'A'
+    in_paper_instructions = False
+
+    def make_empty_q(sec_code='A'):
+        return {
+            'section': sec_code,
+            'question_number': '',
+            'question_type': '',
+            'question_text': '',
+            'points': 1.0,
+            'points_explicit': False,
+            'option_a': '',
+            'option_b': '',
+            'option_c': '',
+            'option_d': '',
+            'correct_answer': '',
+            'guidelines': '',
+            'formula_data': '',
+            'image_data': '',
+            'image_caption': '',
+            'table_data': None,
+            'sub_parts': [],
+            'allow_student_calculation': False,
+            'allow_student_table': False,
+        }
+
+    curr_q = make_empty_q(current_section)
     state = 'text'
 
-    option_pattern = re.compile(r'^([A-Da-d])[\.\)]\s*(.*)$')
-    answer_pattern = re.compile(r'^(?:ANSWER|Ans|Correct Answer)\s*:\s*([A-Da-d])', re.IGNORECASE)
+    separator_re = re.compile(r'^[=\-\*_]{5,}$')
+    section_re = re.compile(
+        r'^(?:SECTION\s+([A-Da-d])|\[SECTION\s*:\s*([A-Da-d])\])\s*(?:[:\-–\|]\s*(.*))?$',
+        re.IGNORECASE
+    )
+    sec_instr_re = re.compile(r'^(?:SECTION\s+INSTRUCTIONS|Instructions)\s*:\s*(.*)$', re.IGNORECASE)
+    paper_instr_re = re.compile(r'^(?:CANDIDATE\s+INSTRUCTIONS|GENERAL\s+INSTRUCTIONS|INSTRUCTIONS)\s*:\s*(.*)$', re.IGNORECASE)
 
-    for line in lines:
-        clean = line.strip()
-        if not clean:
+    q_header_explicit_re = re.compile(
+        r'^(?:Question|Q)\s*(\d+[a-zA-Z]?)\s*[\.\):\-]?\s*(.*)$',
+        re.IGNORECASE
+    )
+    q_header_numbered_re = re.compile(r'^(\d+)[\.\)]\s+(.*)$')
+
+    option_re = re.compile(r'^([A-Da-d])[\.\)]\s*(.*)$')
+    answer_re = re.compile(r'^(?:ANSWER|Ans|Correct\s+Answer)\s*:\s*([A-Da-d])', re.IGNORECASE)
+    subpart_re = re.compile(r'^\(([a-z]|[ivx]+)\)\s+(.*)$', re.IGNORECASE)
+
+    type_line_re = re.compile(r'^(?:TYPE|QUESTION_TYPE)\s*:\s*([a-zA-Z_\s/&-]+)$', re.IGNORECASE)
+    marks_line_re = re.compile(r'^(?:MARKS|POINTS|SCORE)\s*:\s*(\d+(?:\.\d+)?)', re.IGNORECASE)
+    formula_line_re = re.compile(r'^(?:FORMULA|GIVEN|PARAMETERS|\[Formula\s*/\s*Reference\])\s*:\s*(.*)$', re.IGNORECASE)
+    image_line_re = re.compile(r'^(?:IMAGE|DIAGRAM|FIGURE|IMAGE_DATA)\s*:\s*(.*)$', re.IGNORECASE)
+    caption_line_re = re.compile(r'^(?:IMAGE_CAPTION|CAPTION|FIGURE_CAPTION)\s*:\s*(.*)$', re.IGNORECASE)
+    table_title_re = re.compile(r'^(?:TABLE_TITLE|TABLE)\s*:\s*(.*)$', re.IGNORECASE)
+    guidelines_re = re.compile(r'^(?:MARKING\s+GUIDE|MARKING\s+SCHEME|GUIDELINES|RUBRIC|EXPECTED\s+ANSWER)\s*:\s*(.*)$', re.IGNORECASE)
+    allow_calc_re = re.compile(r'^ALLOW_STUDENT_CALCULATION\s*:\s*(YES|TRUE|1|NO|FALSE|0)$', re.IGNORECASE)
+    allow_table_re = re.compile(r'^ALLOW_STUDENT_TABLE\s*:\s*(YES|TRUE|1|NO|FALSE|0)$', re.IGNORECASE)
+
+    def normalize_q_type(raw_t):
+        t = (raw_t or '').strip().lower()
+        if any(k in t for k in ['mcq', 'multiple', 'choice', 'objective']):
+            return 'mcq'
+        if any(k in t for k in ['calc', 'formula', 'math', 'quant']):
+            return 'calculation'
+        if any(k in t for k in ['tab', 'schedule', 'matrix', 'grid']):
+            return 'tabular'
+        if any(k in t for k in ['fill', 'blank', 'match']):
+            return 'fill_blank'
+        if any(k in t for k in ['struct', 'essay', 'short', 'long', 'case', 'written']):
+            return 'structured'
+        return ''
+
+    def parse_inline_metadata(text_line, q_dict):
+        cleaned = text_line.strip()
+        # Extract [TYPE: xxx]
+        m_type = re.search(r'\[\s*TYPE\s*:\s*([^\]]+)\]', cleaned, re.IGNORECASE)
+        if m_type:
+            mapped = normalize_q_type(m_type.group(1))
+            if mapped:
+                q_dict['question_type'] = mapped
+            cleaned = (cleaned[:m_type.start()] + cleaned[m_type.end():]).strip()
+
+        # Extract [MARKS: 20] or [20 Marks] or (20 Marks)
+        m_marks = re.search(r'[\[\(]\s*(?:MARKS?\s*:\s*)?(\d+(?:\.\d+)?)\s*(?:Marks?|Pts?|Points?)?\s*[\]\)]', cleaned, re.IGNORECASE)
+        if m_marks and ('mark' in m_marks.group(0).lower() or 'pt' in m_marks.group(0).lower() or 'point' in m_marks.group(0).lower()):
+            q_dict['points'] = float(m_marks.group(1))
+            q_dict['points_explicit'] = True
+            cleaned = (cleaned[:m_marks.start()] + cleaned[m_marks.end():]).strip()
+
+        # Extract trailing (Calculation & Formula): or (Structured / Essay): from export_txt format
+        m_export_type = re.search(r'\((Multiple Choice|Structured[^)]*|Calculation[^)]*|Tabular[^)]*|Fill[^)]*)\)\s*:?\s*$', cleaned, re.IGNORECASE)
+        if m_export_type:
+            mapped = normalize_q_type(m_export_type.group(1))
+            if mapped and not q_dict['question_type']:
+                q_dict['question_type'] = mapped
+            cleaned = cleaned[:m_export_type.start()].strip()
+
+        cleaned = re.sub(r'^:\s*', '', cleaned).strip()
+        return cleaned
+
+    def resolve_image_ref(raw_ref):
+        ref = (raw_ref or '').strip()
+        if not ref:
+            return ''
+        if ref.startswith('data:image/') or ref.startswith('http://') or ref.startswith('https://'):
+            return ref
+        # Lookup in uploaded companion image_map by exact name or basename
+        base = ref.split('/')[-1].split('\\')[-1]
+        if ref in image_map:
+            return image_map[ref]
+        if base in image_map:
+            return image_map[base]
+        for k, v in image_map.items():
+            if k.lower() == base.lower() or k.lower().rsplit('.', 1)[0] == base.lower().rsplit('.', 1)[0]:
+                return v
+        return ref
+
+    def flush_current_question():
+        nonlocal curr_q, state
+        if not curr_q['question_text'].strip():
+            curr_q = make_empty_q(current_section)
+            state = 'text'
+            return
+
+        has_mcq_opts = bool(curr_q['option_a'].strip() and curr_q['option_b'].strip())
+        if not curr_q['question_type']:
+            if has_mcq_opts or curr_q['correct_answer']:
+                curr_q['question_type'] = 'mcq'
+            elif curr_q['formula_data'].strip():
+                curr_q['question_type'] = 'calculation'
+            elif curr_q['table_data'] and curr_q['table_data'].get('headers'):
+                curr_q['question_type'] = 'tabular'
+            else:
+                curr_q['question_type'] = 'structured'
+
+        if curr_q['question_type'] == 'mcq' and not curr_q['correct_answer']:
+            curr_q['correct_answer'] = 'A'
+
+        if curr_q['question_type'] == 'calculation':
+            curr_q['allow_student_calculation'] = True
+        if curr_q['question_type'] == 'tabular':
+            curr_q['allow_student_table'] = True
+
+        if curr_q['sub_parts'] and not curr_q['points_explicit']:
+            sub_sum = sum(float(sp.get('marks') or sp.get('points') or 0) for sp in curr_q['sub_parts'])
+            if sub_sum > 0:
+                curr_q['points'] = sub_sum
+
+        if not curr_q['question_number']:
+            curr_q['question_number'] = str(len(questions) + 1)
+
+        curr_q['image_data'] = resolve_image_ref(curr_q['image_data'])
+        questions.append(curr_q)
+        curr_q = make_empty_q(current_section)
+        state = 'text'
+
+    for raw_line in lines:
+        clean = raw_line.strip()
+        if not clean or separator_re.match(clean):
+            continue
+        if clean.startswith('#'):
+            continue
+        if clean.upper() in [
+            'CLARKE INTERNATIONAL UNIVERSITY (CIU)',
+            'OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)',
+        ] or clean.upper().startswith('EXAMINATION QUESTION PAPER:') or clean.upper().startswith('TOTAL QUESTIONS:'):
+            continue
+        if any(clean.startswith(prefix) for prefix in ['Course:', 'Course Unit:', 'Lecturer:', 'Academic Year:', 'Duration:', 'Special Examination:', 'Authorized Students', 'Scheduled Start:', 'Due Date:']):
             continue
 
-        ans_match = answer_pattern.match(clean)
-        if ans_match:
-            curr_q['correct_answer'] = ans_match.group(1).upper()
-            if curr_q['question_text'] and curr_q['option_a'] and curr_q['option_b']:
-                questions.append(curr_q)
-            curr_q = {'question_text': '', 'option_a': '', 'option_b': '', 'option_c': '', 'option_d': '', 'correct_answer': ''}
+        # Check Paper-level Instructions header
+        m_paper_instr = paper_instr_re.match(clean)
+        if m_paper_instr and not questions and not seen_sections:
+            in_paper_instructions = True
+            first_inst = m_paper_instr.group(1).strip()
+            if first_inst:
+                paper_instructions_lines.append(first_inst)
+            continue
+
+        # Check Section header (SECTION A, SECTION B, SECTION C...)
+        m_sec = section_re.match(clean)
+        if m_sec:
+            in_paper_instructions = False
+            flush_current_question()
+            sec_code = (m_sec.group(1) or m_sec.group(2) or 'A').upper()
+            current_section = sec_code
+            curr_q['section'] = current_section
+            rest_title = (m_sec.group(3) or '').strip()
+            full_title = f"SECTION {sec_code}: {rest_title}" if rest_title else f"SECTION {sec_code}"
+            marks_match = re.search(r'(\d+)\s*Marks?', full_title, re.IGNORECASE)
+            sec_marks = int(marks_match.group(1)) if marks_match else (20 if sec_code == 'A' else 40)
+            if sec_code not in seen_sections:
+                sec_obj = {
+                    'code': sec_code,
+                    'title': full_title,
+                    'instructions': 'Attempt all questions in this section.' if sec_code in ['A', 'B'] else 'Attempt questions as instructed.',
+                    'total_marks': sec_marks,
+                    'compulsory': sec_code in ['A', 'B']
+                }
+                seen_sections[sec_code] = sec_obj
+                sections_config.append(sec_obj)
+            continue
+
+        # Check Section Instructions line
+        m_sec_instr = sec_instr_re.match(clean)
+        if m_sec_instr and current_section in seen_sections and not curr_q['question_text']:
+            in_paper_instructions = False
+            seen_sections[current_section]['instructions'] = m_sec_instr.group(1).strip()
+            continue
+
+        # Check explicit Question header: Q1. / Question 1 ...
+        m_q_exp = q_header_explicit_re.match(clean)
+        if m_q_exp:
+            in_paper_instructions = False
+            flush_current_question()
+            curr_q['section'] = current_section
+            curr_q['question_number'] = m_q_exp.group(1).strip()
+            rem_text = parse_inline_metadata(m_q_exp.group(2), curr_q)
+            curr_q['question_text'] = rem_text
             state = 'text'
             continue
 
-        opt_match = option_pattern.match(clean)
+        # If we are still in paper instructions (e.g. 1. Attempt ALL questions...), collect instruction lines
+        if in_paper_instructions:
+            paper_instructions_lines.append(clean)
+            continue
+
+        # Check END_QUESTION marker
+        if clean.upper() == 'END_QUESTION':
+            flush_current_question()
+            continue
+
+        # Check ANSWER: X
+        ans_match = answer_re.match(clean)
+        if ans_match:
+            curr_q['correct_answer'] = ans_match.group(1).upper()
+            curr_q['question_type'] = 'mcq'
+            flush_current_question()
+            continue
+
+        # Check MCQ Option A. / B. / C. / D.
+        opt_match = option_re.match(clean)
         if opt_match:
             letter = opt_match.group(1).upper()
             opt_text = opt_match.group(2).strip()
@@ -3570,14 +3888,139 @@ def parse_aiken_questions(raw_text):
             state = 'option'
             continue
 
+        # Check TYPE: xxx
+        m_type_line = type_line_re.match(clean)
+        if m_type_line:
+            mapped = normalize_q_type(m_type_line.group(1))
+            if mapped:
+                curr_q['question_type'] = mapped
+            continue
+
+        # Check MARKS: xx
+        m_marks_line = marks_line_re.match(clean)
+        if m_marks_line:
+            curr_q['points'] = float(m_marks_line.group(1))
+            curr_q['points_explicit'] = True
+            continue
+
+        # Check FORMULA: ...
+        m_formula = formula_line_re.match(clean)
+        if m_formula:
+            f_val = m_formula.group(1).strip()
+            curr_q['formula_data'] = (curr_q['formula_data'] + '\n' + f_val).strip() if curr_q['formula_data'] else f_val
+            curr_q['allow_student_calculation'] = True
+            continue
+
+        # Check IMAGE: ...
+        m_img = image_line_re.match(clean)
+        if m_img:
+            curr_q['image_data'] = m_img.group(1).strip()
+            continue
+
+        # Check IMAGE_CAPTION: ...
+        m_cap = caption_line_re.match(clean)
+        if m_cap:
+            curr_q['image_caption'] = m_cap.group(1).strip()
+            continue
+
+        # Check TABLE_TITLE: ... or [Table Title]
+        m_tbl_title = table_title_re.match(clean)
+        if m_tbl_title:
+            t_title = m_tbl_title.group(1).strip()
+            if not curr_q['table_data']:
+                curr_q['table_data'] = {'title': t_title, 'headers': [], 'rows': []}
+            else:
+                curr_q['table_data']['title'] = t_title
+            continue
+
+        # Check Pipe Table Row: | Col 1 | Col 2 |
+        if clean.startswith('|') and clean.endswith('|') and len(clean) > 2:
+            cells = [c.strip() for c in clean.strip('|').split('|')]
+            # Ignore markdown separator lines like | --- | --- |
+            if all(re.match(r'^[-:\s]+$', c) for c in cells if c != ''):
+                continue
+            if not curr_q['table_data']:
+                curr_q['table_data'] = {'title': 'Data Table', 'headers': cells, 'rows': []}
+            elif not curr_q['table_data'].get('headers'):
+                curr_q['table_data']['headers'] = cells
+            else:
+                curr_q['table_data']['rows'].append(cells)
+            continue
+
+        # Check Sub-parts: (a) ... [5 marks]
+        m_sub = subpart_re.match(clean)
+        if m_sub:
+            sp_label = f"({m_sub.group(1)})"
+            sp_rest = m_sub.group(2).strip()
+            sp_marks = 2.0
+            m_sp_m = re.search(r'[\[\(]\s*(\d+(?:\.\d+)?)\s*(?:marks?|pts?|points?)\s*[\]\)]\s*$', sp_rest, re.IGNORECASE)
+            if m_sp_m:
+                sp_marks = float(m_sp_m.group(1))
+                sp_rest = sp_rest[:m_sp_m.start()].strip()
+            curr_q['sub_parts'].append({
+                'label': sp_label,
+                'text': sp_rest,
+                'marks': sp_marks,
+                'points': sp_marks
+            })
+            continue
+
+        # Check MARKING GUIDE / GUIDELINES
+        m_guide = guidelines_re.match(clean)
+        if m_guide:
+            curr_q['guidelines'] = m_guide.group(1).strip()
+            continue
+
+        # Check ALLOW_STUDENT_CALCULATION / ALLOW_STUDENT_TABLE
+        m_allow_c = allow_calc_re.match(clean)
+        if m_allow_c:
+            curr_q['allow_student_calculation'] = m_allow_c.group(1).upper() in ['YES', 'TRUE', '1']
+            continue
+
+        m_allow_t = allow_table_re.match(clean)
+        if m_allow_t:
+            curr_q['allow_student_table'] = m_allow_t.group(1).upper() in ['YES', 'TRUE', '1']
+            continue
+
+        # Check numbered question start (e.g. "1. Question text")
+        m_num = q_header_numbered_re.match(clean)
+        if m_num:
+            has_existing_body = bool(
+                curr_q['option_a'] or curr_q['sub_parts'] or curr_q['formula_data'] or
+                curr_q['table_data'] or curr_q['guidelines']
+            )
+            if has_existing_body and curr_q['question_text']:
+                flush_current_question()
+            if not curr_q['question_text']:
+                curr_q['section'] = current_section
+                curr_q['question_number'] = m_num.group(1).strip()
+                curr_q['question_text'] = parse_inline_metadata(m_num.group(2), curr_q)
+                state = 'text'
+                continue
+
+        # Default: append to current question text
         if state == 'text':
-            cleaned_line = re.sub(r'^\d+[\.\)]\s*', '', clean) if not curr_q['question_text'] else clean
+            cleaned_line = parse_inline_metadata(clean, curr_q) if not curr_q['question_text'] else clean
             if curr_q['question_text']:
-                curr_q['question_text'] += ' ' + cleaned_line
+                curr_q['question_text'] += '\n' + cleaned_line
             else:
                 curr_q['question_text'] = cleaned_line
 
-    return questions
+    # Flush trailing question if any
+    flush_current_question()
+
+    return {
+        'instructions': '\n'.join(paper_instructions_lines).strip(),
+        'sections_config': sections_config,
+        'questions': questions
+    }
+
+
+def parse_aiken_questions(raw_text):
+    """
+    Backward-compatible wrapper around parse_rich_exam_txt that returns the parsed question list.
+    """
+    return parse_rich_exam_txt(raw_text)['questions']
 
 
 # 7. Exam ViewSet
@@ -3641,13 +4084,23 @@ class ExamViewSet(viewsets.ModelViewSet):
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
             assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
+            assigned_facs = get_user_assigned_faculties(user)
             qs = Exam.objects.filter(
                 models.Q(lecturer=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
                 models.Q(course__id__in=assigned_course_ids) |
-                models.Q(additional_courses__id__in=assigned_course_ids)
-            ).distinct().order_by('-created_at')
+                models.Q(additional_courses__id__in=assigned_course_ids) |
+                models.Q(timetables__lecturer=user)
+            )
+            if assigned_facs.exists():
+                qs = qs.filter(
+                    models.Q(course__faculty__in=assigned_facs) |
+                    models.Q(course_unit__course__faculty__in=assigned_facs) |
+                    models.Q(course_unit__lecturers=user) |
+                    models.Q(course__id__in=assigned_course_ids)
+                )
+            qs = qs.distinct().order_by('-created_at')
         else:
             qs = Exam.objects.all().order_by('-created_at')
 
@@ -3720,12 +4173,107 @@ class ExamViewSet(viewsets.ModelViewSet):
             _annotated_questions_count=models.Count('questions', distinct=True)
         )
 
+    def _resolve_exam_timetable(self, user, course=None, course_unit=None, timetable_id=None):
+        if timetable_id and str(timetable_id).isdigit():
+            tt = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty').filter(id=int(timetable_id)).first()
+            if tt:
+                return tt
+        qs = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty')
+        if course_unit:
+            qs_unit = qs.filter(course_unit=course_unit)
+            if user and user.role == 'lecturer':
+                tt_lec = qs_unit.filter(
+                    models.Q(lecturer=user) |
+                    models.Q(invigilator=user) |
+                    models.Q(course_unit__lecturers=user)
+                ).order_by('-exam_date').first()
+                if tt_lec:
+                    return tt_lec
+            tt_any = qs_unit.order_by('-exam_date').first()
+            if tt_any:
+                return tt_any
+        if course:
+            qs_course = qs.filter(course=course)
+            if user and user.role == 'lecturer':
+                tt_lec = qs_course.filter(
+                    models.Q(lecturer=user) |
+                    models.Q(invigilator=user) |
+                    models.Q(course_unit__lecturers=user)
+                ).order_by('-exam_date').first()
+                if tt_lec:
+                    return tt_lec
+            return qs_course.order_by('-exam_date').first()
+        return None
+
+    def _is_user_timetabled_for_slot(self, user, timetable_obj):
+        if not user or not timetable_obj:
+            return False
+        if user.role in ['admin', 'platform_coordinator']:
+            return True
+        if timetable_obj.lecturer_id == user.id or timetable_obj.invigilator_id == user.id:
+            return True
+        if timetable_obj.course_unit and timetable_obj.course_unit.lecturers.filter(id=user.id).exists():
+            return True
+        if hasattr(user, 'assigned_course_units') and timetable_obj.course_unit_id and user.assigned_course_units.filter(id=timetable_obj.course_unit_id).exists():
+            return True
+        if timetable_obj.course_id and user.assigned_courses.filter(id=timetable_obj.course_id).exists():
+            return True
+        return False
+
     def perform_create(self, serializer):
+        from datetime import datetime
+        from rest_framework.exceptions import PermissionDenied
         user = self.request.user
-        if user.role in ['faculty_admin', 'dean', 'registrar', 'dvc', 'vc']:
-            raise serializers.ValidationError({"detail": "Permission Denied: Faculty Secretaries, Deans, Academic Registrars, DVC, and VC are restricted from setting exams. Only Lecturers, Platform Coordinators and System Administrators can set exams."})
-        
+        if user.role in ['faculty_admin', 'faculty_secretary', 'dean', 'registrar', 'dvc', 'vc']:
+            raise PermissionDenied("Permission Denied: Only timetabled Lecturers and System Administrators can set examinations.")
+
+        req_data = self.request.data
+        tt_id = req_data.get('timetable') or req_data.get('timetable_id')
+        course = serializer.validated_data.get('course')
         course_unit = serializer.validated_data.get('course_unit')
+
+        timetable_obj = self._resolve_exam_timetable(user, course=course, course_unit=course_unit, timetable_id=tt_id)
+
+        # Enforce: Exams can ONLY be set by timetabled lecturers and admins
+        if user.role == 'lecturer':
+            if not timetable_obj or not self._is_user_timetabled_for_slot(user, timetable_obj):
+                raise PermissionDenied("Permission Denied: Exams can only be set by timetabled lecturers and administrators. Ensure your course unit has been scheduled on the Faculty Exam Timetable and you are the assigned lecturer.")
+
+        # Automatically pick exam details from the Exam Timetable slot when available
+        if timetable_obj:
+            if timetable_obj.course:
+                course = timetable_obj.course
+                serializer.validated_data['course'] = course
+            if timetable_obj.course_unit:
+                course_unit = timetable_obj.course_unit
+                serializer.validated_data['course_unit'] = course_unit
+            if timetable_obj.academic_year:
+                serializer.validated_data['academic_year'] = timetable_obj.academic_year
+            if timetable_obj.semester:
+                serializer.validated_data['semester'] = timetable_obj.semester
+            elif course_unit and course_unit.semester:
+                serializer.validated_data['semester'] = course_unit.semester
+            if timetable_obj.year_of_study:
+                serializer.validated_data['year_of_study'] = timetable_obj.year_of_study
+            elif course_unit and course_unit.year_of_study:
+                serializer.validated_data['year_of_study'] = course_unit.year_of_study
+
+            if timetable_obj.exam_date and timetable_obj.start_time and timetable_obj.end_time:
+                tz = timezone.get_current_timezone()
+                dt_start = timezone.make_aware(datetime.combine(timetable_obj.exam_date, timetable_obj.start_time), tz)
+                dt_end = timezone.make_aware(datetime.combine(timetable_obj.exam_date, timetable_obj.end_time), tz)
+                serializer.validated_data['scheduled_start'] = dt_start
+                serializer.validated_data['due_date'] = dt_end
+                calc_duration = int((dt_end - dt_start).total_seconds() // 60)
+                if calc_duration > 0:
+                    serializer.validated_data['duration_minutes'] = calc_duration
+
+        if not course and course_unit and course_unit.course:
+            course = course_unit.course
+            serializer.validated_data['course'] = course
+        if not course:
+            raise serializers.ValidationError({"course": "A valid course or exam timetable slot is required to create an examination."})
+
         year_of_study = serializer.validated_data.get('year_of_study', 0)
         semester = serializer.validated_data.get('semester', 0)
         scheduled_start = serializer.validated_data.get('scheduled_start')
@@ -3733,54 +4281,47 @@ class ExamViewSet(viewsets.ModelViewSet):
         now = timezone.now()
         min_allowed = now - timezone.timedelta(minutes=5)
 
-        if scheduled_start and scheduled_start < min_allowed:
-            raise serializers.ValidationError({"scheduled_start": "Exam start date and time cannot be in the past. Please select the current or a future Ugandan time (EAT)."})
-        if due_date and due_date < min_allowed:
-            raise serializers.ValidationError({"due_date": "Exam stop date and time cannot be in the past. Please select the current or a future Ugandan time (EAT)."})
+        if not timetable_obj:
+            if scheduled_start and scheduled_start < min_allowed:
+                raise serializers.ValidationError({"scheduled_start": "Exam start date and time cannot be in the past. Please select the current or a future Ugandan time (EAT)."})
+            if due_date and due_date < min_allowed:
+                raise serializers.ValidationError({"due_date": "Exam stop date and time cannot be in the past. Please select the current or a future Ugandan time (EAT)."})
         if scheduled_start and due_date and due_date <= scheduled_start:
             raise serializers.ValidationError({"due_date": "Exam stop time must be strictly after the start time."})
 
-        # Only System Admin or Platform Coordinator can set an exam for All Course Units & All Years (Year 0)
         if user.role not in ['admin', 'platform_coordinator'] and year_of_study == 0 and not course_unit:
             raise serializers.ValidationError({"detail": "Permission Denied: Only System Administrators and Platform Coordinators can set exams for All Course Units & All Years (Year 0). Please select an assigned course unit and specific year of study."})
-        
+
         if course_unit:
             if year_of_study == 0 or 'year_of_study' not in serializer.validated_data:
                 serializer.validated_data['year_of_study'] = course_unit.year_of_study
             if semester == 0 or 'semester' not in serializer.validated_data:
                 serializer.validated_data['semester'] = course_unit.semester
             title = serializer.validated_data.get('title', '').strip()
+            if not title and timetable_obj:
+                title = timetable_obj.title
             if course_unit.name and not title.lower().endswith(course_unit.name.lower()) and course_unit.name.lower() not in title.lower():
-                serializer.validated_data['title'] = f"{title} - {course_unit.name}"
+                serializer.validated_data['title'] = f"{title} - {course_unit.name}" if title else course_unit.name
 
-        if user.role == 'lecturer':
-            course = serializer.validated_data.get('course')
-            assigned_facs = get_user_assigned_faculties(user)
-            is_assigned = False
-            if course_unit and course_unit.lecturers.filter(id=user.id).exists():
-                is_assigned = True
-            elif course and course.units.filter(lecturers=user).exists():
-                is_assigned = True
-            elif course_unit and course_unit.course and course_unit.course.faculty in assigned_facs:
-                is_assigned = True
-            elif course and course.faculty in assigned_facs:
-                is_assigned = True
-            elif course and user.assigned_courses.filter(id=course.id).exists():
-                is_assigned = True
-            elif course_unit and course_unit.course and user.assigned_courses.filter(id=course_unit.course.id).exists():
-                is_assigned = True
+        # Save as DRAFT upon confirmed creation until explicitly published by author
+        target_lecturer = user
+        if user.role in ['admin', 'platform_coordinator'] and timetable_obj and timetable_obj.lecturer:
+            req_lec_id = req_data.get('lecturer')
+            if req_lec_id and str(req_lec_id).isdigit():
+                lec_u = User.objects.filter(id=int(req_lec_id)).first()
+                if lec_u:
+                    target_lecturer = lec_u
 
-            if not is_assigned:
-                raise serializers.ValidationError({"detail": "Permission Denied: You can only set exams for course units within your assigned faculties or assigned course units."})
-            
-            # Validate additional course units
-            add_units = serializer.validated_data.get('additional_course_units', [])
-            for u in add_units:
-                if not (u.lecturers.filter(id=user.id).exists() or (u.course and u.course.faculty in assigned_facs) or (u.course and user.assigned_courses.filter(id=u.course.id).exists())):
-                    raise serializers.ValidationError({"additional_course_units": f"Permission Denied: Course unit {u.code} does not belong to any of your assigned faculties or courses."})
-
-        exam = serializer.save(lecturer=user)
-        log_system_event(user, f"Exam Created: {exam.title} ({exam.course.code})", level="INFO")
+        exam = serializer.save(
+            lecturer=target_lecturer,
+            is_published=False,
+            is_active=False,
+            is_approved_by_dean=False
+        )
+        if timetable_obj and timetable_obj.exam_id != exam.id:
+            timetable_obj.exam = exam
+            timetable_obj.save(update_fields=['exam'])
+        log_system_event(user, f"Exam Created (Draft): {exam.title} ({exam.course.code})", level="INFO")
 
     def perform_update(self, serializer):
         user = self.request.user
@@ -3963,14 +4504,47 @@ class ExamViewSet(viewsets.ModelViewSet):
             'students': students_list
         })
 
-    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsFacultyAdmin])
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsDean | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin])
     def approve_exam(self, request, pk=None):
         exam = self.get_object()
-        exam.is_approved_by_dean = not exam.is_approved_by_dean
-        exam.save()
+        user = request.user
+
+        # Scope check for Dean / Faculty Admin
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            exam_fac = exam.course.faculty if exam.course else (exam.course_unit.course.faculty if exam.course_unit and exam.course_unit.course else None)
+            if exam_fac and exam_fac not in assigned_facs:
+                return Response({'detail': 'Permission Denied: You can only approve examinations belonging to your respective faculty.'}, status=status.HTTP_403_FORBIDDEN)
+
+        target_approval = not exam.is_approved_by_dean
+        if 'is_approved_by_dean' in request.data:
+            target_approval = bool(request.data.get('is_approved_by_dean'))
+
+        # Require exam to be published by author before Dean approval
+        if target_approval and not (exam.is_published or exam.is_active):
+            return Response({
+                'detail': 'Cannot approve a draft examination. The examination must first be published by its author before Faculty Dean approval.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        exam.is_approved_by_dean = target_approval
+        if target_approval:
+            exam.approved_by = user
+            exam.approved_at = timezone.now()
+        else:
+            exam.approved_by = None
+            exam.approved_at = None
+        exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at'])
+        log_system_event(
+            user,
+            "EXAM_DEAN_APPROVAL_UPDATED",
+            level="AUDIT",
+            details=f"Exam '{exam.title}' ({exam.course.code}) approval set to {exam.is_approved_by_dean} by {user.username} ({user.role})."
+        )
         return Response({
-            'detail': f"Exam approval status updated to: {'APPROVED' if exam.is_approved_by_dean else 'PENDING'}",
-            'is_approved_by_dean': exam.is_approved_by_dean
+            'detail': f"Exam approval status updated to: {'APPROVED BY DEAN' if exam.is_approved_by_dean else 'PENDING APPROVAL'}",
+            'is_approved_by_dean': exam.is_approved_by_dean,
+            'approved_by_name': (user.get_full_name() or user.username) if exam.is_approved_by_dean else None,
+            'approved_at': exam.approved_at
         })
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsRegistrar | IsAdmin | IsLecturer | IsFacultyAdmin | IsDean])
@@ -3997,7 +4571,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         user = request.user
 
         if request.method == 'GET':
-            questions = exam.questions.all()
+            questions = exam.questions.all().order_by('section', 'order_index', 'id')
             if user.role == 'student':
                 serializer = QuestionStudentSerializer(questions, many=True)
             else:
@@ -4005,73 +4579,183 @@ class ExamViewSet(viewsets.ModelViewSet):
             return Response(serializer.data)
 
         elif request.method == 'POST':
-            if user.role not in ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin']:
-                return Response({'detail': 'Only lecturers or staff can add questions.'}, status=status.HTTP_403_FORBIDDEN)
+            if user.role not in ['lecturer', 'admin', 'platform_coordinator']:
+                return Response({'detail': 'Only timetabled lecturers or administrators can add questions.'}, status=status.HTTP_403_FORBIDDEN)
             if user.role == 'lecturer':
-                if exam.lecturer != user:
-                    return Response({'detail': 'Permission Denied: You can only add questions to your own created exams.'}, status=status.HTTP_403_FORBIDDEN)
+                is_owner = (exam.lecturer == user) or (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+                if not is_owner:
+                    return Response({'detail': 'Permission Denied: You can only add questions to your own timetabled exams.'}, status=status.HTTP_403_FORBIDDEN)
                 if exam.is_approved_by_dean:
                     return Response({'detail': 'Permission Denied: Approved exams cannot be modified by the lecturer.'}, status=status.HTTP_403_FORBIDDEN)
             
-            data = request.data.copy()
+            data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
             data['exam'] = exam.id
             serializer = QuestionLecturerSerializer(data=data)
             serializer.is_valid(raise_exception=True)
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=['post', 'patch'], url_path='save_paper_config', permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
+    def save_paper_config(self, request, pk=None):
+        exam = self.get_object()
+        user = request.user
+        if user.role == 'lecturer':
+            is_owner = (exam.lecturer == user) or (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+            if not is_owner:
+                return Response({'detail': 'Permission Denied: You can only configure your own timetabled exams.'}, status=status.HTTP_403_FORBIDDEN)
+            if exam.is_approved_by_dean:
+                return Response({'detail': 'Permission Denied: Approved exams cannot be modified unless approval is revoked.'}, status=status.HTTP_403_FORBIDDEN)
+
+        update_fields = []
+        if 'instructions' in request.data:
+            exam.instructions = request.data.get('instructions') or ''
+            update_fields.append('instructions')
+        if 'sections_config' in request.data:
+            sc = request.data.get('sections_config')
+            if isinstance(sc, list):
+                exam.sections_config = sc
+                update_fields.append('sections_config')
+        if 'title' in request.data and (request.data.get('title') or '').strip():
+            exam.title = request.data.get('title').strip()
+            update_fields.append('title')
+        if update_fields:
+            exam.save(update_fields=update_fields)
+        return Response(ExamSerializer(exam, context={'request': request}).data)
+
+    def _extract_uploaded_image_map(self, request):
+        import base64
+        import json
+        import mimetypes
+        image_map = {}
+        raw_map = request.data.get('image_map')
+        if raw_map:
+            if isinstance(raw_map, dict):
+                image_map.update(raw_map)
+            elif isinstance(raw_map, str):
+                try:
+                    parsed_m = json.loads(raw_map)
+                    if isinstance(parsed_m, dict):
+                        image_map.update(parsed_m)
+                except Exception:
+                    pass
+        if hasattr(request, 'FILES'):
+            for f in request.FILES.getlist('images'):
+                try:
+                    mime, _ = mimetypes.guess_type(f.name)
+                    mime = mime or getattr(f, 'content_type', None) or 'image/png'
+                    b64 = base64.b64encode(f.read()).decode('ascii')
+                    image_map[f.name] = f"data:{mime};base64,{b64}"
+                except Exception:
+                    pass
+        return image_map
+
+    @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
+    def sample_txt_template(self, request):
+        response = HttpResponse(SAMPLE_EXAM_QUESTION_PAPER_TEMPLATE, content_type='text/plain; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="CIU_Sample_Question_Paper_Template.txt"'
+        return response
+
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
     def import_txt_questions(self, request, pk=None):
         exam = self.get_object()
         if request.user.role == 'lecturer':
-            if exam.lecturer != request.user:
+            is_owner = (exam.lecturer == request.user) or (exam.course_unit and exam.course_unit.lecturers.filter(id=request.user.id).exists())
+            if not is_owner:
                 return Response({'detail': 'Permission Denied: You can only import questions into exams that you created.'}, status=status.HTTP_403_FORBIDDEN)
             if exam.is_approved_by_dean:
                 return Response({'detail': 'Permission Denied: Approved exams cannot be modified by the lecturer.'}, status=status.HTTP_403_FORBIDDEN)
 
         txt_file = request.FILES.get('file') or request.FILES.get('txt_file')
-        txt_content = request.data.get('content') or request.data.get('text') or ''
+        txt_content = request.data.get('txt_text') or request.data.get('content') or request.data.get('text') or ''
 
         if txt_file:
             txt_content = txt_file.read().decode('utf-8-sig', errors='ignore')
 
         if not txt_content.strip():
-            return Response({'detail': 'Please provide a .txt file or paste Aiken question text.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': 'Please provide a .txt file or paste formatted question paper text.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        parsed_questions = parse_aiken_questions(txt_content)
+        image_map = self._extract_uploaded_image_map(request)
+        parsed_paper = parse_rich_exam_txt(txt_content, image_map=image_map)
+        parsed_questions = parsed_paper['questions']
         if not parsed_questions:
-            return Response({'detail': 'No valid Aiken-format questions were found in the text file. Please ensure format: Question text, A. option, B. option, ANSWER: X.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': 'No valid questions were found in the text file. Please use the CIU Question Paper .TXT Template or Aiken format.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        exam_updated_fields = []
+        if parsed_paper.get('instructions'):
+            exam.instructions = parsed_paper['instructions']
+            exam_updated_fields.append('instructions')
+        if parsed_paper.get('sections_config'):
+            existing_secs = list(exam.sections_config or [])
+            existing_codes = {str(s.get('code', '')).upper() for s in existing_secs if isinstance(s, dict)}
+            for new_sec in parsed_paper['sections_config']:
+                c_upper = str(new_sec.get('code', '')).upper()
+                if c_upper not in existing_codes:
+                    existing_secs.append(new_sec)
+                    existing_codes.add(c_upper)
+                else:
+                    for idx_s, es in enumerate(existing_secs):
+                        if isinstance(es, dict) and str(es.get('code', '')).upper() == c_upper:
+                            existing_secs[idx_s] = new_sec
+                            break
+            exam.sections_config = existing_secs
+            exam_updated_fields.append('sections_config')
+        if exam_updated_fields:
+            exam.save(update_fields=exam_updated_fields)
+
+        existing_count = exam.questions.count()
         created_objs = []
-        for q in parsed_questions:
+        for idx, q in enumerate(parsed_questions, start=1):
+            q_type = q.get('question_type') or 'mcq'
             created_objs.append(Question(
                 exam=exam,
+                section=(q.get('section') or 'A').upper(),
+                question_number=q.get('question_number') or str(existing_count + idx),
+                question_type=q_type,
                 question_text=q['question_text'],
-                option_a=q['option_a'],
-                option_b=q['option_b'],
-                option_c=q['option_c'] or 'N/A',
-                option_d=q['option_d'] or 'N/A',
-                correct_option=q['correct_answer']
+                points=float(q.get('points') or 1.0),
+                guidelines=q.get('guidelines') or '',
+                option_a=q.get('option_a') or '',
+                option_b=q.get('option_b') or '',
+                option_c=(q.get('option_c') or 'N/A') if q_type == 'mcq' else (q.get('option_c') or ''),
+                option_d=(q.get('option_d') or 'N/A') if q_type == 'mcq' else (q.get('option_d') or ''),
+                correct_option=(q.get('correct_answer') or 'A') if q_type == 'mcq' else '',
+                sub_parts=q.get('sub_parts') or [],
+                table_data=q.get('table_data') or {},
+                image_data=q.get('image_data') or '',
+                image_caption=q.get('image_caption') or '',
+                formula_data=q.get('formula_data') or '',
+                allow_student_calculation=bool(q.get('allow_student_calculation') or q_type == 'calculation'),
+                allow_student_table=bool(q.get('allow_student_table') or q_type == 'tabular'),
+                order_index=existing_count + idx
             ))
         Question.objects.bulk_create(created_objs)
 
-        msg = f"Successfully translated & imported {len(created_objs)} questions from text file into exam '{exam.title}'."
+        secs_imported = sorted({obj.section for obj in created_objs})
+        msg = f"Successfully translated & imported {len(created_objs)} questions across Section(s) {', '.join(secs_imported)} into exam '{exam.title}'."
         log_system_event(request.user, "EXAM_TXT_QUESTIONS_IMPORTED", level="INFO", details=msg)
         return Response({
             'detail': msg,
             'count': len(created_objs),
-            'questions': QuestionLecturerSerializer(created_objs, many=True).data
+            'questions_imported': len(created_objs),
+            'sections_imported': secs_imported,
+            'instructions': exam.instructions,
+            'sections_config': exam.sections_config,
+            'questions': QuestionLecturerSerializer(exam.questions.all().order_by('section', 'order_index', 'id'), many=True).data
         })
 
     @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
     def create_from_txt(self, request):
+        from datetime import datetime
         txt_file = request.FILES.get('file') or request.FILES.get('txt_file')
-        txt_content = request.data.get('content') or request.data.get('text') or ''
+        txt_content = request.data.get('txt_text') or request.data.get('content') or request.data.get('text') or ''
         title = request.data.get('title') or 'New Examination Paper'
         course_id = request.data.get('course') or request.data.get('course_id')
         course_unit_id = request.data.get('course_unit') or request.data.get('course_unit_id')
+        tt_id = request.data.get('timetable') or request.data.get('timetable_id')
         duration_minutes = int(request.data.get('duration_minutes', 60))
         year_of_study = int(request.data.get('year_of_study', 0))
+        semester = int(request.data.get('semester', 1))
+        academic_year = request.data.get('academic_year') or '2026/2027'
         scheduled_start = request.data.get('scheduled_start') or None
         due_date = request.data.get('due_date') or None
 
@@ -4079,25 +4763,56 @@ class ExamViewSet(viewsets.ModelViewSet):
             txt_content = txt_file.read().decode('utf-8-sig', errors='ignore')
 
         if not txt_content.strip():
-            return Response({'detail': 'Please upload a .txt file or paste Aiken question text.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': 'Please upload a .txt file or paste formatted question paper text.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        parsed_questions = parse_aiken_questions(txt_content)
+        image_map = self._extract_uploaded_image_map(request)
+        parsed_paper = parse_rich_exam_txt(txt_content, image_map=image_map)
+        parsed_questions = parsed_paper['questions']
         if not parsed_questions:
-            return Response({'detail': 'No valid Aiken-format questions were found in the text file.'}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'detail': 'No valid questions were found in the text file. Please use the CIU Question Paper .TXT Template or Aiken format.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        course = None
-        if course_id:
-            course = Course.objects.filter(id=course_id).first()
-        elif course_unit_id:
-            cu = CourseUnit.objects.filter(id=course_unit_id).first()
-            if cu:
-                course = cu.course
+        course = Course.objects.filter(id=course_id).first() if course_id else None
+        course_unit = CourseUnit.objects.filter(id=course_unit_id).first() if course_unit_id else None
+        if not course and course_unit:
+            course = course_unit.course
+
+        timetable_obj = self._resolve_exam_timetable(request.user, course=course, course_unit=course_unit, timetable_id=tt_id)
+        if request.user.role == 'lecturer':
+            if not timetable_obj or not self._is_user_timetabled_for_slot(request.user, timetable_obj):
+                return Response({'detail': 'Permission Denied: Exams can only be set by timetabled lecturers and administrators.'}, status=status.HTTP_403_FORBIDDEN)
+
+        if timetable_obj:
+            course = timetable_obj.course or course
+            course_unit = timetable_obj.course_unit or course_unit
+            academic_year = timetable_obj.academic_year or academic_year
+            semester = timetable_obj.semester or (course_unit.semester if course_unit else semester)
+            year_of_study = timetable_obj.year_of_study or (course_unit.year_of_study if course_unit else year_of_study)
+            if timetable_obj.exam_date and timetable_obj.start_time and timetable_obj.end_time:
+                tz = timezone.get_current_timezone()
+                dt_start = timezone.make_aware(datetime.combine(timetable_obj.exam_date, timetable_obj.start_time), tz)
+                dt_end = timezone.make_aware(datetime.combine(timetable_obj.exam_date, timetable_obj.end_time), tz)
+                scheduled_start = dt_start
+                due_date = dt_end
+                calc_dur = int((dt_end - dt_start).total_seconds() // 60)
+                if calc_dur > 0:
+                    duration_minutes = calc_dur
+
         if not course:
             course = Course.objects.first()
 
-        course_unit = CourseUnit.objects.filter(id=course_unit_id).first() if course_unit_id else None
         if course_unit and course_unit.name and course_unit.name.lower() not in title.lower():
             title = f"{title} - {course_unit.name}"
+
+        default_sections = parsed_paper.get('sections_config') or [
+            {'code': 'A', 'title': 'SECTION A: Multiple Choice Questions (20 Marks)', 'instructions': 'Attempt ALL questions in this section.', 'total_marks': 20, 'compulsory': True},
+            {'code': 'B', 'title': 'SECTION B: Calculations, Diagrams & Tabular Data (40 Marks)', 'instructions': 'Attempt ALL questions in this section. Show all formulas and workings.', 'total_marks': 40, 'compulsory': True},
+            {'code': 'C', 'title': 'SECTION C: Structured Case Scenarios & Essays (40 Marks)', 'instructions': 'Answer ANY TWO (2) questions from this section.', 'total_marks': 40, 'compulsory': False},
+        ]
+        default_instructions = parsed_paper.get('instructions') or (
+            "1. Read all instructions carefully before answering.\n"
+            "2. Write clear, legible responses and show all calculation steps where applicable.\n"
+            "3. Observe the compulsory and optional question rules indicated for each section."
+        )
 
         exam = Exam.objects.create(
             course=course,
@@ -4106,53 +4821,89 @@ class ExamViewSet(viewsets.ModelViewSet):
             title=title,
             duration_minutes=duration_minutes,
             year_of_study=year_of_study,
+            semester=semester,
+            academic_year=academic_year,
             scheduled_start=scheduled_start,
             due_date=due_date,
+            instructions=default_instructions,
+            sections_config=default_sections,
             is_active=False,
-            is_published=False
+            is_published=False,
+            is_approved_by_dean=False
         )
+        if timetable_obj and timetable_obj.exam_id != exam.id:
+            timetable_obj.exam = exam
+            timetable_obj.save(update_fields=['exam'])
 
         created_objs = []
-        for q in parsed_questions:
+        for idx, q in enumerate(parsed_questions, start=1):
+            q_type = q.get('question_type') or 'mcq'
             created_objs.append(Question(
                 exam=exam,
+                section=(q.get('section') or 'A').upper(),
+                question_number=q.get('question_number') or str(idx),
+                question_type=q_type,
                 question_text=q['question_text'],
-                option_a=q['option_a'],
-                option_b=q['option_b'],
-                option_c=q['option_c'] or 'N/A',
-                option_d=q['option_d'] or 'N/A',
-                correct_option=q['correct_answer']
+                points=float(q.get('points') or 1.0),
+                guidelines=q.get('guidelines') or '',
+                option_a=q.get('option_a') or '',
+                option_b=q.get('option_b') or '',
+                option_c=(q.get('option_c') or 'N/A') if q_type == 'mcq' else (q.get('option_c') or ''),
+                option_d=(q.get('option_d') or 'N/A') if q_type == 'mcq' else (q.get('option_d') or ''),
+                correct_option=(q.get('correct_answer') or 'A') if q_type == 'mcq' else '',
+                sub_parts=q.get('sub_parts') or [],
+                table_data=q.get('table_data') or {},
+                image_data=q.get('image_data') or '',
+                image_caption=q.get('image_caption') or '',
+                formula_data=q.get('formula_data') or '',
+                allow_student_calculation=bool(q.get('allow_student_calculation') or q_type == 'calculation'),
+                allow_student_table=bool(q.get('allow_student_table') or q_type == 'tabular'),
+                order_index=idx
             ))
         Question.objects.bulk_create(created_objs)
 
-        msg = f"Successfully created exam '{exam.title}' with {len(created_objs)} questions translated from text file!"
+        secs_imported = sorted({obj.section for obj in created_objs})
+        msg = f"Successfully created draft exam '{exam.title}' with {len(created_objs)} questions across Section(s) {', '.join(secs_imported)}!"
         log_system_event(request.user, "EXAM_CREATED_FROM_TXT", level="INFO", details=msg)
         return Response({
             'detail': msg,
             'exam': ExamSerializer(exam).data,
-            'questions_count': len(created_objs)
+            'questions_count': len(created_objs),
+            'sections_imported': secs_imported
         }, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator])
     def publish(self, request, pk=None):
         exam = self.get_object()
         user = request.user
-        if user.role == 'lecturer' and exam.lecturer != user:
-            raise serializers.ValidationError({"detail": "Permission Denied: Only the lecturer who set the exam can publish or unpublish it."})
-        exam.is_active = not exam.is_active
-        exam.is_published = exam.is_active
+        if user.role == 'lecturer':
+            is_owner = (exam.lecturer == user) or (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+            if not is_owner:
+                raise serializers.ValidationError({"detail": "Permission Denied: Only the lecturer who set the exam can publish or unpublish it."})
+        current_pub = bool(exam.is_published or exam.is_active)
+        if 'is_published' in request.data:
+            new_pub = bool(request.data.get('is_published'))
+        else:
+            new_pub = not current_pub
+        exam.is_published = new_pub
+        exam.is_active = new_pub
+        if not new_pub:
+            exam.is_approved_by_dean = False
+            exam.approved_by = None
+            exam.approved_at = None
         exam.save()
         log_system_event(user, f"Exam Publication Status set to {exam.is_published} for {exam.title}", level="INFO")
         return Response({
-            'detail': f"Exam publication status set to {'PUBLISHED' if exam.is_published else 'DRAFT'}.",
+            'detail': f"Exam publication status set to {'PUBLISHED (Ready for Faculty Dean Approval)' if exam.is_published else 'DRAFT'}.",
             'is_published': exam.is_published,
-            'is_active': exam.is_active
+            'is_active': exam.is_active,
+            'is_approved_by_dean': exam.is_approved_by_dean
         })
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsDean])
     def preview_scorecard(self, request, pk=None):
         exam = self.get_object()
-        questions = exam.questions.all()
+        questions = exam.questions.all().order_by('section', 'order_index', 'id')
         questions_data = QuestionLecturerSerializer(questions, many=True).data
         return Response({
             'id': exam.id,
@@ -4161,14 +4912,20 @@ class ExamViewSet(viewsets.ModelViewSet):
             'course_name': exam.course.name,
             'course_unit_code': exam.course_unit.code if exam.course_unit else None,
             'course_unit_name': exam.course_unit.name if exam.course_unit else None,
+            'academic_year': exam.academic_year,
+            'semester': exam.semester,
             'lecturer': exam.lecturer_id,
             'lecturer_name': exam.lecturer.get_full_name() or exam.lecturer.username,
             'duration_minutes': exam.duration_minutes,
             'scheduled_start': exam.scheduled_start,
             'due_date': exam.due_date,
             'year_of_study': exam.year_of_study,
+            'instructions': exam.instructions,
+            'sections_config': exam.sections_config,
             'is_published': exam.is_published or exam.is_active,
             'is_approved_by_dean': exam.is_approved_by_dean,
+            'approved_by_name': (exam.approved_by.get_full_name() or exam.approved_by.username) if exam.approved_by else None,
+            'approved_at': exam.approved_at,
             'is_results_released': exam.is_results_released,
             'total_questions': questions.count(),
             'pass_percentage': 50.0,
@@ -4202,22 +4959,75 @@ class ExamViewSet(viewsets.ModelViewSet):
         lines.append(f"Due Date: {exam.due_date.strftime('%Y-%m-%d %H:%M EAT') if exam.due_date else 'Not set'}")
         lines.append("=" * 80)
         lines.append("")
-        
-        questions = exam.questions.all().order_by('id')
+        if exam.instructions:
+            lines.append("CANDIDATE INSTRUCTIONS:")
+            lines.append(exam.instructions.strip())
+            lines.append("-" * 80)
+            lines.append("")
+
+        questions = exam.questions.all().order_by('section', 'order_index', 'id')
         lines.append(f"TOTAL QUESTIONS: {questions.count()}")
         lines.append("")
-        
+
+        sections_map = {str(s.get('code') or s.get('id') or '').upper(): s for s in (exam.sections_config or []) if isinstance(s, dict)}
+        current_sec = None
+
         for idx, q in enumerate(questions, start=1):
-            lines.append(f"{idx}. {q.question_text.strip()}")
-            if q.option_a:
-                lines.append(f"A. {q.option_a.strip()}")
-            if q.option_b:
-                lines.append(f"B. {q.option_b.strip()}")
-            if q.option_c:
-                lines.append(f"C. {q.option_c.strip()}")
-            if q.option_d:
-                lines.append(f"D. {q.option_d.strip()}")
-            lines.append(f"ANSWER: {q.correct_option}")
+            sec_id = (q.section or 'A').upper()
+            if sec_id != current_sec:
+                current_sec = sec_id
+                sec_info = sections_map.get(sec_id, {})
+                sec_title = sec_info.get('title') or f"SECTION {sec_id}"
+                if not sec_title.upper().startswith(f"SECTION {sec_id}"):
+                    sec_title = f"SECTION {sec_id}: {sec_title}"
+                sec_inst = sec_info.get('instructions') or ""
+                lines.append("=" * 80)
+                lines.append(f"{sec_title}")
+                if sec_inst:
+                    lines.append(f"SECTION INSTRUCTIONS: {sec_inst}")
+                lines.append("=" * 80)
+                lines.append("")
+
+            q_num_label = q.question_number or str(idx)
+            lines.append(f"Q{q_num_label}. [TYPE: {q.question_type}] [MARKS: {q.points}] {q.question_text.strip()}")
+            if q.formula_data:
+                lines.append(f"FORMULA: {q.formula_data.strip()}")
+            if q.image_data:
+                lines.append(f"IMAGE: {q.image_data.strip()}")
+            if q.image_caption:
+                lines.append(f"IMAGE_CAPTION: {q.image_caption.strip()}")
+            if q.table_data and isinstance(q.table_data, dict):
+                t_title = q.table_data.get('title') or 'Data Table'
+                lines.append(f"TABLE_TITLE: {t_title}")
+                headers = q.table_data.get('headers') or []
+                if headers:
+                    lines.append("| " + " | ".join(str(h) for h in headers) + " |")
+                for row in (q.table_data.get('rows') or []):
+                    if isinstance(row, list):
+                        lines.append("| " + " | ".join(str(c) for c in row) + " |")
+            if q.sub_parts and isinstance(q.sub_parts, list):
+                for sp in q.sub_parts:
+                    if isinstance(sp, dict):
+                        raw_lbl = str(sp.get('label', 'a')).strip()
+                        lbl = raw_lbl if raw_lbl.startswith('(') else f"({raw_lbl})"
+                        pts_val = sp.get('marks') if sp.get('marks') is not None else sp.get('points', 0)
+                        lines.append(f"{lbl} {sp.get('text', '')} [{pts_val} marks]")
+            if q.allow_student_calculation:
+                lines.append("ALLOW_STUDENT_CALCULATION: YES")
+            if q.allow_student_table:
+                lines.append("ALLOW_STUDENT_TABLE: YES")
+            if q.question_type == 'mcq':
+                if q.option_a:
+                    lines.append(f"A. {q.option_a.strip()}")
+                if q.option_b:
+                    lines.append(f"B. {q.option_b.strip()}")
+                if q.option_c:
+                    lines.append(f"C. {q.option_c.strip()}")
+                if q.option_d:
+                    lines.append(f"D. {q.option_d.strip()}")
+                lines.append(f"ANSWER: {q.correct_option}")
+            elif q.guidelines:
+                lines.append(f"MARKING GUIDE: {q.guidelines.strip()}")
             lines.append("")
             
         content = "\n".join(lines)
@@ -4415,7 +5225,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 for q in exam_questions:
                     q_pts = float(q.points or 1.0)
                     total_pts += q_pts
-                    if q.question_type == 'structured':
+                    if q.question_type != 'mcq':
                         has_structured = True
                     else:
                         ans = answers.get(str(q.id))
@@ -4541,7 +5351,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         for q in exam_questions:
             q_pts = float(q.points or 1.0)
             total_pts += q_pts
-            if q.question_type == 'structured':
+            if q.question_type != 'mcq':
                 has_structured = True
             else:
                 student_choice = merged_answers.get(str(q.id))
@@ -4607,7 +5417,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 'questions': []
             }, status=status.HTTP_200_OK)
 
-        questions = attempt.exam.questions.all()
+        questions = attempt.exam.questions.all().order_by('section', 'order_index', 'id')
         q_serializer = QuestionLecturerSerializer(questions, many=True)
 
         return Response({
@@ -4644,7 +5454,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         for q in exam_questions:
             q_pts = float(q.points or 1.0)
             total_pts += q_pts
-            if q.question_type == 'structured':
+            if q.question_type != 'mcq':
                 q_grade_info = current_grades.get(str(q.id))
                 if isinstance(q_grade_info, dict):
                     awarded = float(q_grade_info.get('points_awarded', 0) or 0)
@@ -4877,8 +5687,9 @@ class TestViewSet(viewsets.ModelViewSet):
                 if not (u.lecturers.filter(id=user.id).exists() or (u.course and u.course.faculty in assigned_facs) or (u.course and user.assigned_courses.filter(id=u.course.id).exists())):
                     raise serializers.ValidationError({"additional_course_units": f"Permission Denied: Course unit {u.code} does not belong to any of your assigned faculties or courses."})
 
-        test = serializer.save(lecturer=user)
-        log_system_event(user, f"Test Created: {test.title} ({test.course.code})", level="INFO")
+        # Save test as DRAFT upon confirmed creation until published by author
+        test = serializer.save(lecturer=user, is_published=False)
+        log_system_event(user, f"Test Created (Draft): {test.title} ({test.course.code})", level="INFO")
 
     def perform_update(self, serializer):
         user = self.request.user
@@ -6915,22 +7726,24 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
 
 # 15. Exam Timetable ViewSet
 class ExamTimetableViewSet(viewsets.ModelViewSet):
-    queryset = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('exam_date', 'start_time')
+    queryset = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers').all().order_by('exam_date', 'start_time')
     serializer_class = ExamTimetableSerializer
 
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), (IsRegistrar | IsAdmin)()]
+        return [permissions.IsAuthenticated(), (IsFacultyAdmin | IsRegistrar | IsAdmin | IsPlatformCoordinator)()]
 
     def get_queryset(self):
         user = self.request.user
-        qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer').all().order_by('exam_date', 'start_time')
+        qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers').all().order_by('exam_date', 'start_time')
         if not user or not user.is_authenticated:
             return qs.none()
 
         course_id = self.request.query_params.get('course')
         course_code = self.request.query_params.get('course_code')
+        faculty_param = self.request.query_params.get('faculty')
+        course_unit_param = self.request.query_params.get('course_unit')
 
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
@@ -6942,34 +7755,96 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(course__code__iexact=course_code)
             return qs
 
-        if course_id:
-            qs = qs.filter(course_id=course_id)
-        if course_code:
-            qs = qs.filter(course__code__iexact=course_code)
-
-        elif user.role == 'dean':
-            dean_faculty = user.faculty or (user.managed_faculties.first() if hasattr(user, 'managed_faculties') else None)
-            if dean_faculty:
-                return qs.filter(models.Q(faculty=dean_faculty) | models.Q(course__faculty=dean_faculty)).distinct()
-        elif user.role == 'faculty_admin':
-            sec_faculty = user.faculty or (user.administered_faculties.first() if hasattr(user, 'administered_faculties') else None)
-            if sec_faculty:
-                return qs.filter(models.Q(faculty=sec_faculty) | models.Q(course__faculty=sec_faculty)).distinct()
-
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            qs = qs.filter(models.Q(faculty__in=assigned_facs) | models.Q(course__faculty__in=assigned_facs)).distinct()
         elif user.role == 'lecturer':
             assigned_units = CourseUnit.objects.filter(lecturers=user)
-            assigned_courses = Course.objects.filter(units__in=assigned_units).distinct()
-            return qs.filter(models.Q(invigilator=user) | models.Q(course_unit__in=assigned_units) | models.Q(course__in=assigned_courses)).distinct()
+            assigned_courses = Course.objects.filter(
+                models.Q(units__in=assigned_units) |
+                models.Q(id__in=user.assigned_courses.values_list('id', flat=True))
+            ).distinct()
+            qs = qs.filter(
+                models.Q(lecturer=user) |
+                models.Q(invigilator=user) |
+                models.Q(course_unit__in=assigned_units) |
+                models.Q(course__in=assigned_courses)
+            ).distinct()
+
+        if course_id and str(course_id).strip() and str(course_id).strip() != 'All':
+            if str(course_id).isdigit():
+                qs = qs.filter(course_id=int(course_id))
+            else:
+                qs = qs.filter(course__code__iexact=str(course_id).strip())
+        if course_code:
+            qs = qs.filter(course__code__iexact=course_code)
+        if course_unit_param and str(course_unit_param).isdigit():
+            qs = qs.filter(course_unit_id=int(course_unit_param))
+        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
+            if str(faculty_param).isdigit():
+                qs = qs.filter(models.Q(faculty_id=int(faculty_param)) | models.Q(course__faculty_id=int(faculty_param)))
+            else:
+                qs = qs.filter(models.Q(faculty__code__iexact=str(faculty_param).strip()) | models.Q(course__faculty__code__iexact=str(faculty_param).strip()))
 
         return qs
 
+    def _populate_and_validate_timetable(self, user, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        course = serializer.validated_data.get('course')
+        course_unit = serializer.validated_data.get('course_unit')
+        if not course and course_unit:
+            course = course_unit.course
+            serializer.validated_data['course'] = course
+
+        faculty = serializer.validated_data.get('faculty') or (course.faculty if course else None)
+        if user.role in ['faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            if not faculty and assigned_facs.exists():
+                faculty = assigned_facs.first()
+            if (faculty and faculty not in assigned_facs) or (course and course.faculty and course.faculty not in assigned_facs):
+                raise PermissionDenied("Permission Denied: Faculty Administrators can only create or modify exam timetables for their respective faculties and courses.")
+        if faculty:
+            serializer.validated_data['faculty'] = faculty
+
+        # Auto-populate assigned lecturer from course unit or course
+        if course_unit:
+            if not serializer.validated_data.get('lecturer'):
+                auto_lec = course_unit.lecturers.first()
+                if auto_lec:
+                    serializer.validated_data['lecturer'] = auto_lec
+            if not serializer.validated_data.get('year_of_study'):
+                serializer.validated_data['year_of_study'] = course_unit.year_of_study or 1
+            if not serializer.validated_data.get('semester'):
+                serializer.validated_data['semester'] = course_unit.semester or 1
+        elif course and not serializer.validated_data.get('lecturer'):
+            unit_with_lec = course.units.filter(lecturers__isnull=False).first()
+            if unit_with_lec:
+                serializer.validated_data['lecturer'] = unit_with_lec.lecturers.first()
+            else:
+                course_lec = User.objects.filter(role='lecturer', assigned_courses=course).first()
+                if course_lec:
+                    serializer.validated_data['lecturer'] = course_lec
+
     def perform_create(self, serializer):
         user = self.request.user
+        self._populate_and_validate_timetable(user, serializer)
         timetable = serializer.save(created_by=user)
         log_system_event(user, f"Exam Timetable Created: {timetable.title} on {timetable.exam_date}", level='INFO')
 
+    def perform_update(self, serializer):
+        user = self.request.user
+        self._populate_and_validate_timetable(user, serializer)
+        timetable = serializer.save()
+        log_system_event(user, f"Exam Timetable Updated: {timetable.title} on {timetable.exam_date}", level='INFO')
+
     def perform_destroy(self, instance):
-        log_system_event(self.request.user, f"Exam Timetable Deleted: {instance.title}", level='WARNING')
+        from rest_framework.exceptions import PermissionDenied
+        user = self.request.user
+        if user.role in ['faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            if instance.faculty not in assigned_facs and (not instance.course or instance.course.faculty not in assigned_facs):
+                raise PermissionDenied("Permission Denied: Faculty Administrators can only delete exam timetables for their respective faculty.")
+        log_system_event(user, f"Exam Timetable Deleted: {instance.title}", level='WARNING')
         instance.delete()
 
 # 16. System Audit Log ViewSet
@@ -7577,27 +8452,32 @@ class TestQuestionViewSet(viewsets.ModelViewSet):
 
 
 class QuestionViewSet(viewsets.ModelViewSet):
-    queryset = Question.objects.all()
+    queryset = Question.objects.all().order_by('section', 'order_index', 'id')
     serializer_class = QuestionLecturerSerializer
-    permission_classes = [permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin]
+    permission_classes = [permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator]
+
+    def _check_question_permission(self, user, exam_obj, action_label="modify"):
+        if user.role == 'lecturer' and exam_obj:
+            is_owner = (exam_obj.lecturer == user) or (exam_obj.course_unit and exam_obj.course_unit.lecturers.filter(id=user.id).exists())
+            if not is_owner:
+                raise serializers.ValidationError({"detail": f"Permission Denied: You can only {action_label} questions on your own timetabled exams."})
+            if exam_obj.is_approved_by_dean:
+                raise serializers.ValidationError({"detail": "Permission Denied: Approved exams cannot be modified by the lecturer."})
 
     def perform_create(self, serializer):
         user = self.request.user
         exam_obj = serializer.validated_data.get('exam')
-        if user.role == 'lecturer' and exam_obj and exam_obj.lecturer != user:
-            raise serializers.ValidationError({"detail": "Permission Denied: You can only add questions to your own exams."})
+        self._check_question_permission(user, exam_obj, "add")
         serializer.save()
 
     def perform_update(self, serializer):
         user = self.request.user
-        if user.role == 'lecturer' and serializer.instance.exam.lecturer != user:
-            raise serializers.ValidationError({"detail": "Permission Denied: You can only edit questions on your own exams."})
+        self._check_question_permission(user, serializer.instance.exam, "edit")
         serializer.save()
 
     def perform_destroy(self, instance):
         user = self.request.user
-        if user.role == 'lecturer' and instance.exam.lecturer != user:
-            raise serializers.ValidationError({"detail": "Permission Denied: You can only delete questions from your own exams."})
+        self._check_question_permission(user, instance.exam, "delete")
         instance.delete()
 
 

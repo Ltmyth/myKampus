@@ -310,8 +310,14 @@ export default function ScorecardModal({
                   <div className="space-y-5 divide-y divide-slate-100">
                     {questions.map((q, idx) => {
                       const studentAns = attempt.answers?.[q.id.toString()];
-                      const isStructured = q.question_type === 'structured';
+                      const isStructured = q.question_type && q.question_type !== 'mcq';
                       const qPoints = q.points || 1.0;
+                      const typeLabels = {
+                        structured: '✍️ Structured / Essay',
+                        calculation: '🧮 Calculation & Formula',
+                        tabular: '📊 Tabular / Schedule',
+                        fill_blank: '🔤 Fill-in-Blank / Matching'
+                      };
 
                       if (isStructured) {
                         const gradeEntry = attempt.structured_grades?.[q.id.toString()];
@@ -322,14 +328,17 @@ export default function ScorecardModal({
                           <div key={q.id} className="pt-5 first:pt-0 space-y-3">
                             <div className="flex items-start justify-between gap-4">
                               <div className="space-y-1">
-                                <div className="flex items-center space-x-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9.5px] font-black uppercase">
+                                    Section {q.section || 'A'}
+                                  </span>
                                   <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-200">
-                                    ✍️ Structured / Essay
+                                    {typeLabels[q.question_type] || '✍️ Written'}
                                   </span>
                                   <span className="text-[10px] text-slate-500 font-bold">Max: {qPoints} Mark{qPoints > 1 ? 's' : ''}</span>
                                 </div>
                                 <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed whitespace-pre-wrap">
-                                  Q{idx + 1}: {q.question_text}
+                                  Q{q.question_number || idx + 1}: {q.question_text}
                                 </h4>
                               </div>
 
@@ -345,6 +354,70 @@ export default function ScorecardModal({
                                 )}
                               </div>
                             </div>
+
+                            {/* Formula / Given Data */}
+                            {q.formula_data && (
+                              <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                                <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
+                                {q.formula_data}
+                              </div>
+                            )}
+
+                            {/* Question Image */}
+                            {q.image_data && (
+                              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
+                                <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain" />
+                                {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
+                              </div>
+                            )}
+
+                            {/* Question Tabular Data */}
+                            {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
+                              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                                {q.table_data.title && (
+                                  <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
+                                    📊 {q.table_data.title}
+                                  </div>
+                                )}
+                                <div className="overflow-x-auto">
+                                  <table className="w-full text-left text-xs border-collapse">
+                                    <thead>
+                                      <tr className="bg-slate-100 border-b border-slate-200">
+                                        {q.table_data.headers.map((h, hi) => (
+                                          <th key={hi} className="px-2.5 py-1.5 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {(q.table_data.rows || []).map((r, ri) => (
+                                        <tr key={ri}>
+                                          {r.map((c, ci) => (
+                                            <td key={ci} className="px-2.5 py-1 border-r border-slate-100 text-slate-700">{c}</td>
+                                          ))}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Sub-parts */}
+                            {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
+                              <div className="space-y-1 pl-3 border-l-2 border-purple-300">
+                                {q.sub_parts.map((sp, spIdx) => (
+                                  <div key={spIdx} className="flex items-start justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
+                                    <div>
+                                      <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                                      <span className="text-slate-800">{sp.text}</span>
+                                    </div>
+                                    <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
+                                      {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
 
                             {/* Candidate Written Answer */}
                             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
@@ -381,11 +454,14 @@ export default function ScorecardModal({
                         <div key={q.id} className="pt-5 first:pt-0 space-y-3">
                           <div className="flex items-start justify-between gap-4">
                             <div className="space-y-0.5">
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9px] font-black uppercase mr-1.5">
+                                Section {q.section || 'A'}
+                              </span>
                               <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 mr-2">
                                 🔘 Multiple Choice ({qPoints} Pt{qPoints > 1 ? 's' : ''})
                               </span>
                               <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed inline">
-                                Q{idx + 1}: {q.question_text}
+                                Q{q.question_number || idx + 1}: {q.question_text}
                               </h4>
                             </div>
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 uppercase tracking-wider ${isCorrect ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>

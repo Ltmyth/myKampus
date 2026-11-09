@@ -59,7 +59,7 @@ class User(AbstractUser):
         ('December Intake', 'December Intake'),
     )
     intake = models.CharField(max_length=50, choices=INTAKE_CHOICES, default='August Intake', blank=True, null=True, db_index=True, help_text="Admission Intake (all year round intakes from January to December)")
-    must_change_password = models.BooleanField(default=True, help_text="Flag indicating user must change one-time password on login")
+    must_change_password = models.BooleanField(default=False, help_text="Flag indicating user must change one-time password on login")
 
     @property
     def registration_number(self):
@@ -180,7 +180,11 @@ class Exam(models.Model):
     is_active = models.BooleanField(default=False, db_index=True)
     is_published = models.BooleanField(default=False, db_index=True)
     is_approved_by_dean = models.BooleanField(default=False)
+    approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_exams')
+    approved_at = models.DateTimeField(null=True, blank=True)
     is_results_released = models.BooleanField(default=False)
+    instructions = models.TextField(blank=True, null=True, help_text="General candidate instructions displayed on the exam paper")
+    sections_config = models.JSONField(default=list, blank=True, help_text="Configuration of sections A, B, C, etc. with titles and instructions")
     is_special = models.BooleanField(default=False, db_index=True, help_text="Special exam restricted to specific students (e.g. retakes, makeup)")
     special_students = models.ManyToManyField(User, blank=True, limit_choices_to={'role': 'student'}, related_name='special_exams', help_text="Specific students allowed to sit for this special exam")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -192,6 +196,9 @@ class Question(models.Model):
     QUESTION_TYPE_CHOICES = (
         ('mcq', 'Multiple Choice'),
         ('structured', 'Structured / Essay'),
+        ('calculation', 'Calculation / Quantitative'),
+        ('tabular', 'Tabular / Accounting / Data'),
+        ('fill_blank', 'Fill in the Blanks / Matching'),
     )
     OPTION_CHOICES = (
         ('A', 'Option A'),
@@ -200,6 +207,8 @@ class Question(models.Model):
         ('D', 'Option D'),
     )
     exam = models.ForeignKey(Exam, on_delete=models.CASCADE, related_name='questions')
+    section = models.CharField(max_length=20, default='A', db_index=True, help_text="Paper section e.g. A, B, C")
+    question_number = models.CharField(max_length=30, blank=True, null=True, help_text="Custom question number or label e.g. 1, 2, Part 1a")
     question_text = models.TextField()
     question_type = models.CharField(max_length=20, choices=QUESTION_TYPE_CHOICES, default='mcq', db_index=True)
     points = models.FloatField(default=1.0, help_text="Marks / points allocated to this question")
@@ -209,6 +218,14 @@ class Question(models.Model):
     option_c = models.CharField(max_length=255, blank=True, null=True)
     option_d = models.CharField(max_length=255, blank=True, null=True)
     correct_option = models.CharField(max_length=1, choices=OPTION_CHOICES, blank=True, null=True)
+    sub_parts = models.JSONField(default=list, blank=True, help_text="List of sub-questions [{'label': 'a', 'text': '...', 'points': 5}]")
+    table_data = models.JSONField(default=None, null=True, blank=True, help_text="Tabular data {'title': '', 'headers': [], 'rows': [[]]}")
+    image_data = models.TextField(blank=True, null=True, help_text="Base64 image data URL or JSON list of images for diagrams/graphs")
+    image_caption = models.CharField(max_length=255, blank=True, null=True, help_text="Caption for embedded image/diagram")
+    formula_data = models.TextField(blank=True, null=True, help_text="Mathematical/statistical/accounting formulas or reference equations")
+    allow_student_table = models.BooleanField(default=False, help_text="Allow student to construct a table in their response")
+    allow_student_calculation = models.BooleanField(default=False, help_text="Provide calculation working-steps workspace and formula bar to student")
+    order_index = models.IntegerField(default=0, help_text="Display order within section")
 
     def __str__(self):
         return f"Q [{self.get_question_type_display()}]: {self.question_text[:50]} (Exam: {self.exam.title})"
@@ -435,12 +452,15 @@ class ExamTimetable(models.Model):
     faculty = models.ForeignKey(Faculty, on_delete=models.CASCADE, related_name='exam_timetables')
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name='exam_timetables')
     course_unit = models.ForeignKey(CourseUnit, on_delete=models.CASCADE, null=True, blank=True, related_name='exam_timetables')
+    lecturer = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, limit_choices_to={'role': 'lecturer'}, related_name='timetabled_exams')
     exam = models.ForeignKey(Exam, on_delete=models.SET_NULL, null=True, blank=True, related_name='timetables')
     title = models.CharField(max_length=150)
     exam_date = models.DateField()
     start_time = models.TimeField()
     end_time = models.TimeField()
     year_of_study = models.IntegerField(choices=((0, 'All Years'), (1, 'Year 1'), (2, 'Year 2'), (3, 'Year 3'), (4, 'Year 4')), default=0, help_text="Target academic year of study")
+    semester = models.IntegerField(choices=((0, 'All Semesters'), (1, 'Semester 1'), (2, 'Semester 2')), default=1, help_text="Target semester of study")
+    academic_year = models.CharField(max_length=20, default='2026/2027', blank=True, null=True, help_text="Target academic year (e.g. 2026/2027)")
     venue = models.CharField(max_length=100)
     invigilator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, limit_choices_to={'role': 'lecturer'}, related_name='invigilated_exams')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_exam_timetables')

@@ -16,6 +16,7 @@ export default function FacultyManagementPage() {
   const [secretaries, setSecretaries] = useState([]);
   const [students, setStudents] = useState([]);
   const [classTimetables, setClassTimetables] = useState([]);
+  const [examTimetables, setExamTimetables] = useState([]);
   const [loading, setLoading] = useState(true);
 
   // Active Tab: 'timetables', 'faculties', 'assignments', 'students'
@@ -171,6 +172,25 @@ export default function FacultyManagementPage() {
     room: 'Lecture Hall A',
     class_type: 'lecture'
   });
+
+  // Form State (Create / Edit Exam Timetable)
+  const [showExamTimetableModal, setShowExamTimetableModal] = useState(false);
+  const [editingExamTimetable, setEditingExamTimetable] = useState(null);
+  const [examTtFormData, setExamTtFormData] = useState({
+    faculty: '',
+    course: '',
+    course_unit: '',
+    lecturer: '',
+    title: '',
+    exam_date: new Date().toISOString().split('T')[0],
+    start_time: '09:00',
+    end_time: '12:00',
+    year_of_study: 1,
+    semester: 1,
+    academic_year: '2026/2027',
+    venue: 'Main Examination Hall',
+    invigilator: ''
+  });
   
   // Filtering
   const [selectedDayFilter, setSelectedDayFilter] = useState('All');
@@ -232,6 +252,7 @@ export default function FacultyManagementPage() {
   const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
   const isAdmin = (user?.role === 'admin' || user?.role === 'platform_coordinator') && !isExecutiveReadOnly;
   const isSecretaryOrStaff = ['faculty_admin', 'admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
+  const canManageExamTimetable = ['faculty_admin', 'registrar', 'admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
   const isStudent = user?.role === 'student';
   const isLecturer = user?.role === 'lecturer';
   const canAssignLecturer = ['admin', 'faculty_admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
@@ -245,12 +266,13 @@ export default function FacultyManagementPage() {
   async function loadFacultyData() {
     try {
       setLoading(true);
-      const [facs, crs, units, users, timetables] = await Promise.all([
+      const [facs, crs, units, users, timetables, examTts] = await Promise.all([
         api.get('/faculties/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
         api.get('/admin/users/').catch(() => []),
-        api.get('/class-timetables/').catch(() => [])
+        api.get('/class-timetables/').catch(() => []),
+        api.get('/exam-timetables/').catch(() => [])
       ]);
       setFaculties(facs || []);
       setCourses(crs || []);
@@ -263,9 +285,13 @@ export default function FacultyManagementPage() {
       setSecretaries(userList.filter(u => u.role === 'faculty_admin'));
       setStudents(userList.filter(u => u.role === 'student'));
       setClassTimetables(timetables || []);
+      setExamTimetables(examTts || []);
       
       if (facs.length > 0 && !ttFormData.faculty) {
         setTtFormData(prev => ({ ...prev, faculty: facs[0].id }));
+      }
+      if (facs.length > 0 && !examTtFormData.faculty) {
+        setExamTtFormData(prev => ({ ...prev, faculty: facs[0].id }));
       }
       if (crs.length > 0 && !csvTargetCourse) {
         setCsvTargetCourse(crs[0].code);
@@ -1289,6 +1315,118 @@ export default function FacultyManagementPage() {
     }
   };
 
+  const handleOpenExamTimetableModal = (slot = null) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    if (slot) {
+      setEditingExamTimetable(slot);
+      setExamTtFormData({
+        faculty: slot.faculty || (faculties[0]?.id || ''),
+        course: slot.course || '',
+        course_unit: slot.course_unit || '',
+        lecturer: slot.lecturer || (slot.assigned_lecturers_details?.[0]?.id || ''),
+        title: slot.title || '',
+        exam_date: slot.exam_date || new Date().toISOString().split('T')[0],
+        start_time: (slot.start_time || '09:00').slice(0, 5),
+        end_time: (slot.end_time || '12:00').slice(0, 5),
+        year_of_study: slot.year_of_study || 1,
+        semester: slot.semester || 1,
+        academic_year: slot.academic_year || '2026/2027',
+        venue: slot.venue || 'Main Examination Hall',
+        invigilator: slot.invigilator || ''
+      });
+    } else {
+      const defaultFac = user?.faculty || faculties[0]?.id || '';
+      const defaultCourse = courses.find(c => String(c.faculty) === String(defaultFac)) || courses[0];
+      const defaultUnit = defaultCourse ? courseUnits.find(u => String(u.course) === String(defaultCourse.id)) : null;
+      const autoLec = defaultUnit?.lecturer_details?.[0]?.id || defaultUnit?.lecturers?.[0] || '';
+      setEditingExamTimetable(null);
+      setExamTtFormData({
+        faculty: defaultFac,
+        course: defaultCourse?.id || '',
+        course_unit: defaultUnit?.id || '',
+        lecturer: autoLec,
+        title: defaultUnit ? `End of Semester Exam - ${defaultUnit.name}` : '',
+        exam_date: new Date().toISOString().split('T')[0],
+        start_time: '09:00',
+        end_time: '12:00',
+        year_of_study: defaultUnit?.year_of_study || 1,
+        semester: defaultUnit?.semester || 1,
+        academic_year: '2026/2027',
+        venue: 'Main Examination Hall',
+        invigilator: ''
+      });
+    }
+    setShowExamTimetableModal(true);
+  };
+
+  const handleSaveExamTimetable = async (e) => {
+    e.preventDefault();
+    if (!examTtFormData.course && !examTtFormData.course_unit) {
+      setErrorMsg('Please select a Course and Course Unit for the exam timetable.');
+      return;
+    }
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSubmitting(true);
+    try {
+      const unitObj = courseUnits.find(u => String(u.id) === String(examTtFormData.course_unit));
+      const courseObj = courses.find(c => String(c.id) === String(examTtFormData.course || unitObj?.course));
+      const autoLecId = examTtFormData.lecturer || unitObj?.lecturer_details?.[0]?.id || unitObj?.lecturers?.[0] || null;
+      const payload = {
+        faculty: parseInt(examTtFormData.faculty || courseObj?.faculty || faculties[0]?.id),
+        course: parseInt(examTtFormData.course || unitObj?.course),
+        course_unit: examTtFormData.course_unit ? parseInt(examTtFormData.course_unit) : null,
+        lecturer: autoLecId ? parseInt(autoLecId) : null,
+        title: examTtFormData.title || (unitObj ? `End of Semester Exam - ${unitObj.name}` : `End of Semester Exam - ${courseObj?.name || ''}`),
+        exam_date: examTtFormData.exam_date,
+        start_time: examTtFormData.start_time.length === 5 ? `${examTtFormData.start_time}:00` : examTtFormData.start_time,
+        end_time: examTtFormData.end_time.length === 5 ? `${examTtFormData.end_time}:00` : examTtFormData.end_time,
+        year_of_study: parseInt(examTtFormData.year_of_study || unitObj?.year_of_study || 1),
+        semester: parseInt(examTtFormData.semester || unitObj?.semester || 1),
+        academic_year: examTtFormData.academic_year || '2026/2027',
+        venue: examTtFormData.venue || 'Main Examination Hall',
+        invigilator: examTtFormData.invigilator ? parseInt(examTtFormData.invigilator) : null
+      };
+
+      if (editingExamTimetable) {
+        await api.patch(`/exam-timetables/${editingExamTimetable.id}/`, payload);
+        setSuccessMsg('Exam timetable slot updated successfully!');
+      } else {
+        await api.post('/exam-timetables/', payload);
+        setSuccessMsg('Exam timetable slot published successfully with assigned lecturer(s)!');
+      }
+      setShowExamTimetableModal(false);
+      loadFacultyData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to save exam timetable slot.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDeleteExamTimetable = (id) => {
+    showConfirm({
+      title: 'Delete Exam Timetable Slot',
+      description: 'Are you sure you want to delete this exam timetable slot? This schedule entry will be removed permanently.',
+      confirmText: 'Delete Exam Slot',
+      variant: 'danger',
+      icon: '🗑️',
+      onConfirm: async () => {
+        setConfirmModal(prev => ({ ...prev, loading: true }));
+        try {
+          await api.delete(`/exam-timetables/${id}/`);
+          setSuccessMsg('Exam timetable slot removed.');
+          closeConfirm();
+          loadFacultyData();
+        } catch (err) {
+          setErrorMsg(err.response?.data?.detail || err.message || 'Failed to delete exam timetable slot.');
+          setConfirmModal(prev => ({ ...prev, loading: false }));
+        }
+      }
+    });
+  };
+
   const handleDeleteTimetable = (id) => {
     showConfirm({
       title: 'Delete Class Timetable Slot',
@@ -1444,9 +1582,17 @@ export default function FacultyManagementPage() {
           {isSecretaryOrStaff && (
             <button
               onClick={() => setShowTimetableModal(true)}
-              className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+              className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
             >
               + Create Class Timetable Slot
+            </button>
+          )}
+          {canManageExamTimetable && (
+            <button
+              onClick={() => handleOpenExamTimetableModal(null)}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              🗓️ + Create Exam Timetable Slot
             </button>
           )}
           <div className="bg-indigo-50 border border-indigo-200 px-3 py-1.5 rounded-xl text-xs text-indigo-800 font-bold uppercase">
@@ -1474,12 +1620,18 @@ export default function FacultyManagementPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 space-x-4">
+      <div className="flex flex-wrap border-b border-slate-200 gap-4">
         <button
           onClick={() => setActiveTab('timetables')}
-          className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'timetables' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+          className={`pb-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${activeTab === 'timetables' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
         >
           📅 Class Timetables ({filteredTimetables.length})
+        </button>
+        <button
+          onClick={() => setActiveTab('exam_timetables')}
+          className={`pb-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${activeTab === 'exam_timetables' ? 'border-amber-600 text-amber-800' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+        >
+          🗓️ Exam Timetables ({examTimetables.length})
         </button>
         <button
           onClick={() => setActiveTab('faculties')}
@@ -2022,6 +2174,114 @@ export default function FacultyManagementPage() {
             </div>
           )}
 
+        </div>
+      )}
+
+      {/* TAB 1B: EXAM TIMETABLES */}
+      {activeTab === 'exam_timetables' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-extrabold text-slate-850 uppercase tracking-wider">
+                Faculty Examination Timetables & Assigned Lecturers
+              </h3>
+              <p className="text-xs text-slate-500 font-medium">
+                Official examination schedule by faculty, course, and course unit. Assigned lecturers are automatically populated and indicated.
+              </p>
+            </div>
+            {canManageExamTimetable && (
+              <button
+                onClick={() => handleOpenExamTimetableModal(null)}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all cursor-pointer"
+              >
+                + Create Exam Timetable Slot
+              </button>
+            )}
+          </div>
+
+          {examTimetables.length === 0 ? (
+            <div className="bg-white rounded-2xl p-12 text-center border border-slate-200">
+              <p className="text-slate-400 text-sm font-medium">No exam timetables published yet for this faculty/course selection.</p>
+              {canManageExamTimetable && (
+                <button
+                  onClick={() => handleOpenExamTimetableModal(null)}
+                  className="mt-4 px-4 py-2 bg-amber-600 text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  + Publish First Exam Timetable Slot
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {examTimetables.map((ett) => {
+                const assignedLecs = ett.assigned_lecturers_details || [];
+                return (
+                  <div key={ett.id} className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md transition-all">
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-amber-100 text-amber-900 border border-amber-200">
+                          📅 {ett.exam_date}
+                        </span>
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                          {ett.academic_year || '2026/2027'} · Sem {ett.semester || 1} · Yr {ett.year_of_study || 1}
+                        </span>
+                      </div>
+
+                      <h4 className="font-extrabold text-slate-900 text-sm leading-tight">
+                        {ett.title}
+                      </h4>
+                      <p className="text-xs font-bold text-brand-dark">
+                        [{ett.course_code}] {ett.course_name}
+                      </p>
+                      {ett.course_unit_name && (
+                        <p className="text-xs font-semibold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                          📚 Course Unit: [{ett.course_unit_code}] {ett.course_unit_name}
+                        </p>
+                      )}
+
+                      <div className="pt-2 space-y-1.5 text-xs text-slate-600">
+                        <p>⏰ Time: <strong className="text-slate-850">{ett.start_time} - {ett.end_time}</strong> ({ett.duration_minutes || 120} mins)</p>
+                        <p>📍 Venue: <strong className="text-slate-850">{ett.venue}</strong></p>
+                        <div className="p-2 bg-indigo-50/70 rounded-xl border border-indigo-200/80">
+                          <span className="text-[10px] font-extrabold uppercase text-indigo-800 block mb-1">
+                            👨‍🏫 Assigned Lecturer(s) (Auto-Populated):
+                          </span>
+                          {assignedLecs.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {assignedLecs.map((l) => (
+                                <span key={l.id} className="px-2 py-0.5 bg-white text-indigo-900 rounded text-[11px] font-bold border border-indigo-200">
+                                  {l.name} (@{l.username})
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="font-bold text-slate-700">{ett.lecturer_name || ett.invigilator_name || 'Pending Lecturer Assignment'}</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {canManageExamTimetable && (
+                      <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => handleOpenExamTimetableModal(ett)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold rounded-lg cursor-pointer"
+                        >
+                          ✏️ Edit Slot
+                        </button>
+                        <button
+                          onClick={() => handleDeleteExamTimetable(ett.id)}
+                          className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 text-[10px] font-bold rounded-lg cursor-pointer"
+                        >
+                          🗑️ Delete
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -4017,6 +4277,301 @@ export default function FacultyManagementPage() {
                 </button>
               </div>
 
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CREATE / EDIT EXAM TIMETABLE SLOT */}
+      {showExamTimetableModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-850">
+                  {editingExamTimetable ? 'Edit Exam Timetable Slot' : 'Create Faculty Exam Timetable Slot'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Assigned lecturers for the selected course unit are automatically populated and indicated.
+                </p>
+              </div>
+              <button onClick={() => setShowExamTimetableModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+            </div>
+
+            <form onSubmit={handleSaveExamTimetable} className="space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Faculty *</label>
+                  <select
+                    value={examTtFormData.faculty}
+                    disabled={user?.role === 'faculty_admin' && Boolean(user?.faculty)}
+                    onChange={(e) => {
+                      const facId = e.target.value;
+                      const firstCourse = courses.find(c => String(c.faculty) === String(facId));
+                      const firstUnit = firstCourse ? courseUnits.find(u => String(u.course) === String(firstCourse.id)) : null;
+                      const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
+                      setExamTtFormData(prev => ({
+                        ...prev,
+                        faculty: facId,
+                        course: firstCourse?.id || '',
+                        course_unit: firstUnit?.id || '',
+                        lecturer: autoLec,
+                        year_of_study: firstUnit?.year_of_study || 1,
+                        semester: firstUnit?.semester || 1,
+                        title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : prev.title
+                      }));
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
+                    required
+                  >
+                    <option value="">Select Faculty...</option>
+                    {faculties.map(f => (
+                      <option key={f.id} value={f.id}>[{f.code}] {f.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Course Program *</label>
+                  <select
+                    value={examTtFormData.course}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const cObj = courses.find(c => String(c.id) === String(cid));
+                      const firstUnit = courseUnits.find(u => String(u.course) === String(cid));
+                      const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
+                      setExamTtFormData(prev => ({
+                        ...prev,
+                        faculty: cObj?.faculty || prev.faculty,
+                        course: cid,
+                        course_unit: firstUnit?.id || '',
+                        lecturer: autoLec,
+                        year_of_study: firstUnit?.year_of_study || prev.year_of_study,
+                        semester: firstUnit?.semester || prev.semester,
+                        title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : (cObj ? `End of Semester Exam - ${cObj.name}` : prev.title)
+                      }));
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
+                    required
+                  >
+                    <option value="">Select Course...</option>
+                    {courses
+                      .filter(c => !examTtFormData.faculty || String(c.faculty) === String(examTtFormData.faculty))
+                      .map(c => (
+                        <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold uppercase mb-1">Course Unit *</label>
+                <select
+                  value={examTtFormData.course_unit}
+                  onChange={(e) => {
+                    const uid = e.target.value;
+                    const uObj = courseUnits.find(u => String(u.id) === String(uid));
+                    const autoLec = uObj?.lecturer_details?.[0]?.id || uObj?.lecturers?.[0] || '';
+                    setExamTtFormData(prev => ({
+                      ...prev,
+                      course_unit: uid,
+                      course: uObj?.course || prev.course,
+                      lecturer: autoLec || prev.lecturer,
+                      year_of_study: uObj?.year_of_study || prev.year_of_study,
+                      semester: uObj?.semester || prev.semester,
+                      title: uObj ? `End of Semester Exam - ${uObj.name}` : prev.title
+                    }));
+                  }}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
+                >
+                  <option value="">-- Select Course Unit --</option>
+                  {courseUnits
+                    .filter(u => !examTtFormData.course || String(u.course) === String(examTtFormData.course))
+                    .map(u => (
+                      <option key={u.id} value={u.id}>
+                        [{u.code}] {u.name} (Year {u.year_of_study || 1}, Sem {u.semester || 1})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {/* Automatically Populated Assigned Lecturer(s) Box */}
+              {(() => {
+                const selectedUnitObj = courseUnits.find(u => String(u.id) === String(examTtFormData.course_unit));
+                const unitLecs = selectedUnitObj?.lecturer_details || [];
+                return (
+                  <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-extrabold text-indigo-950 uppercase">
+                        👨‍🏫 Assigned Lecturer(s) (Auto-Populated from Course Unit)
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                        {unitLecs.length > 0 ? `${unitLecs.length} Assigned` : 'Select / Override Below'}
+                      </span>
+                    </div>
+                    {unitLecs.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {unitLecs.map(l => (
+                          <span
+                            key={l.id}
+                            onClick={() => setExamTtFormData(prev => ({ ...prev, lecturer: l.id }))}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border transition-all ${
+                              String(examTtFormData.lecturer) === String(l.id)
+                                ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                                : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                            }`}
+                          >
+                            ✓ {l.first_name || l.username} {l.last_name || ''} (@{l.username})
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-indigo-700 italic">
+                        No lecturer pre-assigned on this unit yet. You can select the timetabled lecturer below:
+                      </p>
+                    )}
+                    <select
+                      value={examTtFormData.lecturer}
+                      onChange={(e) => setExamTtFormData({ ...examTtFormData, lecturer: e.target.value })}
+                      className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl font-bold text-slate-800 text-xs"
+                    >
+                      <option value="">-- Auto-Assign from Course Unit / Select Lecturer --</option>
+                      {lecturers.map(l => (
+                        <option key={l.id} value={l.id}>
+                          {l.first_name || l.username} {l.last_name || ''} (@{l.username})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
+                  <input
+                    type="text"
+                    value={examTtFormData.academic_year}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, academic_year: e.target.value })}
+                    placeholder="2026/2027"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
+                  <select
+                    value={examTtFormData.year_of_study}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, year_of_study: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  >
+                    <option value={1}>Year 1</option>
+                    <option value={2}>Year 2</option>
+                    <option value={3}>Year 3</option>
+                    <option value={4}>Year 4</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Semester</label>
+                  <select
+                    value={examTtFormData.semester}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, semester: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  >
+                    <option value={1}>Semester 1</option>
+                    <option value={2}>Semester 2</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-700 font-bold uppercase mb-1">Exam Paper Title</label>
+                <input
+                  type="text"
+                  value={examTtFormData.title}
+                  onChange={(e) => setExamTtFormData({ ...examTtFormData, title: e.target.value })}
+                  placeholder="e.g. End of Semester Examination - Biostatistics"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Exam Date *</label>
+                  <input
+                    type="date"
+                    value={examTtFormData.exam_date}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, exam_date: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Start Time *</label>
+                  <input
+                    type="time"
+                    value={examTtFormData.start_time}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, start_time: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">End Time *</label>
+                  <input
+                    type="time"
+                    value={examTtFormData.end_time}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, end_time: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Venue / Examination Hall *</label>
+                  <input
+                    type="text"
+                    value={examTtFormData.venue}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, venue: e.target.value })}
+                    placeholder="e.g. Main Exam Hall / Online Portal"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Invigilator (Optional)</label>
+                  <select
+                    value={examTtFormData.invigilator}
+                    onChange={(e) => setExamTtFormData({ ...examTtFormData, invigilator: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                  >
+                    <option value="">-- Optional Invigilator --</option>
+                    {lecturers.map(l => (
+                      <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowExamTimetableModal(false)}
+                  className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer"
+                >
+                  {submitting ? 'Saving...' : editingExamTimetable ? 'Update Exam Timetable' : 'Publish Exam Timetable Slot'}
+                </button>
+              </div>
             </form>
           </div>
         </div>

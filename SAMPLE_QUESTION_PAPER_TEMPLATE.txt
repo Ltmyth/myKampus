@@ -1,0 +1,104 @@
+================================================================================
+CLARKE INTERNATIONAL UNIVERSITY (CIU)
+OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
+================================================================================
+# HOW TO USE THIS TEMPLATE IN THE CIU EXAM BUILDING STUDIO:
+# 1. Define General Candidate Instructions under INSTRUCTIONS:
+# 2. Define Sections using SECTION A:, SECTION B:, SECTION C: headers.
+# 3. For each question, specify Q<number>. [TYPE: mcq | calculation | tabular | structured | fill_blank] [MARKS: <number>]
+# 4. Add calculations/formulas using FORMULA: <formula or given parameters>
+# 5. Add images/diagrams using IMAGE: <filename.png or data:image/... or URL> and IMAGE_CAPTION: <caption text>
+#    (You can upload companion image files alongside this .txt file in the Studio!)
+# 6. Add tabular data using TABLE_TITLE: <title> followed by pipe rows: | Column 1 | Column 2 |
+# 7. Add sub-parts using (a) <text> [<marks> marks], (b) <text> [<marks> marks]
+# 8. Add MCQ choices using A. / B. / C. / D. and ANSWER: <letter>, or MARKING GUIDE: <rubric> for written questions.
+================================================================================
+
+INSTRUCTIONS:
+1. Attempt ALL questions in Section A and Section B.
+2. Answer ANY TWO (2) questions from Section C.
+3. Show all mathematical formulas, statistical workings, and schedules clearly.
+
+================================================================================
+SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Each question carries 2 marks.
+================================================================================
+
+Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or current date. How should this clinical finding be documented?
+A. Alert and oriented ×3
+B. Oriented to person only
+C. Comatose and unresponsive
+D. Delirious with focal deficit
+ANSWER: B
+
+Q2. [TYPE: mcq] [MARKS: 2] In capital budgeting, which decision rule accepts an investment project when its Net Present Value (NPV) is evaluated at the cost of capital?
+A. Accept when NPV is strictly less than zero (NPV < 0)
+B. Accept when NPV is equal to or greater than zero (NPV >= 0)
+C. Accept only when Internal Rate of Return is zero (IRR = 0)
+D. Reject whenever cash inflows exceed initial outlay
+ANSWER: B
+
+Q3. [TYPE: mcq] [MARKS: 2] Which epidemiological measure is calculated as (New cases during a specified period ÷ Population at risk at start of period) × 1,000?
+A. Point Prevalence Rate
+B. Cumulative Incidence Rate
+C. Case Fatality Ratio
+D. Crude Mortality Rate
+ANSWER: B
+
+================================================================================
+SECTION B: CALCULATIONS, DIAGRAMS & TABULAR DATA (40 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas, tables, and intermediate workings.
+================================================================================
+
+Q4. [TYPE: calculation] [MARKS: 20] Kampala Medical Diagnostics Ltd is evaluating the acquisition of an automated hematology analyzer costing UGX 80,000,000. The projected cash flows over 3 years are presented in the schedule below:
+FORMULA: NPV = ∑ [CF_t / (1 + r)^t] - C_0  |  Discount Rate (r) = 10%  |  Profitability Index (PI) = PV of Inflows ÷ Initial Outlay
+TABLE_TITLE: Projected Cash Flow Schedule (2025 - 2027)
+| Year | Cash Inflow (UGX) | Operating Outflow (UGX) | Net Cash Flow (UGX) |
+| 2025 | 55,000,000 | 15,000,000 | ? |
+| 2026 | 65,000,000 | 20,000,000 | ? |
+| 2027 | 70,000,000 | 20,000,000 | ? |
+(a) Complete the schedule to determine the annual Net Cash Flows for 2025, 2026, and 2027. [6 marks]
+(b) Calculate the Net Present Value (NPV) of the equipment at a 10% discount rate. [10 marks]
+(c) Compute the Profitability Index (PI) and advise management on whether to procure the analyzer. [4 marks]
+ALLOW_STUDENT_CALCULATION: YES
+ALLOW_STUDENT_TABLE: YES
+MARKING GUIDE: Award 2 marks per year for net cash flows (40M, 45M, 50M); 10 marks for discounted PV and NPV working; 4 marks for PI calculation and decision rule.
+
+Q5. [TYPE: calculation] [MARKS: 20] A district biostatistician conducted a cross-sectional screening study on hypertension and smoking status among 400 adults. Refer to the diagram and contingency table below:
+FORMULA: Odds Ratio (OR) = (a × d) ÷ (b × c)  |  chi^2 = ∑ [(O - E)^2 ÷ E]
+IMAGE: data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180"><rect width="520" height="180" rx="12" fill="%23f8fafc" stroke="%23cbd5e1" stroke-width="2"/><text x="260" y="28" font-family="Arial" font-size="13" font-weight="bold" text-anchor="middle" fill="%230f172a">Fig 1.1: Epidemiological 2x2 Exposure-Outcome Study Design</text><rect x="30" y="55" width="130" height="45" rx="8" fill="%23dbeafe" stroke="%232563eb"/><text x="95" y="82" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%231e3a8a">Population (N = 400)</text><line x1="160" y1="77" x2="210" y2="55" stroke="%23475569" stroke-width="2"/><line x1="160" y1="77" x2="210" y2="125" stroke="%23475569" stroke-width="2"/><rect x="210" y="35" width="135" height="40" rx="8" fill="%23fef3c7" stroke="%23d97706"/><text x="277" y="59" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%2392400e">Smokers (n = 150)</text><rect x="210" y="105" width="135" height="40" rx="8" fill="%23dcfce7" stroke="%2316a34a"/><text x="277" y="129" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%23166534">Non-Smokers (n = 250)</text><rect x="375" y="35" width="120" height="40" rx="8" fill="%23fee2e2" stroke="%23dc2626"/><text x="435" y="59" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23991b1b">Hypertensive: a=60</text><rect x="375" y="105" width="120" height="40" rx="8" fill="%23f1f5f9" stroke="%2364748b"/><text x="435" y="129" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23334155">Hypertensive: c=50</text></svg>
+IMAGE_CAPTION: Fig 1.1: Cohort Distribution of Smoking Exposure and Hypertension Status (N = 400)
+TABLE_TITLE: 2x2 Epidemiological Contingency Table
+| Exposure Status | Hypertensive (Cases) | Normotensive (Controls) | Total |
+| Smokers (Exposed) | a = 60 | b = 90 | 150 |
+| Non-Smokers (Unexposed) | c = 50 | d = 200 | 250 |
+| Total | 110 | 290 | 400 |
+(a) Calculate the prevalence of hypertension among smokers and non-smokers respectively. [6 marks]
+(b) Compute the Odds Ratio (OR) of hypertension associated with smoking. [8 marks]
+(c) Interpret your findings for the District Health Officer. [6 marks]
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Prevalence in smokers = 60/150 (40%), non-smokers = 50/250 (20%). OR = (60*200)/(90*50) = 12000/4500 = 2.67.
+
+================================================================================
+SECTION C: STRUCTURED CASE SCENARIOS & ESSAY QUESTIONS (40 MARKS)
+SECTION INSTRUCTIONS: Answer ANY TWO (2) questions from this section. Each question carries 20 marks.
+================================================================================
+
+Q6. [TYPE: tabular] [MARKS: 20] Reconcile the following trial balance extract and prepare the adjusted schedule of Current Assets and Current Liabilities as at 31st December 2026:
+TABLE_TITLE: Trial Balance Extract as at 31st December 2026
+| Account Code | Account Description | Debit (UGX '000) | Credit (UGX '000) |
+| 1010 | Cash and Bank Balances | 42,500 | - |
+| 1020 | Accounts Receivable | 28,000 | - |
+| 2010 | Accounts Payable | - | 19,500 |
+| 2020 | Accrued Utilities | - | 4,500 |
+(a) Construct the classified Statement of Working Capital schedule showing Net Current Assets. [12 marks]
+(b) Calculate the Current Ratio and Quick Acid-Test Ratio, commenting on liquidity. [8 marks]
+ALLOW_STUDENT_TABLE: YES
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Current Assets = 70,500; Current Liabilities = 24,000; Net Working Capital = 46,500; Current Ratio = 2.94 : 1.
+
+Q7. [TYPE: structured] [MARKS: 20] Discuss the institutional governance, cybersecurity, and clinical data privacy frameworks required when deploying an Electronic Medical Record (EMR) system across a multi-campus teaching hospital.
+(a) Explain four (4) role-based access control (RBAC) safeguards for protecting patient records. [10 marks]
+(b) Evaluate the disaster recovery and audit logging protocols mandated by national health data regulations. [10 marks]
+MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks) and 5 marks each for disaster recovery and immutable audit trail architecture (10 marks).
+

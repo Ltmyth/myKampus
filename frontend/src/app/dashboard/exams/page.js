@@ -236,12 +236,17 @@ export default function ExamsPage() {
   const [optD, setOptD] = useState('');
   const [correctOpt, setCorrectOpt] = useState('A');
 
-  // Form state (Academic Registrar Exam Timetable)
+  // Form state (Academic Registrar / Faculty Admin Exam Timetable)
   const [showTimetableModal, setShowTimetableModal] = useState(false);
+  const [editingTimetableId, setEditingTimetableId] = useState(null);
   const [ttFormData, setTtFormData] = useState({
     faculty: '',
     course: '',
     course_unit: '',
+    lecturer: '',
+    semester: 1,
+    academic_year: '2026/2027',
+    year_of_study: 1,
     title: '',
     exam_date: '',
     start_time: '09:00',
@@ -249,17 +254,30 @@ export default function ExamsPage() {
     venue: 'Main Examination Hall',
     invigilator: ''
   });
+  const [selectedTimetableId, setSelectedTimetableId] = useState('');
 
   // UI notifications
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Scorecard Preview Modal State
+  // Scorecard Preview & Full Exam Building Studio Modal State
   const [examScorecardPreviewData, setExamScorecardPreviewData] = useState(null);
+  const [studioActiveSection, setStudioActiveSection] = useState('ALL');
+  const [studioPaperInstructions, setStudioPaperInstructions] = useState('');
+  const [studioSectionsConfig, setStudioSectionsConfig] = useState([
+    { code: 'A', title: 'SECTION A: Multiple Choice / Objective Questions', instructions: 'Attempt ALL questions in this section.', total_marks: 20, compulsory: true },
+    { code: 'B', title: 'SECTION B: Structured, Calculation & Tabular Questions', instructions: 'Attempt ALL questions in this section. Show all working for calculations.', total_marks: 40, compulsory: true },
+    { code: 'C', title: 'SECTION C: Long Essay / Case Study Questions', instructions: 'Answer ANY TWO (2) questions from this section.', total_marks: 40, compulsory: false }
+  ]);
+  const [showStudioSectionsEditor, setShowStudioSectionsEditor] = useState(false);
+  const [savingPaperConfig, setSavingPaperConfig] = useState(false);
   const [editingExamQId, setEditingExamQId] = useState(null);
   const [showExamAddQ, setShowExamAddQ] = useState(false);
+  const [tablePasteText, setTablePasteText] = useState('');
   const [examQEditForm, setExamQEditForm] = useState({
+    section: 'A',
+    question_number: '',
     question_type: 'mcq',
     question_text: '',
     points: 1.0,
@@ -268,7 +286,14 @@ export default function ExamsPage() {
     option_b: '',
     option_c: '',
     option_d: '',
-    correct_option: 'A'
+    correct_option: 'A',
+    sub_parts: [],
+    table_data: null,
+    image_data: '',
+    image_caption: '',
+    formula_data: '',
+    allow_student_table: false,
+    allow_student_calculation: false
   });
 
   // Structured Questions Grading Modal State (Lecturers & Authorized Users)
@@ -277,11 +302,13 @@ export default function ExamsPage() {
   const [gradingForm, setGradingForm] = useState({ grades: {}, feedback: '' });
   const [gradingLoading, setGradingLoading] = useState(false);
 
-  // Aiken TXT Upload Modal State
+  // Rich Question Paper & Aiken TXT Upload Modal State
   const [showExamTxtModal, setShowExamTxtModal] = useState(false);
   const [examTxtMode, setExamTxtMode] = useState('new'); // 'new' | 'append'
   const [examTxtFile, setExamTxtFile] = useState(null);
   const [examTxtText, setExamTxtText] = useState('');
+  const [examTxtImageMap, setExamTxtImageMap] = useState({}); // { filename: dataUri }
+  const [examTxtTimetableId, setExamTxtTimetableId] = useState('');
   const [examTxtTitle, setExamTxtTitle] = useState('');
   const [examTxtCourseUnit, setExamTxtCourseUnit] = useState('');
   const [examTxtUnitSearchQuery, setExamTxtUnitSearchQuery] = useState('');
@@ -303,11 +330,38 @@ export default function ExamsPage() {
   const [editSpecialStudentSearch, setEditSpecialStudentSearch] = useState('');
 
   const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
+  const isFacultyAdmin = user?.role === 'faculty_admin';
+  const isDean = user?.role === 'dean';
   const isRegistrarOrStaff = ['registrar', 'admin', 'platform_coordinator'].includes(user?.role);
-  const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
+  const canCreateTimetable = ['faculty_admin', 'registrar', 'admin', 'platform_coordinator'].includes(user?.role);
+  const canApproveExam = ['dean', 'admin', 'platform_coordinator', 'faculty_admin'].includes(user?.role);
+  const isExecutiveReadOnly = ['dvc', 'vc'].includes(user?.role);
   const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'registrar', 'dean', 'dvc', 'vc'].includes(user?.role);
   const isLecturer = user?.role === 'lecturer';
-  const canBuildExam = ['lecturer', 'admin', 'platform_coordinator'].includes(user?.role) && !['faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
+
+  // Compute timetable slots where the current lecturer is assigned/timetabled
+  const myTimetableSlots = isAdmin
+    ? examTimetables
+    : examTimetables.filter(tt => {
+        if (!user) return false;
+        if (tt.lecturer === user.id || tt.invigilator === user.id) return true;
+        if ((tt.assigned_lecturers_details || []).some(l => l.id === user.id)) return true;
+        if (tt.course_unit) {
+          const cu = courseUnits.find(u => u.id === tt.course_unit);
+          if (cu && ((cu.lecturers || []).includes(user.id) || (cu.lecturer_details || []).some(l => l.id === user.id))) return true;
+        }
+        if (tt.course && !tt.course_unit) {
+          if ((user.assigned_courses || []).includes(tt.course)) return true;
+          const hasCuInCourse = courseUnits.some(u => u.course === tt.course && ((u.lecturers || []).includes(user.id) || (u.lecturer_details || []).some(l => l.id === user.id)));
+          if (hasCuInCourse) return true;
+        }
+        return false;
+      });
+
+  const isTimetabledLecturer = isLecturer && myTimetableSlots.length > 0;
+  // Exams can ONLY be set by timetabled lecturers and admins
+  const canBuildExam = isAdmin || isTimetabledLecturer;
+  const canEditExamStudio = isAdmin || isLecturer;
 
   useEffect(() => {
     loadExamData();
@@ -527,19 +581,74 @@ export default function ExamsPage() {
   const examSubPassRate = examSubTotalCount > 0 ? ((examSubPassedCount / examSubTotalCount) * 100).toFixed(1) : '0.0';
   const examSubAvgScore = examSubTotalCount > 0 ? (filteredExamSubmissions.reduce((acc, a) => acc + (a.score || 0), 0) / examSubTotalCount).toFixed(1) : '0.0';
 
+  const applyTimetableSlotToExamForm = (tt) => {
+    if (!tt) return;
+    setSelectedTimetableId(String(tt.id));
+    if (tt.course_unit) {
+      setSelectedCourseUnit(String(tt.course_unit));
+    }
+    if (tt.course) {
+      setSelectedCourse(String(tt.course));
+      setTargetCourseIds([String(tt.course)]);
+    }
+    const yr = tt.year_of_study || 1;
+    setExamYearOfStudy(yr);
+    setTargetYears([yr]);
+    setExamSemester(String(tt.semester || 1));
+    setExamAcademicYear(tt.academic_year || '2026/2027');
+    if (tt.duration_minutes) {
+      setDuration(tt.duration_minutes);
+    } else if (tt.start_time && tt.end_time) {
+      const [sh, sm] = String(tt.start_time).split(':').map(Number);
+      const [eh, em] = String(tt.end_time).split(':').map(Number);
+      const mins = (eh * 60 + (em || 0)) - (sh * 60 + (sm || 0));
+      if (mins > 0) setDuration(mins);
+    }
+    if (tt.exam_date) {
+      const stTime = String(tt.start_time || '09:00').slice(0, 5);
+      const edTime = String(tt.end_time || '12:00').slice(0, 5);
+      setScheduledStart(`${tt.exam_date}T${stTime}`);
+      setDueDate(`${tt.exam_date}T${edTime}`);
+    }
+    const unitName = tt.course_unit_name || (courseUnits.find(u => u.id === tt.course_unit)?.name) || '';
+    if (unitName) {
+      setExamTitle(`Final Examination - ${unitName}`);
+    } else if (tt.title) {
+      setExamTitle(tt.title);
+    }
+  };
+
+  const handleSelectTimetableForExam = (ttId) => {
+    setSelectedTimetableId(ttId);
+    if (!ttId) return;
+    const tt = examTimetables.find(item => String(item.id) === String(ttId));
+    if (tt) {
+      applyTimetableSlotToExamForm(tt);
+    }
+  };
+
   const handleSelectCourseUnit = (unitId) => {
     setSelectedCourseUnit(unitId);
     if (unitId) {
       const u = courseUnits.find(item => item.id === parseInt(unitId));
+      // Check if there is an ExamTimetable slot for this course unit (or its parent course)
+      const matchingTt = examTimetables.find(t => String(t.course_unit) === String(unitId)) ||
+        (u ? examTimetables.find(t => !t.course_unit && String(t.course) === String(u.course)) : null);
+      if (matchingTt) {
+        applyTimetableSlotToExamForm(matchingTt);
+      }
       if (u) {
         const parentC = courses.find(c => c.code === u.course_code || c.id === u.course);
-        if (parentC) setSelectedCourse(parentC.id);
-        if (u.year_of_study) setExamYearOfStudy(u.year_of_study);
-        if (u.semester) setExamSemester(String(u.semester));
+        if (parentC) {
+          setSelectedCourse(String(parentC.id));
+          setTargetCourseIds(prev => prev.length ? prev : [String(parentC.id)]);
+        }
+        if (!matchingTt && u.year_of_study) setExamYearOfStudy(u.year_of_study);
+        if (!matchingTt && u.semester) setExamSemester(String(u.semester));
         if (u.name) {
           setExamTitle(prev => {
             const trimmed = prev.trim();
-            if (!trimmed) return `Final Exam - ${u.name}`;
+            if (!trimmed) return `Final Examination - ${u.name}`;
             if (!trimmed.toLowerCase().includes(u.name.toLowerCase())) {
               return `${trimmed} - ${u.name}`;
             }
@@ -689,15 +798,135 @@ export default function ExamsPage() {
     }
   };
 
+  const handleToggleDeanApproval = async (examItem) => {
+    if (!canApproveExam) {
+      setErrorMsg('Permission Denied: Only Faculty Deans and Authorized Admins can approve published examinations.');
+      return;
+    }
+    if (!examItem.is_published && !examItem.is_active && !examItem.is_approved_by_dean) {
+      setErrorMsg('Cannot approve a draft examination. The author must publish the examination first before Dean approval.');
+      return;
+    }
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post(`/exams/${examItem.id}/approve_exam/`);
+      setSuccessMsg(res.detail || 'Examination approval status updated.');
+      if (examScorecardPreviewData && examScorecardPreviewData.id === examItem.id) {
+        const updated = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
+        setExamScorecardPreviewData(updated);
+      }
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to update Dean approval status.');
+    }
+  };
+
+  const DEFAULT_SECTIONS_CONFIG = [
+    { code: 'A', title: 'SECTION A: Multiple Choice / Objective Questions', instructions: 'Attempt ALL questions in this section.', total_marks: 20, compulsory: true },
+    { code: 'B', title: 'SECTION B: Structured, Calculation & Tabular Questions', instructions: 'Attempt ALL questions in this section. Show all working for calculations.', total_marks: 40, compulsory: true },
+    { code: 'C', title: 'SECTION C: Long Essay / Case Scenario Questions', instructions: 'Answer ANY TWO (2) questions from this section.', total_marks: 40, compulsory: false }
+  ];
+
+  const resetStudioQuestionForm = (defaultSection = 'A') => {
+    setExamQEditForm({
+      section: defaultSection === 'ALL' ? 'A' : (defaultSection || 'A'),
+      question_number: '',
+      question_type: 'mcq',
+      question_text: '',
+      points: 1.0,
+      guidelines: '',
+      option_a: '',
+      option_b: '',
+      option_c: '',
+      option_d: '',
+      correct_option: 'A',
+      sub_parts: [],
+      table_data: null,
+      image_data: '',
+      image_caption: '',
+      formula_data: '',
+      allow_student_table: false,
+      allow_student_calculation: false
+    });
+    setTablePasteText('');
+  };
+
   const handlePreviewExamScorecard = async (examItem) => {
     try {
       const data = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
       setExamScorecardPreviewData(data);
+      setStudioPaperInstructions(data.instructions || '1. Read all instructions carefully before answering.\n2. Write clear, legible responses and show all calculation steps where applicable.\n3. Observe the compulsory and optional question rules indicated for each section.');
+      setStudioSectionsConfig(
+        Array.isArray(data.sections_config) && data.sections_config.length > 0
+          ? data.sections_config
+          : DEFAULT_SECTIONS_CONFIG
+      );
+      setStudioActiveSection('ALL');
       setEditingExamQId(null);
       setShowExamAddQ(false);
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to load exam scorecard preview.');
+      setErrorMsg(err.message || 'Failed to load exam studio & scorecard preview.');
     }
+  };
+
+  const handleSavePaperConfig = async (examId) => {
+    if (!examId) return;
+    setSavingPaperConfig(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      await api.post(`/exams/${examId}/save_paper_config/`, {
+        instructions: studioPaperInstructions,
+        sections_config: studioSectionsConfig
+      });
+      const updated = await api.get(`/exams/${examId}/preview_scorecard/`);
+      setExamScorecardPreviewData(updated);
+      setSuccessMsg('Exam paper instructions and section structure (Sections A, B, C) saved!');
+      setShowStudioSectionsEditor(false);
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to save exam paper configuration.');
+    } finally {
+      setSavingPaperConfig(false);
+    }
+  };
+
+  const handleImageUploadForQuestion = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('Image size must be under 5MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      setExamQEditForm(prev => ({
+        ...prev,
+        image_data: ev.target?.result || '',
+        image_caption: prev.image_caption || file.name.replace(/\.[^/.]+$/, '')
+      }));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleParseTablePaste = () => {
+    if (!tablePasteText.trim()) return;
+    const lines = tablePasteText.trim().split(/\r?\n/).filter(l => l.trim());
+    if (lines.length === 0) return;
+    const delimiter = lines[0].includes('\t') ? '\t' : ',';
+    const parsedRows = lines.map(line => line.split(delimiter).map(cell => cell.trim()));
+    const headers = parsedRows[0] || ['Column 1', 'Column 2'];
+    const rows = parsedRows.length > 1 ? parsedRows.slice(1) : [headers.map(() => '')];
+    setExamQEditForm(prev => ({
+      ...prev,
+      table_data: {
+        title: prev.table_data?.title || 'Data Table',
+        headers,
+        rows
+      }
+    }));
+    setTablePasteText('');
   };
 
   const handleSaveExamScorecardQuestion = async (examId, qId = null) => {
@@ -713,40 +942,70 @@ export default function ExamsPage() {
     }
 
     if (!examQEditForm.question_text?.trim()) {
-      setErrorMsg('Question text is required.');
+      setErrorMsg('Question text / prompt is required.');
       return;
     }
 
-    const isStructured = examQEditForm.question_type === 'structured';
-    if (!isStructured && (!examQEditForm.option_a?.trim() || !examQEditForm.option_b?.trim())) {
+    const qType = examQEditForm.question_type || 'mcq';
+    const isMcq = qType === 'mcq';
+    if (isMcq && (!examQEditForm.option_a?.trim() || !examQEditForm.option_b?.trim())) {
       setErrorMsg('Option A and Option B are required for Multiple Choice questions.');
       return;
     }
 
+    const cleanSubParts = Array.isArray(examQEditForm.sub_parts)
+      ? examQEditForm.sub_parts.filter(sp => sp && (sp.text?.trim() || sp.label?.trim())).map(sp => ({
+          label: (sp.label || '').trim(),
+          text: (sp.text || '').trim(),
+          points: parseFloat(sp.points || 0)
+        }))
+      : [];
+
+    const subPartsSum = cleanSubParts.reduce((acc, sp) => acc + (Number(sp.points) || 0), 0);
+    const finalPoints = subPartsSum > 0 && (!examQEditForm.points || examQEditForm.points <= 1)
+      ? subPartsSum
+      : parseFloat(examQEditForm.points || 1.0);
+
     const payload = {
-      question_type: isStructured ? 'structured' : 'mcq',
+      section: (examQEditForm.section || 'A').toUpperCase(),
+      question_number: (examQEditForm.question_number || '').trim(),
+      question_type: qType,
       question_text: examQEditForm.question_text.trim(),
-      points: parseFloat(examQEditForm.points || 1.0),
+      points: finalPoints,
       guidelines: (examQEditForm.guidelines || '').trim(),
-      option_a: isStructured ? '' : (examQEditForm.option_a || '').trim(),
-      option_b: isStructured ? '' : (examQEditForm.option_b || '').trim(),
-      option_c: isStructured ? '' : (examQEditForm.option_c || '').trim(),
-      option_d: isStructured ? '' : (examQEditForm.option_d || '').trim(),
-      correct_option: isStructured ? '' : (examQEditForm.correct_option || 'A')
+      option_a: isMcq ? (examQEditForm.option_a || '').trim() : '',
+      option_b: isMcq ? (examQEditForm.option_b || '').trim() : '',
+      option_c: isMcq ? (examQEditForm.option_c || '').trim() : '',
+      option_d: isMcq ? (examQEditForm.option_d || '').trim() : '',
+      correct_option: isMcq ? (examQEditForm.correct_option || 'A') : '',
+      sub_parts: cleanSubParts,
+      table_data: examQEditForm.table_data && Array.isArray(examQEditForm.table_data.headers) && examQEditForm.table_data.headers.length > 0
+        ? examQEditForm.table_data
+        : null,
+      image_data: examQEditForm.image_data || '',
+      image_caption: (examQEditForm.image_caption || '').trim(),
+      formula_data: (examQEditForm.formula_data || '').trim(),
+      allow_student_table: Boolean(examQEditForm.allow_student_table || qType === 'tabular'),
+      allow_student_calculation: Boolean(examQEditForm.allow_student_calculation || qType === 'calculation')
     };
 
     try {
       if (qId) {
         await api.patch(`/exam-questions/${qId}/`, payload);
-        setSuccessMsg('Exam question updated successfully!');
+        setSuccessMsg('Exam question updated in Studio successfully!');
       } else {
         await api.post(`/exams/${examId}/questions/`, payload);
-        setSuccessMsg('New question added to exam scorecard!');
+        setSuccessMsg(`New question added to Section ${payload.section} in Exam Studio!`);
       }
       setEditingExamQId(null);
       setShowExamAddQ(false);
+      resetStudioQuestionForm(payload.section);
       const updated = await api.get(`/exams/${examId}/preview_scorecard/`);
       setExamScorecardPreviewData(updated);
+      if (selectedExam?.id === examId) {
+        const qData = await api.get(`/exams/${examId}/questions/`);
+        setQuestions(qData || []);
+      }
       loadExamData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to save exam question.');
@@ -789,66 +1048,62 @@ export default function ExamsPage() {
 
   const handleCreateExam = async (e) => {
     e.preventDefault();
-    if (isExecutiveReadOnly || !canBuildExam) return;
+    if (isExecutiveReadOnly || !canBuildExam) {
+      setErrorMsg('Permission Denied: Only timetabled lecturers and administrators can set examination papers.');
+      return;
+    }
     const finalCourseIds = targetCourseIds.length > 0 ? targetCourseIds : (selectedCourse ? [parseInt(selectedCourse)] : []);
-    if (!examTitle || (finalCourseIds.length === 0 && !selectedCourseUnit)) {
-      setErrorMsg('Please enter an exam title, course unit, and course program(s).');
+    if (!examTitle && !selectedCourseUnit && !selectedTimetableId) {
+      setErrorMsg('Please select an Exam Timetable slot or Course Unit and enter an Exam Title.');
       return;
     }
-    if (!isAdmin && examYearOfStudy === 0 && !selectedCourseUnit) {
-      setErrorMsg('Only System Administrators can set exams for All Course Units & All Years (Year 0). Please select an assigned course unit.');
+    if (!isAdmin && examYearOfStudy === 0 && !selectedCourseUnit && !selectedTimetableId) {
+      setErrorMsg('Only System Administrators can set exams for All Course Units & All Years (Year 0). Please select a timetabled course unit.');
       return;
-    }
-    if (scheduledStart && new Date(scheduledStart).getTime() < Date.now() - 60000) {
-      setErrorMsg('Validation Error: Exam start date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
-      return;
-    }
-    if (dueDate) {
-      if (new Date(dueDate).getTime() < Date.now() - 60000) {
-        setErrorMsg('Validation Error: Exam stop date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
-        return;
-      }
-      if (scheduledStart && new Date(dueDate).getTime() <= new Date(scheduledStart).getTime()) {
-        setErrorMsg('Validation Error: Stop date & time must be strictly after the start date & time.');
-        return;
-      }
     }
     setErrorMsg('');
     setSuccessMsg('');
     setSubmitting(true);
 
     try {
-      let finalTitle = examTitle.trim();
+      let finalTitle = (examTitle || 'Final Examination').trim();
       const unitObj = courseUnits.find(u => String(u.id) === String(selectedCourseUnit));
       if (unitObj && unitObj.name && !finalTitle.toLowerCase().includes(unitObj.name.toLowerCase())) {
         finalTitle = `${finalTitle} - ${unitObj.name}`;
       }
 
-      const primaryCourseId = selectedCourse ? parseInt(selectedCourse) : (finalCourseIds[0] || null);
+      const primaryCourseId = selectedCourse ? parseInt(selectedCourse) : (finalCourseIds[0] ? parseInt(finalCourseIds[0]) : null);
       const extraCourses = finalCourseIds.filter(id => parseInt(id) !== primaryCourseId).map(id => parseInt(id));
 
       const payload = {
         title: finalTitle,
+        timetable_id: selectedTimetableId ? parseInt(selectedTimetableId) : null,
         course: primaryCourseId,
         additional_courses: extraCourses,
         target_course_ids: finalCourseIds.map(id => parseInt(id)),
         course_unit: selectedCourseUnit ? parseInt(selectedCourseUnit) : null,
         additional_course_units: [],
-        duration_minutes: parseInt(duration),
-        year_of_study: parseInt(examYearOfStudy),
+        duration_minutes: parseInt(duration || 180),
+        year_of_study: parseInt(examYearOfStudy || 1),
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(examYearOfStudy || 1)],
-        semester: parseInt(examSemester || 0),
+        semester: parseInt(examSemester || 1),
         academic_year: examAcademicYear || '2026/2027',
-        is_active: true,
-        scheduled_start: getUgandanISOString(scheduledStart),
-        due_date: getUgandanISOString(dueDate),
+        // Saved as draft upon confirmed creation until published by author
+        is_active: false,
+        is_published: false,
+        instructions: studioPaperInstructions || '1. Read all instructions carefully before answering.\n2. Write clear, legible responses and show all calculation steps where applicable.\n3. Observe the compulsory and optional question rules indicated for each section.',
+        sections_config: DEFAULT_SECTIONS_CONFIG,
+        scheduled_start: scheduledStart ? getUgandanISOString(scheduledStart) : null,
+        due_date: dueDate ? getUgandanISOString(dueDate) : null,
         is_special: isSpecialExam,
         special_students: isSpecialExam ? specialStudentIds.map(id => parseInt(id)) : []
       };
 
       const created = await api.post('/exams/', payload);
-      setSuccessMsg('Exam paper(s) created successfully! Manage questions below.');
+      const createdExam = Array.isArray(created) ? created[0] : created;
+      setSuccessMsg('Exam paper saved as a DRAFT! Opening the Exam Building Studio — add your Sections (A, B, C), calculations, tables, or images, then click "Publish Exam" when ready for Faculty Dean approval.');
       setExamTitle('');
+      setSelectedTimetableId('');
       setSelectedCourse('');
       setTargetCourseIds([]);
       setTargetYears([]);
@@ -856,12 +1111,15 @@ export default function ExamsPage() {
       setTargetCourseUnitIds([]);
       setScheduledStart('');
       setDueDate('');
-      setExamSemester('0');
+      setExamSemester('1');
       setExamAcademicYear('2026/2027');
       setIsSpecialExam(false);
       setSpecialStudentIds([]);
-      loadExamData();
-      if (created && !Array.isArray(created)) setSelectedExam(created);
+      await loadExamData();
+      if (createdExam && createdExam.id) {
+        setSelectedExam(createdExam);
+        handlePreviewExamScorecard(createdExam);
+      }
     } catch (err) {
       setErrorMsg(err.message || 'Failed to create exam paper.');
     } finally {
@@ -869,10 +1127,28 @@ export default function ExamsPage() {
     }
   };
 
+  const handleTxtCompanionImagesChange = (e) => {
+    const files = Array.from(e.target.files || []);
+    files.forEach(file => {
+      if (file.size > 5 * 1024 * 1024) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const dataUrl = ev.target?.result;
+        if (dataUrl) {
+          setExamTxtImageMap(prev => ({
+            ...prev,
+            [file.name]: dataUrl
+          }));
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
   const handleUploadTxtExam = async (e) => {
     e.preventDefault();
     if (!examTxtFile && !examTxtText.trim()) {
-      setErrorMsg('Please select a .txt file or paste Aiken formatted text.');
+      setErrorMsg('Please select a .txt file or paste formatted question paper text.');
       return;
     }
     setErrorMsg('');
@@ -885,52 +1161,73 @@ export default function ExamsPage() {
       } else {
         formData.append('txt_text', examTxtText);
       }
+      if (examTxtImageMap && Object.keys(examTxtImageMap).length > 0) {
+        formData.append('image_map', JSON.stringify(examTxtImageMap));
+      }
 
-      if (examTxtMode === 'append' && selectedExam) {
-        if (isLecturer && selectedExam.lecturer !== user?.id && selectedExam.lecturer_name !== user?.username) {
+      const targetExamObj = examScorecardPreviewData || selectedExam;
+
+      if (examTxtMode === 'append' && targetExamObj) {
+        if (isLecturer && targetExamObj.lecturer !== user?.id && targetExamObj.lecturer_name !== user?.username) {
           setErrorMsg('Permission Denied: You can only import questions into exams that you created.');
           setSubmitting(false);
           return;
         }
-        if (isLecturer && selectedExam.is_approved_by_dean) {
+        if (isLecturer && targetExamObj.is_approved_by_dean) {
           setErrorMsg('Permission Denied: Approved exams cannot be modified by the lecturer.');
           setSubmitting(false);
           return;
         }
-        const res = await api.post(`/exams/${selectedExam.id}/import_txt_questions/`, formData);
-        setSuccessMsg(res.detail || `Successfully imported ${res.questions_imported || 0} questions into exam paper!`);
+        const res = await api.post(`/exams/${targetExamObj.id}/import_txt_questions/`, formData);
+        setSuccessMsg(res.detail || `Successfully imported ${res.questions_imported || res.count || 0} questions across Sections (${(res.sections_imported || ['A']).join(', ')}) into exam paper!`);
         setShowExamTxtModal(false);
         setExamTxtFile(null);
         setExamTxtText('');
-        const qData = await api.get(`/exams/${selectedExam.id}/questions/`);
+        setExamTxtImageMap({});
+        const qData = await api.get(`/exams/${targetExamObj.id}/questions/`);
         setQuestions(qData || []);
+        if (examScorecardPreviewData && examScorecardPreviewData.id === targetExamObj.id) {
+          const updatedPreview = await api.get(`/exams/${targetExamObj.id}/preview_scorecard/`);
+          setExamScorecardPreviewData(updatedPreview);
+          if (updatedPreview.instructions) setStudioPaperInstructions(updatedPreview.instructions);
+          if (Array.isArray(updatedPreview.sections_config) && updatedPreview.sections_config.length > 0) {
+            setStudioSectionsConfig(updatedPreview.sections_config);
+          }
+        }
         loadExamData();
       } else {
-        if (!examTxtCourseUnit) {
-          setErrorMsg('Please select a Course Unit for the new examination.');
+        if (!examTxtCourseUnit && !examTxtTimetableId) {
+          setErrorMsg('Please select a Timetable Slot or Course Unit for the new examination.');
           setSubmitting(false);
           return;
         }
-        let txtTitle = (examTxtTitle || 'Aiken Imported Examination').trim();
+        let txtTitle = (examTxtTitle || 'End of Semester Examination').trim();
         const cuObj = courseUnits.find(u => String(u.id) === String(examTxtCourseUnit));
         if (cuObj && cuObj.name && !txtTitle.toLowerCase().includes(cuObj.name.toLowerCase())) {
           txtTitle = `${txtTitle} - ${cuObj.name}`;
         }
         formData.append('title', txtTitle);
-        formData.append('course_unit', examTxtCourseUnit);
+        if (examTxtTimetableId) formData.append('timetable_id', examTxtTimetableId);
+        if (examTxtCourseUnit) formData.append('course_unit', examTxtCourseUnit);
         formData.append('exam_type', examTxtType);
         formData.append('duration_minutes', examTxtDuration);
-        formData.append('semester', examSemester || '0');
+        formData.append('semester', examSemester || '1');
         formData.append('academic_year', examAcademicYear || '2026/2027');
         if (examTxtScheduledStart) formData.append('scheduled_start', examTxtScheduledStart);
         if (examTxtDueDate) formData.append('due_date', examTxtDueDate);
 
         const res = await api.post('/exams/create_from_txt/', formData);
-        setSuccessMsg(res.detail || `Examination "${res.title}" created with ${res.questions_count || 0} questions!`);
+        const createdExam = res.exam || res;
+        setSuccessMsg(res.detail || `Draft examination "${createdExam?.title || txtTitle}" created with ${res.questions_count || 0} questions!`);
         setShowExamTxtModal(false);
         setExamTxtFile(null);
         setExamTxtText('');
-        loadExamData();
+        setExamTxtImageMap({});
+        await loadExamData();
+        if (createdExam && createdExam.id) {
+          setSelectedExam(createdExam);
+          handlePreviewExamScorecard(createdExam);
+        }
       }
     } catch (err) {
       setErrorMsg(err.message || 'Failed to import .txt exam paper. Check formatting.');
@@ -939,32 +1236,105 @@ export default function ExamsPage() {
     }
   };
 
-  const downloadSampleAikenExam = () => {
-    const sample = `A patient correctly states their name but cannot identify the hospital or date. How should this be documented?
+  const SAMPLE_STUDIO_QUESTION_PAPER_TXT = `================================================================================
+CLARKE INTERNATIONAL UNIVERSITY (CIU)
+OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
+================================================================================
+INSTRUCTIONS:
+1. Attempt ALL questions in Section A and Section B.
+2. Answer ANY TWO (2) questions from Section C.
+3. Show all mathematical formulas, statistical workings, and schedules clearly.
+================================================================================
+
+================================================================================
+SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Each question carries 2 marks.
+================================================================================
+
+Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or current date. How should this clinical finding be documented?
 A. Alert and oriented ×3
-B. Alert and oriented ×2
-C. Disoriented
-D. Confused
+B. Oriented to person only
+C. Comatose and unresponsive
+D. Delirious with focal deficit
 ANSWER: B
 
-A patient opens eyes only when painful stimuli is applied. This level of consciousness is:
-A. Lethargic
-B. Obtunded
-C. Stuporous
-D. Comatose
-ANSWER: C
+Q2. [TYPE: mcq] [MARKS: 2] In capital budgeting, which decision rule accepts an investment project when its Net Present Value (NPV) is evaluated at the cost of capital?
+A. Accept when NPV is strictly less than zero (NPV < 0)
+B. Accept when NPV is equal to or greater than zero (NPV >= 0)
+C. Accept only when Internal Rate of Return is zero (IRR = 0)
+D. Reject whenever cash inflows exceed initial outlay
+ANSWER: B
 
-Double vision (diplopia) indicates dysfunction of:
-A. CN I
-B. CN II
-C. CN III, IV, or VI
-D. CN VIII
-ANSWER: C`;
-    const blob = new Blob([sample], { type: 'text/plain' });
+Q3. [TYPE: mcq] [MARKS: 2] Which epidemiological measure is calculated as (New cases during a specified period ÷ Population at risk at start of period) × 1,000?
+A. Point Prevalence Rate
+B. Cumulative Incidence Rate
+C. Case Fatality Ratio
+D. Crude Mortality Rate
+ANSWER: B
+
+================================================================================
+SECTION B: CALCULATIONS, DIAGRAMS & TABULAR DATA (40 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas, tables, and intermediate workings.
+================================================================================
+
+Q4. [TYPE: calculation] [MARKS: 20] Kampala Medical Diagnostics Ltd is evaluating the acquisition of an automated hematology analyzer costing UGX 80,000,000. The projected cash flows over 3 years are presented in the schedule below:
+FORMULA: NPV = ∑ [CF_t / (1 + r)^t] - C_0  |  Discount Rate (r) = 10%  |  Profitability Index (PI) = PV of Inflows ÷ Initial Outlay
+TABLE_TITLE: Projected Cash Flow Schedule (2025 - 2027)
+| Year | Cash Inflow (UGX) | Operating Outflow (UGX) | Net Cash Flow (UGX) |
+| 2025 | 55,000,000 | 15,000,000 | ? |
+| 2026 | 65,000,000 | 20,000,000 | ? |
+| 2027 | 70,000,000 | 20,000,000 | ? |
+(a) Complete the schedule to determine the annual Net Cash Flows for 2025, 2026, and 2027. [6 marks]
+(b) Calculate the Net Present Value (NPV) of the equipment at a 10% discount rate. [10 marks]
+(c) Compute the Profitability Index (PI) and advise management on whether to procure the analyzer. [4 marks]
+ALLOW_STUDENT_CALCULATION: YES
+ALLOW_STUDENT_TABLE: YES
+MARKING GUIDE: Award 2 marks per year for net cash flows (40M, 45M, 50M); 10 marks for discounted PV and NPV working; 4 marks for PI calculation and decision rule.
+
+Q5. [TYPE: calculation] [MARKS: 20] A district biostatistician conducted a cross-sectional screening study on hypertension and smoking status among 400 adults. Refer to the diagram and contingency table below:
+FORMULA: Odds Ratio (OR) = (a × d) ÷ (b × c)  |  chi^2 = ∑ [(O - E)^2 ÷ E]
+IMAGE: data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180"><rect width="520" height="180" rx="12" fill="%23f8fafc" stroke="%23cbd5e1" stroke-width="2"/><text x="260" y="28" font-family="Arial" font-size="13" font-weight="bold" text-anchor="middle" fill="%230f172a">Fig 1.1: Epidemiological 2x2 Exposure-Outcome Study Design</text><rect x="30" y="55" width="130" height="45" rx="8" fill="%23dbeafe" stroke="%232563eb"/><text x="95" y="82" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%231e3a8a">Population (N = 400)</text><line x1="160" y1="77" x2="210" y2="55" stroke="%23475569" stroke-width="2"/><line x1="160" y1="77" x2="210" y2="125" stroke="%23475569" stroke-width="2"/><rect x="210" y="35" width="135" height="40" rx="8" fill="%23fef3c7" stroke="%23d97706"/><text x="277" y="59" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%2392400e">Smokers (n = 150)</text><rect x="210" y="105" width="135" height="40" rx="8" fill="%23dcfce7" stroke="%2316a34a"/><text x="277" y="129" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%23166534">Non-Smokers (n = 250)</text><rect x="375" y="35" width="120" height="40" rx="8" fill="%23fee2e2" stroke="%23dc2626"/><text x="435" y="59" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23991b1b">Hypertensive: a=60</text><rect x="375" y="105" width="120" height="40" rx="8" fill="%23f1f5f9" stroke="%2364748b"/><text x="435" y="129" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23334155">Hypertensive: c=50</text></svg>
+IMAGE_CAPTION: Fig 1.1: Cohort Distribution of Smoking Exposure and Hypertension Status (N = 400)
+TABLE_TITLE: 2x2 Epidemiological Contingency Table
+| Exposure Status | Hypertensive (Cases) | Normotensive (Controls) | Total |
+| Smokers (Exposed) | a = 60 | b = 90 | 150 |
+| Non-Smokers (Unexposed) | c = 50 | d = 200 | 250 |
+| Total | 110 | 290 | 400 |
+(a) Calculate the prevalence of hypertension among smokers and non-smokers respectively. [6 marks]
+(b) Compute the Odds Ratio (OR) of hypertension associated with smoking. [8 marks]
+(c) Interpret your findings for the District Health Officer. [6 marks]
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Prevalence in smokers = 60/150 (40%), non-smokers = 50/250 (20%). OR = (60*200)/(90*50) = 12000/4500 = 2.67.
+
+================================================================================
+SECTION C: STRUCTURED CASE SCENARIOS & ESSAY QUESTIONS (40 MARKS)
+SECTION INSTRUCTIONS: Answer ANY TWO (2) questions from this section. Each question carries 20 marks.
+================================================================================
+
+Q6. [TYPE: tabular] [MARKS: 20] Reconcile the following trial balance extract and prepare the adjusted schedule of Current Assets and Current Liabilities as at 31st December 2026:
+TABLE_TITLE: Trial Balance Extract as at 31st December 2026
+| Account Code | Account Description | Debit (UGX '000) | Credit (UGX '000) |
+| 1010 | Cash and Bank Balances | 42,500 | - |
+| 1020 | Accounts Receivable | 28,000 | - |
+| 2010 | Accounts Payable | - | 19,500 |
+| 2020 | Accrued Utilities | - | 4,500 |
+(a) Construct the classified Statement of Working Capital schedule showing Net Current Assets. [12 marks]
+(b) Calculate the Current Ratio and Quick Acid-Test Ratio, commenting on liquidity. [8 marks]
+ALLOW_STUDENT_TABLE: YES
+ALLOW_STUDENT_CALCULATION: YES
+MARKING GUIDE: Current Assets = 70,500; Current Liabilities = 24,000; Net Working Capital = 46,500; Current Ratio = 2.94 : 1.
+
+Q7. [TYPE: structured] [MARKS: 20] Discuss the institutional governance, cybersecurity, and clinical data privacy frameworks required when deploying an Electronic Medical Record (EMR) system across a multi-campus teaching hospital.
+(a) Explain four (4) role-based access control (RBAC) safeguards for protecting patient records. [10 marks]
+(b) Evaluate the disaster recovery and audit logging protocols mandated by national health data regulations. [10 marks]
+MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks) and 5 marks each for disaster recovery and immutable audit trail architecture (10 marks).`;
+
+  const downloadSampleAikenExam = () => {
+    const blob = new Blob([SAMPLE_STUDIO_QUESTION_PAPER_TXT], { type: 'text/plain;charset=utf-8' });
     const url = window.URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'sample_neuro_aiken.txt';
+    a.download = 'CIU_Sample_Question_Paper_Template.txt';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1054,7 +1424,7 @@ ANSWER: C`;
       const existingGrades = att.structured_grades || {};
       const initialGrades = {};
       (qData || []).forEach(q => {
-        if (q.question_type === 'structured') {
+        if (q.question_type !== 'mcq') {
           const prev = existingGrades[String(q.id)];
           const pts = (prev && typeof prev === 'object') ? prev.points_awarded : (typeof prev === 'number' ? prev : 0);
           const comm = (prev && typeof prev === 'object') ? prev.comment : '';
@@ -1135,9 +1505,50 @@ ANSWER: C`;
     );
   };
 
+  const handleOpenNewTimetableModal = () => {
+    setEditingTimetableId(null);
+    const defaultFacId = isFacultyAdmin && user?.faculty ? user.faculty : (faculties[0]?.id || '');
+    setTtFormData({
+      faculty: defaultFacId,
+      course: '',
+      course_unit: '',
+      lecturer: '',
+      semester: 1,
+      academic_year: '2026/2027',
+      year_of_study: 1,
+      title: '',
+      exam_date: '',
+      start_time: '09:00',
+      end_time: '12:00',
+      venue: 'Main Examination Hall',
+      invigilator: ''
+    });
+    setShowTimetableModal(true);
+  };
+
+  const handleOpenEditTimetable = (tt) => {
+    setEditingTimetableId(tt.id);
+    setTtFormData({
+      faculty: tt.faculty || '',
+      course: tt.course || '',
+      course_unit: tt.course_unit || '',
+      lecturer: tt.lecturer || '',
+      semester: tt.semester || 1,
+      academic_year: tt.academic_year || '2026/2027',
+      year_of_study: tt.year_of_study || 1,
+      title: tt.title || '',
+      exam_date: tt.exam_date || '',
+      start_time: String(tt.start_time || '09:00').slice(0, 5),
+      end_time: String(tt.end_time || '12:00').slice(0, 5),
+      venue: tt.venue || 'Main Examination Hall',
+      invigilator: tt.invigilator || ''
+    });
+    setShowTimetableModal(true);
+  };
+
   const handleCreateExamTimetable = async (e) => {
     e.preventDefault();
-    if (isExecutiveReadOnly) return;
+    if (!canCreateTimetable) return;
     if (!ttFormData.faculty || !ttFormData.course || !ttFormData.title || !ttFormData.exam_date) {
       setErrorMsg('Faculty, Course, Title, and Exam Date are required.');
       return;
@@ -1147,19 +1558,30 @@ ANSWER: C`;
     setSubmitting(true);
 
     try {
-      await api.post('/exam-timetables/', {
+      const payload = {
         faculty: parseInt(ttFormData.faculty),
         course: parseInt(ttFormData.course),
         course_unit: ttFormData.course_unit ? parseInt(ttFormData.course_unit) : null,
+        lecturer: ttFormData.lecturer ? parseInt(ttFormData.lecturer) : null,
+        semester: parseInt(ttFormData.semester || 1),
+        academic_year: ttFormData.academic_year || '2026/2027',
+        year_of_study: parseInt(ttFormData.year_of_study || 1),
         title: ttFormData.title,
         exam_date: ttFormData.exam_date,
         start_time: ttFormData.start_time.length === 5 ? `${ttFormData.start_time}:00` : ttFormData.start_time,
         end_time: ttFormData.end_time.length === 5 ? `${ttFormData.end_time}:00` : ttFormData.end_time,
         venue: ttFormData.venue,
-        invigilator: ttFormData.invigilator ? parseInt(ttFormData.invigilator) : null
-      });
-      setSuccessMsg('Exam timetable entry published successfully!');
+        invigilator: ttFormData.invigilator ? parseInt(ttFormData.invigilator) : (ttFormData.lecturer ? parseInt(ttFormData.lecturer) : null)
+      };
+      if (editingTimetableId) {
+        await api.patch(`/exam-timetables/${editingTimetableId}/`, payload);
+        setSuccessMsg('Exam timetable slot updated successfully!');
+      } else {
+        await api.post('/exam-timetables/', payload);
+        setSuccessMsg('Exam timetable entry published successfully with assigned lecturer!');
+      }
       setShowTimetableModal(false);
+      setEditingTimetableId(null);
       loadExamData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to publish exam timetable slot.');
@@ -1352,12 +1774,46 @@ ANSWER: C`;
             )}
           </div>
 
-          {isRegistrarOrStaff && !isExecutiveReadOnly && (
+          {canBuildExam && !isExecutiveReadOnly && (
             <button
-              onClick={() => setShowTimetableModal(true)}
-              className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+              type="button"
+              onClick={() => {
+                setActiveTab('exams');
+                if (myTimetableSlots.length > 0 && !selectedTimetableId) {
+                  applyTimetableSlotToExamForm(myTimetableSlots[0]);
+                }
+                const formEl = document.getElementById('create-exam-studio-form');
+                if (formEl) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
             >
-              + Publish Exam Timetable Slot
+              <span>➕ Create Exam</span>
+            </button>
+          )}
+
+          {canEditExamStudio && !isExecutiveReadOnly && examsFiltered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetExam = selectedExam || examsFiltered.find(e => !isLecturer || e.lecturer === user?.id || e.lecturer_name === user?.username) || examsFiltered[0];
+                if (targetExam) {
+                  setSelectedExam(targetExam);
+                  handlePreviewExamScorecard(targetExam);
+                }
+              }}
+              className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
+            >
+              <span>✏️ Edit Question Paper</span>
+            </button>
+          )}
+
+          {canCreateTimetable && !isExecutiveReadOnly && (
+            <button
+              type="button"
+              onClick={handleOpenNewTimetableModal}
+              className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
+            >
+              🗓️ + Create Exam Timetable
             </button>
           )}
 
@@ -2197,31 +2653,34 @@ ANSWER: C`;
                                   <td className="px-3 py-3 text-center">
                                     <button
                                       type="button"
-                                      onClick={() => handleSelectExamForQuestions(examItem)}
-                                      className="px-2 py-1 bg-white hover:bg-emerald-50 text-slate-800 border border-emerald-200 font-bold rounded-lg text-[10px] transition-all inline-flex items-center space-x-1 cursor-pointer"
-                                      title="Manage exam questions"
+                                      onClick={() => {
+                                        handleSelectExamForQuestions(examItem);
+                                        handlePreviewExamScorecard(examItem);
+                                      }}
+                                      className="px-2.5 py-1 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 font-extrabold rounded-lg text-[10px] transition-all inline-flex items-center space-x-1 cursor-pointer shadow-2xs"
+                                      title="Open Exam Building Studio & Question Paper"
                                     >
-                                      <span>❓ {examItem.questions_count} Qs</span>
+                                      <span>{canManageThisExam ? `✏️ Edit Paper (${examItem.questions_count} Qs)` : `📋 View Paper (${examItem.questions_count} Qs)`}</span>
                                     </button>
                                   </td>
                                   <td className="px-3 py-3 text-center">
                                     <div className="space-y-1">
-                                      <span className={`px-2 py-0.5 rounded text-[10px] font-black border block ${
-                                        (examItem.status === 'In Progress' || (!examItem.status && (!examItem.due_date || new Date(examItem.due_date) > new Date())))
-                                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                          : examItem.status === 'Scheduled'
-                                          ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                          : 'bg-red-100 text-red-900 border-red-300'
-                                      }`}>
-                                        {examItem.status || 'Active'}
-                                      </span>
+                                      {examItem.is_published || examItem.is_active ? (
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-black bg-emerald-100 text-emerald-900 border border-emerald-300 block">
+                                          🟢 PUBLISHED
+                                        </span>
+                                      ) : (
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300 block">
+                                          🟡 DRAFT
+                                        </span>
+                                      )}
                                       {isApproved ? (
-                                        <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 block">
-                                          ✅ Approved
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-300 block" title={examItem.approved_by_name ? `Approved by ${examItem.approved_by_name}` : 'Approved by Faculty Dean'}>
+                                          ✅ Dean Approved
                                         </span>
                                       ) : (
                                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 block">
-                                          ⏳ Pending
+                                          ⏳ Pending Dean
                                         </span>
                                       )}
                                       <span className={`px-2 py-0.5 rounded text-[10px] font-bold border block ${examItem.is_results_released ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-200 text-slate-600 border-slate-300'}`}>
@@ -2230,7 +2689,7 @@ ANSWER: C`;
                                     </div>
                                   </td>
                                   <td className="px-4 py-3 text-center">
-                                    <div className="flex items-center justify-center space-x-1">
+                                    <div className="flex flex-wrap items-center justify-center gap-1">
                                       <button
                                         type="button"
                                         onClick={() => openLiveStudentsModal(examItem)}
@@ -2254,10 +2713,10 @@ ANSWER: C`;
                                       <button
                                         type="button"
                                         onClick={() => handlePreviewExamScorecard(examItem)}
-                                        className="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold rounded-lg transition-all cursor-pointer"
-                                        title="Preview exam paper and scorecard layout"
+                                        className="px-2.5 py-1 bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-extrabold rounded-lg transition-all cursor-pointer shadow-2xs"
+                                        title={canManageThisExam ? 'Open Exam Building Studio to edit sections, questions, calculations, images & tables' : 'Preview Question Paper & Scorecard'}
                                       >
-                                        👁️
+                                        {canManageThisExam ? '✏️ Edit Question Paper' : '👁️ View Paper'}
                                       </button>
                                       {!isExecutiveReadOnly && (
                                         <>
@@ -2266,22 +2725,22 @@ ANSWER: C`;
                                               <button
                                                 type="button"
                                                 onClick={() => handleToggleExamPublish(examItem)}
-                                                className={`px-2 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
+                                                className={`px-2 py-1 text-[10px] font-extrabold rounded-lg transition-all cursor-pointer ${
                                                   examItem.is_active || examItem.is_published
-                                                    ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                                                    : 'bg-brand-light text-white'
+                                                    ? 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100'
+                                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
                                                 }`}
-                                                title="Toggle exam publish status"
+                                                title={examItem.is_active || examItem.is_published ? 'Revert exam to Draft' : 'Publish exam and submit for Faculty Dean approval'}
                                               >
-                                                {examItem.is_active || examItem.is_published ? 'Unpub' : 'Pub'}
+                                                {examItem.is_active || examItem.is_published ? '📁 Revert to Draft' : '🚀 Publish'}
                                               </button>
                                               <button
                                                 type="button"
                                                 onClick={() => handleOpenEditExamModal(examItem)}
                                                 className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-lg transition-all border border-emerald-200 cursor-pointer"
-                                                title="Edit exam details"
+                                                title="Edit exam schedule & details"
                                               >
-                                                ✏️
+                                                ⚙️
                                               </button>
                                               <button
                                                 type="button"
@@ -2292,6 +2751,27 @@ ANSWER: C`;
                                                 🗑️
                                               </button>
                                             </>
+                                          )}
+                                          {canApproveExam && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleToggleDeanApproval(examItem)}
+                                              disabled={!examItem.is_published && !examItem.is_active && !isApproved}
+                                              className={`px-2.5 py-1 text-[10px] font-extrabold rounded-lg transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                                isApproved
+                                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                                  : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-2xs'
+                                              }`}
+                                              title={
+                                                !examItem.is_published && !examItem.is_active && !isApproved
+                                                  ? 'Draft exam: Author must publish before Faculty Dean approval'
+                                                  : isApproved
+                                                  ? 'Revoke Faculty Dean Approval'
+                                                  : 'Approve Published Examination Paper (Faculty Dean)'
+                                              }
+                                            >
+                                              {isApproved ? '↩️ Revoke Approval' : '✅ Approve Exam'}
+                                            </button>
                                           )}
                                           {isRegistrarOrStaff && (
                                             <button
@@ -2349,7 +2829,28 @@ ANSWER: C`;
                                               Semester: {examItem.semester === 1 ? 'Semester 1' : examItem.semester === 2 ? 'Semester 2' : 'All Semesters'} · Year: {examItem.year_of_study ? `Year ${examItem.year_of_study}` : (examItem.course_unit_year ? `Year ${examItem.course_unit_year}` : 'All Years')} · Academic Year: {examItem.academic_year || 'Current'} · Faculty: {examItem.faculty_code || 'N/A'}
                                             </p>
                                           </div>
-                                          <div className="flex items-center space-x-1.5 shrink-0">
+                                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              onClick={() => handlePreviewExamScorecard(examItem)}
+                                              className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white font-extrabold rounded-xl text-xs transition-all cursor-pointer shadow-xs"
+                                            >
+                                              {canManageThisExam ? '✏️ Open Exam Building Studio' : '👁️ Preview Question Paper'}
+                                            </button>
+                                            {canApproveExam && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleToggleDeanApproval(examItem)}
+                                                disabled={!examItem.is_published && !examItem.is_active && !isApproved}
+                                                className={`px-3 py-1.5 font-extrabold rounded-xl text-xs transition-all cursor-pointer disabled:opacity-50 ${
+                                                  isApproved
+                                                    ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                                    : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs'
+                                                }`}
+                                              >
+                                                {isApproved ? '↩️ Revoke Dean Approval' : '✅ Approve Exam (Dean)'}
+                                              </button>
+                                            )}
                                             <button
                                               type="button"
                                               onClick={() => {
@@ -2372,13 +2873,15 @@ ANSWER: C`;
 
                                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs">
                                           <div>
-                                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Examination Type</span>
-                                            <span className="font-bold text-slate-800">Final University Exam</span>
+                                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Publication Status</span>
+                                            <span className={`font-bold ${examItem.is_published || examItem.is_active ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                              {examItem.is_published || examItem.is_active ? '🟢 Published by Author' : '🟡 Saved as Draft'}
+                                            </span>
                                           </div>
                                           <div>
-                                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Dean Approval</span>
+                                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Faculty Dean Approval</span>
                                             <span className={`font-bold ${isApproved ? 'text-emerald-700' : 'text-amber-700'}`}>
-                                              {isApproved ? 'Approved & Locked' : 'Pending Review'}
+                                              {isApproved ? `✅ Approved (${examItem.approved_by_name || 'Dean'})` : '⏳ Pending Faculty Dean Approval'}
                                             </span>
                                           </div>
                                           <div>
@@ -2408,7 +2911,7 @@ ANSWER: C`;
                                               onClick={() => handlePreviewExamScorecard(examItem)}
                                               className="px-2.5 py-1 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold rounded-lg text-[10px] transition-all cursor-pointer"
                                             >
-                                              View Layout
+                                              ✏️ Open Exam Studio
                                             </button>
                                           </div>
                                         </div>
@@ -2475,17 +2978,84 @@ ANSWER: C`;
           </div>
 
           {/* Right Column Form: Create Exam / Question Editor */}
-          <div className="space-y-6">
+          <div id="create-exam-studio-form" className="space-y-6">
             
+            {isLecturer && !isTimetabledLecturer && (
+              <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-5 space-y-2.5 text-xs text-amber-950 shadow-xs">
+                <div className="flex items-center space-x-2">
+                  <span className="text-lg">🗓️</span>
+                  <h3 className="font-extrabold uppercase tracking-wide text-amber-900">
+                    Timetabled Lecturer Authorization Required
+                  </h3>
+                </div>
+                <p className="text-[11px] text-amber-800 leading-relaxed">
+                  Examinations can only be set by <strong>timetabled lecturers</strong> and <strong>system administrators</strong>. Once your Faculty Admin or Academic Registrar schedules your course unit on the Official Exam Timetable, your slot will appear here and automatically populate your exam details.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('timetables')}
+                  className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-xl text-[11px] transition-all cursor-pointer"
+                >
+                  📅 View Official Exam Timetables ({examTimetables.length})
+                </button>
+              </div>
+            )}
+
             {canBuildExam && !isExecutiveReadOnly && (
               <div className="green-card rounded-2xl p-6 space-y-4">
-                <div className="border-b border-emerald-100 pb-2">
-                  <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Draft New Examination</h3>
+                <div className="border-b border-emerald-100 pb-2 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Create New Examination (Draft)</h3>
+                    <p className="text-[10.5px] text-slate-500 font-medium">Details auto-picked from Exam Timetable · Saved as Draft until published</p>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                    🟡 Draft Mode
+                  </span>
                 </div>
                 <form onSubmit={handleCreateExam} className="space-y-3">
+                  {/* Official Exam Timetable Slot Selector */}
+                  <div className="p-3 bg-emerald-50/80 border-2 border-emerald-300 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-extrabold text-emerald-950 uppercase flex items-center gap-1.5">
+                        <span>🗓️</span>
+                        <span>Pick from Official Exam Timetable *</span>
+                      </label>
+                      <span className="text-[10px] font-bold text-emerald-800 bg-white px-2 py-0.5 rounded border border-emerald-200">
+                        {myTimetableSlots.length} Slot{myTimetableSlots.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <select
+                      value={selectedTimetableId}
+                      onChange={(e) => handleSelectTimetableForExam(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500"
+                    >
+                      <option value="">-- Select Scheduled Exam Timetable Slot (Auto-Populates Details) --</option>
+                      {myTimetableSlots.map((tt) => (
+                        <option key={tt.id} value={tt.id}>
+                          [{tt.course_unit_code || tt.course_code}] {tt.course_unit_name || tt.title} — {tt.exam_date} ({String(tt.start_time || '').slice(0, 5)}-{String(tt.end_time || '').slice(0, 5)})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedTimetableId && (() => {
+                      const activeTt = examTimetables.find(t => String(t.id) === String(selectedTimetableId));
+                      if (!activeTt) return null;
+                      return (
+                        <div className="p-2.5 bg-white rounded-lg border border-emerald-200 text-[11px] space-y-1 text-slate-700 animate-fade-in">
+                          <div className="flex items-center justify-between font-extrabold text-emerald-900 border-b border-slate-100 pb-1">
+                            <span>✓ Auto-Picked from Exam Timetable</span>
+                            <span className="font-mono text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded">{activeTt.academic_year || '2026/2027'} · Sem {activeTt.semester || 1}</span>
+                          </div>
+                          <p><strong>Course Unit:</strong> [{activeTt.course_unit_code || activeTt.course_code}] {activeTt.course_unit_name || activeTt.course_name}</p>
+                          <p><strong>Date &amp; Time:</strong> {activeTt.exam_date} · {String(activeTt.start_time || '').slice(0, 5)} to {String(activeTt.end_time || '').slice(0, 5)} ({activeTt.duration_minutes || duration} mins)</p>
+                          <p><strong>Timetabled Lecturer:</strong> {activeTt.lecturer_name || (activeTt.assigned_lecturers_details || []).map(l => l.name).join(', ') || user?.username}</p>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="text-[11px] font-bold text-slate-700 uppercase">Select Course Unit *</label>
+                      <label className="text-[11px] font-bold text-slate-700 uppercase">Course Unit (Auto-Populated from Timetable) *</label>
                       {unitSearchQuery && (
                         <button
                           type="button"
@@ -2510,7 +3080,7 @@ ANSWER: C`;
                       onChange={(e) => handleSelectCourseUnit(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-brand-light"
                     >
-                      <option value="">{isAdmin ? '-- All Course Units (System Admin Default) --' : '-- Select Assigned Course Unit --'}</option>
+                      <option value="">{isAdmin ? '-- All Course Units (System Admin Default) --' : '-- Select Timetabled Course Unit --'}</option>
                       {filteredAssignedCourseUnits.map((u) => (
                         <option key={u.id} value={u.id}>[{u.code}] {u.name} (Year {u.year_of_study || 1}, Sem {u.semester || 1})</option>
                       ))}
@@ -2579,24 +3149,24 @@ ANSWER: C`;
                   </div>
 
                   <div>
-                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Exam Title *</label>
+                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Exam Title (Includes Course Unit Name) *</label>
                     <input
                       type="text"
                       value={examTitle}
                       onChange={(e) => setExamTitle(e.target.value)}
-                      placeholder="e.g. End of Semester Final Examination 2026"
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                      placeholder="e.g. Final Examination - Biostatistics"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
                       required
                     />
                   </div>
 
                   <div>
-                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Duration (Minutes)</label>
+                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Duration (Minutes — Auto-Picked from Timetable)</label>
                     <input
                       type="number"
                       value={duration}
                       onChange={(e) => setDuration(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
                       required
                     />
                   </div>
@@ -2628,7 +3198,7 @@ ANSWER: C`;
 
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase">Scheduled Start & Due Date</label>
+                      <label className="block text-[11px] font-bold text-slate-700 uppercase">Scheduled Start &amp; Stop (Picked from Timetable)</label>
                       <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                         🕒 Ugandan Time (UTC+3, EAT)
                       </span>
@@ -2638,11 +3208,10 @@ ANSWER: C`;
                       <div className="p-2 rounded-xl border-2 border-emerald-400 bg-emerald-50/30">
                         <label className="block text-[10px] text-emerald-800 font-extrabold mb-1 flex items-center space-x-1">
                           <span>🟢</span>
-                          <span>Start Date & Time (EAT)</span>
+                          <span>Start Date &amp; Time (EAT)</span>
                         </label>
                         <input
                           type="datetime-local"
-                          min={getUgandanNowDatetimeLocal()}
                           value={scheduledStart}
                           onChange={(e) => setScheduledStart(e.target.value)}
                           className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
@@ -2651,11 +3220,10 @@ ANSWER: C`;
                       <div className="p-2 rounded-xl border-2 border-red-400 bg-red-50/30">
                         <label className="block text-[10px] text-red-800 font-extrabold mb-1 flex items-center space-x-1">
                           <span>🔴</span>
-                          <span>Stop Date & Time (EAT)</span>
+                          <span>Stop Date &amp; Time (EAT)</span>
                         </label>
                         <input
                           type="datetime-local"
-                          min={scheduledStart || getUgandanNowDatetimeLocal()}
                           value={dueDate}
                           onChange={(e) => setDueDate(e.target.value)}
                           className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
@@ -2814,12 +3382,16 @@ ANSWER: C`;
                     )}
                   </div>
 
+                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[10.5px] text-slate-600 font-medium">
+                    📌 <strong>Workflow:</strong> Confirmed creation saves this exam as a <strong>Draft</strong>. Build your Sections (A, B, C), calculations, images, and tables in the Studio, then click <strong>Publish Exam</strong> so your <strong>Faculty Dean</strong> can approve it.
+                  </div>
+
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="w-full py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold uppercase tracking-wide rounded-xl shadow-md transition-all flex items-center justify-center space-x-2"
+                    className="w-full py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold uppercase tracking-wide rounded-xl shadow-md transition-all flex items-center justify-center space-x-2 cursor-pointer"
                   >
-                    <span>💾 Save Exam Paper & Build Questions</span>
+                    <span>📝 Confirm &amp; Save Exam as Draft (Open Studio)</span>
                   </button>
                 </form>
               </div>
@@ -2828,19 +3400,59 @@ ANSWER: C`;
             {/* Question Bank Viewer & Scorecard Question Paper Preview */}
             {selectedExam && (
               <div className="green-card rounded-2xl p-6 space-y-4 animate-slide-up">
-                <div className="flex justify-between items-center border-b border-emerald-100 pb-2">
-                  <h3 className="text-xs font-bold text-slate-800 uppercase flex items-center space-x-2">
-                    <span>📋 Exam Question Paper Scorecard Preview ({selectedExam.title})</span>
-                  </h3>
-                  <div className="flex items-center space-x-2">
+                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-emerald-100 pb-2">
+                  <div className="space-y-0.5">
+                    <h3 className="text-xs font-bold text-slate-800 uppercase flex items-center space-x-2">
+                      <span>📋 Question Paper Studio ({selectedExam.title})</span>
+                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${selectedExam.is_published || selectedExam.is_active ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-900 border border-amber-300'}`}>
+                        {selectedExam.is_published || selectedExam.is_active ? '🟢 Published' : '🟡 Draft'}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${selectedExam.is_approved_by_dean ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-700 border border-slate-300'}`}>
+                        {selectedExam.is_approved_by_dean ? '✅ Dean Approved' : '⏳ Pending Dean Approval'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewExamScorecard(selectedExam)}
+                      className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold rounded-lg shadow-sm transition-all cursor-pointer"
+                    >
+                      ✏️ Open Full Exam Studio (Sections A/B/C, Calc, Tables, Images)
+                    </button>
                     {!isExecutiveReadOnly && (
                       <>
+                        {(!isLecturer || !selectedExam.is_approved_by_dean) && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleExamPublish(selectedExam)}
+                            className={`px-2.5 py-1 text-xs font-extrabold rounded-lg shadow-sm transition-all cursor-pointer ${
+                              selectedExam.is_published || selectedExam.is_active
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            }`}
+                          >
+                            {selectedExam.is_published || selectedExam.is_active ? '📁 Revert to Draft' : '🚀 Publish Exam'}
+                          </button>
+                        )}
+                        {canApproveExam && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleDeanApproval(selectedExam)}
+                            disabled={!selectedExam.is_published && !selectedExam.is_active && !selectedExam.is_approved_by_dean}
+                            className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-lg shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                          >
+                            {selectedExam.is_approved_by_dean ? '↩️ Revoke Approval' : '✅ Approve Exam (Dean)'}
+                          </button>
+                        )}
                         <button
                           onClick={() => handleOpenEditExamModal(selectedExam)}
                           className="px-2.5 py-1 bg-brand-light text-white hover:bg-brand-medium text-xs font-bold rounded-lg shadow-sm transition-all"
                           title="Save and edit exam dates, duration, title"
                         >
-                          💾 Save Details
+                          ⚙️ Settings
                         </button>
                         {(!isLecturer || !selectedExam.is_approved_by_dean) && (
                           <button
@@ -2868,31 +3480,43 @@ ANSWER: C`;
 
                 <div className="space-y-3 max-h-72 overflow-y-auto custom-scrollbar">
                   {questions.length === 0 ? (
-                    <p className="text-slate-400 text-xs py-4 text-center">No questions in this paper yet.</p>
+                    <p className="text-slate-400 text-xs py-4 text-center">No questions in this paper yet. Click &quot;Open Full Exam Studio&quot; above to add Sections A, B, C, calculations, images, or tables.</p>
                   ) : (
                     questions.map((q, idx) => (
                       <div key={q.id} className="p-3.5 bg-white rounded-xl border border-emerald-200/80 shadow-sm text-xs space-y-2">
                         <div className="flex justify-between items-start border-b border-slate-100 pb-1.5">
-                          <span className="font-bold text-slate-850">Q{idx + 1}: {q.question_text}</span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
-                          <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'A' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
-                            <span><strong className="text-slate-900 mr-1.5">A:</strong> {q.option_a}</span>
-                            {q.correct_option === 'A' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
-                          </div>
-                          <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'B' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
-                            <span><strong className="text-slate-900 mr-1.5">B:</strong> {q.option_b}</span>
-                            {q.correct_option === 'B' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
-                          </div>
-                          <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'C' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
-                            <span><strong className="text-slate-900 mr-1.5">C:</strong> {q.option_c}</span>
-                            {q.correct_option === 'C' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
-                          </div>
-                          <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'D' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
-                            <span><strong className="text-slate-900 mr-1.5">D:</strong> {q.option_d}</span>
-                            {q.correct_option === 'D' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-extrabold text-[10px]">
+                                Section {q.section || 'A'}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-800 font-bold text-[10px] uppercase">
+                                {q.question_type || 'mcq'} · {q.points || 1} Marks
+                              </span>
+                            </div>
+                            <span className="font-bold text-slate-850 block">Q{q.question_number || idx + 1}: {q.question_text || q.text}</span>
                           </div>
                         </div>
+                        {(q.question_type || 'mcq') === 'mcq' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
+                            <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'A' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                              <span><strong className="text-slate-900 mr-1.5">A:</strong> {q.option_a}</span>
+                              {q.correct_option === 'A' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
+                            </div>
+                            <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'B' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                              <span><strong className="text-slate-900 mr-1.5">B:</strong> {q.option_b}</span>
+                              {q.correct_option === 'B' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
+                            </div>
+                            <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'C' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                              <span><strong className="text-slate-900 mr-1.5">C:</strong> {q.option_c}</span>
+                              {q.correct_option === 'C' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
+                            </div>
+                            <div className={`p-2 rounded-xl border flex items-center justify-between ${q.correct_option === 'D' ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                              <span><strong className="text-slate-900 mr-1.5">D:</strong> {q.option_d}</span>
+                              {q.correct_option === 'D' && <span className="text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded">✓ Correct</span>}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
@@ -2904,7 +3528,7 @@ ANSWER: C`;
                       rows={2}
                       value={qText}
                       onChange={(e) => setQText(e.target.value)}
-                      placeholder="Type question prompt..."
+                      placeholder="Quick-add MCQ prompt (or click 'Open Full Exam Studio' above for Sections A/B/C, calculations, tables & images)..."
                       className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
                       required
                     />
@@ -2921,7 +3545,7 @@ ANSWER: C`;
                       </select>
                     </div>
                     <button type="submit" disabled={submitting} className="w-full py-1.5 bg-brand-light text-white text-xs font-bold rounded-lg shadow-sm">
-                      Add Exam Question
+                      Add Quick MCQ Question
                     </button>
                   </form>
                 )}
@@ -2933,57 +3557,130 @@ ANSWER: C`;
         </div>
       )}
 
-      {/* TAB 2: EXAM TIMETABLE (Academic Registrar) */}
+      {/* TAB 2: EXAM TIMETABLE (Faculty Admins, Academic Registrar & Authorised Staff) */}
       {activeTab === 'timetables' && (
         <div className="space-y-6">
-          <div className="green-card p-4 rounded-2xl flex justify-between items-center">
+          <div className="green-card p-4 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
             <div>
-              <h3 className="font-bold text-slate-850 text-sm">Official Academic Registrar Examination Timetables</h3>
-              <p className="text-slate-500 text-xs">Scheduled dates, exam venues, and assigned chief invigilators.</p>
+              <h3 className="font-bold text-slate-850 text-sm">Official Faculty &amp; Academic Registrar Examination Timetables</h3>
+              <p className="text-slate-500 text-xs">Scheduled dates, course units, exam venues, and automatically populated assigned lecturers.</p>
             </div>
-            {isRegistrarOrStaff && !isExecutiveReadOnly && (
+            {canCreateTimetable && !isExecutiveReadOnly && (
               <button
-                onClick={() => setShowTimetableModal(true)}
-                className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
+                type="button"
+                onClick={handleOpenNewTimetableModal}
+                className="px-4 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
               >
-                + Publish Exam Timetable Slot
+                🗓️ + Create Exam Timetable Slot
               </button>
             )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {examTimetables.map((tt) => (
-              <div key={tt.id} className="green-card rounded-2xl p-6 flex flex-col justify-between space-y-3">
-                <div className="space-y-2">
-                  <div className="flex justify-between items-start">
-                    <span className="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
-                      {tt.exam_date}
-                    </span>
-                    <span className="text-[10px] text-slate-400 font-bold">{tt.faculty_code}</span>
+            {examTimetables.map((tt) => {
+              const isMySlot = isAdmin || (isLecturer && (
+                tt.lecturer === user?.id ||
+                tt.invigilator === user?.id ||
+                (tt.assigned_lecturers_details || []).some(l => l.id === user?.id)
+              ));
+              const linkedExam = exams.find(e => e.id === tt.linked_exam_id) ||
+                exams.find(e => tt.course_unit && e.course_unit === tt.course_unit && e.academic_year === (tt.academic_year || '2026/2027'));
+
+              return (
+                <div key={tt.id} className="green-card rounded-2xl p-6 flex flex-col justify-between space-y-3">
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-start gap-2">
+                      <span className="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        📅 {tt.exam_date}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                          Yr {tt.year_of_study || 1} · Sem {tt.semester || 1}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-bold">{tt.faculty_code}</span>
+                      </div>
+                    </div>
+
+                    <h4 className="font-bold text-slate-850 text-base leading-tight">{tt.title}</h4>
+                    {tt.course_unit_name && (
+                      <p className="text-xs font-extrabold text-brand-dark">
+                        Course Unit: [{tt.course_unit_code}] {tt.course_unit_name}
+                      </p>
+                    )}
+                    <p className="text-xs text-slate-500">Course Program: <span className="font-bold text-slate-800">[{tt.course_code}] {tt.course_name}</span></p>
+
+                    <div className="pt-2 text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
+                      <p>⏰ Time: <strong className="text-slate-800">{String(tt.start_time || '').slice(0, 5)} - {String(tt.end_time || '').slice(0, 5)}</strong> <span className="text-[10px] text-slate-500">({tt.duration_minutes || 180} mins · {tt.academic_year || '2026/2027'})</span></p>
+                      <p>📍 Exam Hall / Venue: <strong className="text-slate-800">{tt.venue}</strong></p>
+                      <div className="pt-1 border-t border-slate-200/70">
+                        <span className="text-[10px] uppercase font-extrabold text-emerald-800 block mb-1">👨‍🏫 Assigned / Timetabled Lecturer(s):</span>
+                        {(tt.assigned_lecturers_details && tt.assigned_lecturers_details.length > 0) ? (
+                          <div className="flex flex-wrap gap-1">
+                            {tt.assigned_lecturers_details.map((l) => (
+                              <span key={l.id} className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10.5px] font-bold">
+                                {l.name} (@{l.username})
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <strong className="text-slate-800">{tt.lecturer_name || tt.invigilator_name || 'Assigned Lecturer'}</strong>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  <h4 className="font-bold text-slate-850 text-base leading-tight">{tt.title}</h4>
-                  <p className="text-xs text-slate-500">Course Program: <span className="font-bold text-slate-800">[{tt.course_code}] {tt.course_name}</span></p>
-
-                  <div className="pt-2 text-xs space-y-1 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
-                    <p>⏰ Time: <strong className="text-slate-800">{tt.start_time} - {tt.end_time}</strong></p>
-                    <p>📍 Exam Hall / Venue: <strong className="text-slate-800">{tt.venue}</strong></p>
-                    <p>👨‍🏫 Chief Invigilator: <strong className="text-slate-800">{tt.invigilator_name || 'Assigned Invigilator'}</strong></p>
+                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    {isMySlot && !isExecutiveReadOnly && (
+                      linkedExam ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedExam(linkedExam);
+                            handlePreviewExamScorecard(linkedExam);
+                          }}
+                          className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
+                        >
+                          ✏️ Edit Question Paper ({linkedExam.questions_count || 0} Qs)
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyTimetableSlotToExamForm(tt);
+                            setActiveTab('exams');
+                            setTimeout(() => {
+                              const el = document.getElementById('create-exam-studio-form');
+                              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            }, 100);
+                          }}
+                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
+                        >
+                          ➕ Create Exam from Slot
+                        </button>
+                      )
+                    )}
+                    {canCreateTimetable && !isExecutiveReadOnly && (
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditTimetable(tt)}
+                          className="px-2.5 py-1 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-bold rounded-lg cursor-pointer"
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteExamTimetable(tt.id)}
+                          className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
-
-                {isRegistrarOrStaff && !isExecutiveReadOnly && (
-                  <div className="pt-3 border-t border-slate-100 flex justify-end">
-                    <button
-                      onClick={() => handleDeleteExamTimetable(tt.id)}
-                      className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg"
-                    >
-                      Remove Slot
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -3315,138 +4012,324 @@ ANSWER: C`;
         </div>
       )}
 
-      {/* MODAL: CREATE EXAM TIMETABLE (Academic Registrar) */}
-      {showTimetableModal && !isExecutiveReadOnly && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl border border-emerald-200">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-850">Publish Exam Timetable Entry</h3>
-              <button onClick={() => setShowTimetableModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
-            </div>
+      {/* MODAL: CREATE / EDIT EXAM TIMETABLE (Faculty Admin, Academic Registrar & Authorised Staff) */}
+      {showTimetableModal && canCreateTimetable && !isExecutiveReadOnly && (() => {
+        const filteredTtCourses = courses.filter(c => !ttFormData.faculty || String(c.faculty) === String(ttFormData.faculty));
+        const filteredTtUnits = courseUnits.filter(u => !ttFormData.course || String(u.course) === String(ttFormData.course));
+        const selectedUnitObj = courseUnits.find(u => String(u.id) === String(ttFormData.course_unit));
+        const selectedCourseObj = courses.find(c => String(c.id) === String(ttFormData.course));
 
-            <form onSubmit={handleCreateExamTimetable} className="space-y-4 text-xs">
-              
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Faculty</label>
-                <select
-                  value={ttFormData.faculty}
-                  onChange={(e) => setTtFormData({ ...ttFormData, faculty: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  required
-                >
-                  <option value="">Select Faculty...</option>
-                  {faculties.map(f => (
-                    <option key={f.id} value={f.id}>{f.code} - {f.name}</option>
-                  ))}
-                </select>
-              </div>
+        // Automatically resolve assigned lecturers for the selected Course Unit or Course
+        let autoAssignedLecturers = [];
+        if (selectedUnitObj && Array.isArray(selectedUnitObj.lecturer_details) && selectedUnitObj.lecturer_details.length > 0) {
+          autoAssignedLecturers = selectedUnitObj.lecturer_details;
+        } else if (selectedCourseObj) {
+          const unitLecturers = [];
+          const seenIds = new Set();
+          filteredTtUnits.forEach(u => {
+            (u.lecturer_details || []).forEach(ld => {
+              if (!seenIds.has(ld.id)) {
+                seenIds.add(ld.id);
+                unitLecturers.push(ld);
+              }
+            });
+          });
+          const courseMatchedLecturers = lecturers.filter(l => (l.assigned_courses || []).includes(selectedCourseObj.id));
+          courseMatchedLecturers.forEach(l => {
+            if (!seenIds.has(l.id)) {
+              seenIds.add(l.id);
+              unitLecturers.push({
+                id: l.id,
+                username: l.username,
+                name: `${l.first_name || ''} ${l.last_name || ''}`.trim() || l.username
+              });
+            }
+          });
+          autoAssignedLecturers = unitLecturers;
+        }
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Course Program</label>
-                <select
-                  value={ttFormData.course}
-                  onChange={(e) => setTtFormData({ ...ttFormData, course: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  required
-                >
-                  <option value="">Select Course...</option>
-                  {courses.map(c => (
-                    <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Exam Slot Title</label>
-                <input
-                  type="text"
-                  value={ttFormData.title}
-                  onChange={(e) => setTtFormData({ ...ttFormData, title: e.target.value })}
-                  placeholder="e.g. Final Examination Morning Session"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
+            <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-emerald-200 max-h-[92vh] overflow-y-auto custom-scrollbar">
+              <div className="flex justify-between items-center border-b border-slate-100 pb-3">
                 <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Date</label>
+                  <h3 className="text-base font-bold text-slate-850">
+                    {editingTimetableId ? 'Edit Exam Timetable Slot' : 'Create & Publish Exam Timetable Slot'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    Assigned course unit lecturers are automatically populated and authorized to set the examination.
+                  </p>
+                </div>
+                <button onClick={() => { setShowTimetableModal(false); setEditingTimetableId(null); }} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+              </div>
+
+              <form onSubmit={handleCreateExamTimetable} className="space-y-3.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Faculty *</label>
+                    <select
+                      value={ttFormData.faculty}
+                      disabled={isFacultyAdmin && Boolean(user?.faculty)}
+                      onChange={(e) => setTtFormData({ ...ttFormData, faculty: e.target.value, course: '', course_unit: '', lecturer: '' })}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold disabled:opacity-80"
+                      required
+                    >
+                      <option value="">Select Faculty...</option>
+                      {faculties
+                        .filter(f => !isFacultyAdmin || !user?.faculty || String(f.id) === String(user.faculty))
+                        .map(f => (
+                          <option key={f.id} value={f.id}>[{f.code}] {f.name}</option>
+                        ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Course Program *</label>
+                    <select
+                      value={ttFormData.course}
+                      onChange={(e) => {
+                        const cId = e.target.value;
+                        const cObj = courses.find(item => String(item.id) === String(cId));
+                        setTtFormData(prev => ({
+                          ...prev,
+                          faculty: cObj ? cObj.faculty : prev.faculty,
+                          course: cId,
+                          course_unit: '',
+                          lecturer: ''
+                        }));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      required
+                    >
+                      <option value="">Select Course Program...</option>
+                      {filteredTtCourses.map(c => (
+                        <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Course Unit (Auto-Populates Lecturer, Year, Semester &amp; Title)</label>
+                  <select
+                    value={ttFormData.course_unit}
+                    onChange={(e) => {
+                      const uId = e.target.value;
+                      const uObj = courseUnits.find(item => String(item.id) === String(uId));
+                      if (uObj) {
+                        const firstLecId = uObj.lecturer_details?.[0]?.id || uObj.lecturers?.[0] || '';
+                        setTtFormData(prev => ({
+                          ...prev,
+                          course_unit: uId,
+                          year_of_study: uObj.year_of_study || prev.year_of_study || 1,
+                          semester: uObj.semester || prev.semester || 1,
+                          lecturer: firstLecId ? String(firstLecId) : prev.lecturer,
+                          invigilator: firstLecId && !prev.invigilator ? String(firstLecId) : prev.invigilator,
+                          title: `Final Examination - [${uObj.code}] ${uObj.name}`
+                        }));
+                      } else {
+                        setTtFormData(prev => ({ ...prev, course_unit: '' }));
+                      }
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                  >
+                    <option value="">-- Select Course Unit (Recommended) --</option>
+                    {filteredTtUnits.map(u => (
+                      <option key={u.id} value={u.id}>
+                        [{u.code}] {u.name} (Yr {u.year_of_study || 1}, Sem {u.semester || 1})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Automatically Populated / Indicated Assigned Lecturer(s) Banner */}
+                <div className="p-3 bg-emerald-50/90 border border-emerald-200 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold text-emerald-950 uppercase flex items-center gap-1.5">
+                      <span>👨‍🏫</span>
+                      <span>Assigned Course Unit Lecturer(s) (Auto-Populated)</span>
+                    </span>
+                    <span className="text-[10px] font-bold bg-white text-emerald-800 px-2 py-0.5 rounded border border-emerald-200">
+                      Authorized to Set Exam
+                    </span>
+                  </div>
+
+                  {autoAssignedLecturers.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {autoAssignedLecturers.map(l => {
+                        const isChosen = String(ttFormData.lecturer) === String(l.id);
+                        return (
+                          <button
+                            key={l.id}
+                            type="button"
+                            onClick={() => setTtFormData(prev => ({ ...prev, lecturer: String(l.id), invigilator: prev.invigilator || String(l.id) }))}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                              isChosen
+                                ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                                : 'bg-white text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                            }`}
+                          >
+                            {isChosen ? '✓ ' : ''}{l.name} (@{l.username})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-800 italic">
+                      {ttFormData.course_unit || ttFormData.course
+                        ? 'No default lecturer linked to this unit yet — select the lecturer below.'
+                        : 'Select a Course Program and Course Unit above to auto-populate the assigned lecturer(s).'}
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-bold uppercase mb-0.5">Timetabled Examiner / Lecturer</label>
+                      <select
+                        value={ttFormData.lecturer}
+                        onChange={(e) => setTtFormData({ ...ttFormData, lecturer: e.target.value })}
+                        className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold"
+                      >
+                        <option value="">Auto-resolve from Course Unit</option>
+                        {lecturers.map(l => (
+                          <option key={l.id} value={l.id}>
+                            {l.first_name || l.username} {l.last_name || ''} (@{l.username})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-emerald-900 font-bold uppercase mb-0.5">Chief Invigilator</label>
+                      <select
+                        value={ttFormData.invigilator}
+                        onChange={(e) => setTtFormData({ ...ttFormData, invigilator: e.target.value })}
+                        className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold"
+                      >
+                        <option value="">Same as Timetabled Lecturer</option>
+                        {lecturers.map(l => (
+                          <option key={l.id} value={l.id}>
+                            {l.first_name || l.username} {l.last_name || ''} (@{l.username})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Exam Slot Title *</label>
                   <input
-                    type="date"
-                    value={ttFormData.exam_date}
-                    onChange={(e) => setTtFormData({ ...ttFormData, exam_date: e.target.value })}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                    type="text"
+                    value={ttFormData.title}
+                    onChange={(e) => setTtFormData({ ...ttFormData, title: e.target.value })}
+                    placeholder="e.g. Final Examination - [MPH1103] Biostatistics"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
                     required
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Start Time</label>
-                  <input
-                    type="time"
-                    value={ttFormData.start_time}
-                    onChange={(e) => setTtFormData({ ...ttFormData, start_time: e.target.value })}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">End Time</label>
-                  <input
-                    type="time"
-                    value={ttFormData.end_time}
-                    onChange={(e) => setTtFormData({ ...ttFormData, end_time: e.target.value })}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
+                    <select
+                      value={ttFormData.year_of_study}
+                      onChange={(e) => setTtFormData({ ...ttFormData, year_of_study: parseInt(e.target.value) })}
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    >
+                      <option value={1}>Year 1</option>
+                      <option value={2}>Year 2</option>
+                      <option value={3}>Year 3</option>
+                      <option value={4}>Year 4</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Semester</label>
+                    <select
+                      value={ttFormData.semester}
+                      onChange={(e) => setTtFormData({ ...ttFormData, semester: parseInt(e.target.value) })}
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    >
+                      <option value={1}>Semester 1</option>
+                      <option value={2}>Semester 2</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
+                    <input
+                      type="text"
+                      value={ttFormData.academic_year}
+                      onChange={(e) => setTtFormData({ ...ttFormData, academic_year: e.target.value })}
+                      placeholder="2026/2027"
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Exam Date *</label>
+                    <input
+                      type="date"
+                      value={ttFormData.exam_date}
+                      onChange={(e) => setTtFormData({ ...ttFormData, exam_date: e.target.value })}
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Start Time *</label>
+                    <input
+                      type="time"
+                      value={ttFormData.start_time}
+                      onChange={(e) => setTtFormData({ ...ttFormData, start_time: e.target.value })}
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">End Time *</label>
+                    <input
+                      type="time"
+                      value={ttFormData.end_time}
+                      onChange={(e) => setTtFormData({ ...ttFormData, end_time: e.target.value })}
+                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      required
+                    />
+                  </div>
+                </div>
+
                 <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Venue / Hall</label>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Examination Hall / Venue *</label>
                   <input
                     type="text"
                     value={ttFormData.venue}
                     onChange={(e) => setTtFormData({ ...ttFormData, venue: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
                     required
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Invigilator</label>
-                  <select
-                    value={ttFormData.invigilator}
-                    onChange={(e) => setTtFormData({ ...ttFormData, invigilator: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  >
-                    <option value="">Select Invigilator...</option>
-                    {lecturers.map(l => (
-                      <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
-              <div className="flex space-x-2 pt-2">
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="flex-1 py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl"
-                >
-                  Publish Slot
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowTimetableModal(false)}
-                  className="px-4 py-2.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-xl"
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
+                <div className="flex space-x-2 pt-2">
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="flex-1 py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold rounded-xl shadow-sm cursor-pointer"
+                  >
+                    {editingTimetableId ? '💾 Update Timetable Slot' : '🗓️ Publish Exam Timetable Slot'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowTimetableModal(false); setEditingTimetableId(null); }}
+                    className="px-4 py-2.5 bg-slate-100 text-slate-600 text-xs font-bold rounded-xl cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: EDIT EXAM */}
       {editingExamModal && !isExecutiveReadOnly && (
@@ -3662,570 +4545,1463 @@ ANSWER: C`;
         </div>
       )}
 
-      {/* EXAM SCORE CARD LAYOUT PREVIEW MODAL */}
-      {examScorecardPreviewData && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 md:p-8 space-y-6 shadow-2xl border border-slate-200 max-h-[90vh] overflow-y-auto custom-scrollbar">
-            
-            {/* Header Banner */}
-            <div className="flex items-start justify-between border-b border-slate-100 pb-4">
-              <div>
-                <span className="text-[10px] font-extrabold uppercase tracking-wider bg-purple-100 text-purple-800 border border-purple-200 px-3 py-1 rounded-full">
-                  🎓 Final Exam Score Card Layout Preview (Lecturer / Admin Draft View)
-                </span>
-                <h3 className="text-xl font-black text-slate-850 mt-2">{examScorecardPreviewData.title}</h3>
-                <p className="text-xs text-slate-500 font-medium mt-0.5">
-                  Course: {examScorecardPreviewData.course_code} ({examScorecardPreviewData.course_name}) {examScorecardPreviewData.course_unit_name ? `· Unit: ${examScorecardPreviewData.course_unit_name}` : ''}
-                </p>
-              </div>
-              <button
-                onClick={() => setExamScorecardPreviewData(null)}
-                className="text-slate-400 hover:text-slate-600 font-extrabold text-xl p-1"
-              >
-                ✕
-              </button>
-            </div>
+      {/* CIU EXAM BUILDING STUDIO & SCORECARD LAYOUT PREVIEW MODAL */}
+      {examScorecardPreviewData && (() => {
+        const isAuthorOrAdmin = isAdmin || (isLecturer && (examScorecardPreviewData.lecturer === user?.id || examScorecardPreviewData.lecturer_name === user?.username));
+        const canEditThisStudio = !isExecutiveReadOnly && isAuthorOrAdmin && (!isLecturer || !examScorecardPreviewData.is_approved_by_dean);
+        const allStudioQuestions = examScorecardPreviewData.questions || [];
+        const filteredStudioQuestions = studioActiveSection === 'ALL'
+          ? allStudioQuestions
+          : allStudioQuestions.filter(q => (q.section || 'A').toUpperCase() === studioActiveSection);
 
-            {/* Scorecard Header Card Simulation */}
-            <div className={`rounded-2xl p-6 text-white text-center space-y-3 ${examScorecardPreviewData.is_published ? 'bg-gradient-to-r from-emerald-900 to-slate-900' : 'bg-gradient-to-r from-amber-950 to-slate-900'}`}>
-              <div className="flex flex-wrap items-center justify-center gap-2">
-                <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${examScorecardPreviewData.is_published ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border-amber-500/30'}`}>
-                  {examScorecardPreviewData.is_published ? '🟢 PUBLISHED (Visible to Students upon scheduled start)' : '🟡 DRAFT (Unpublished - Hidden from Students)'}
-                </span>
-                {examScorecardPreviewData.is_special && (
-                  <span className="px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider bg-amber-400 text-slate-950 border border-amber-300 flex items-center gap-1 shadow-sm">
-                    ⭐ SPECIAL ASSESSMENT ({examScorecardPreviewData.special_students?.length || 0} designated candidates)
-                  </span>
+        const FORMULA_SYMBOLS = ['±', '×', '÷', '√', '∑', '∏', 'Δ', 'μ', 'σ', 'σ²', 'χ²', 'β₀', 'β₁', 'R²', 'α', 'λ', '≤', '≥', '≠', '≈', '→', 'x̄', 'p̂'];
+        const SAMPLE_FORMULAS = [
+          { label: 'Multiple Regression', val: 'Y = β₀ + β₁X₁ + β₂X₂ + ... + βₖXₖ + ε' },
+          { label: '95% Confidence Interval', val: '95% CI = x̄ ± 1.96 × (s / √n)' },
+          { label: 'Cochran Sample Size', val: 'n = (Z² × p × (1 - p)) / d²' },
+          { label: 'Chi-Square Statistic', val: 'χ² = ∑ [ (Oᵢ - Eᵢ)² / Eᵢ ]' },
+          { label: 'Odds Ratio (2×2)', val: 'OR = (a × d) / (b × c)' },
+          { label: 'Relative Risk (RR)', val: 'RR = [a / (a + b)] / [c / (c + d)]' },
+          { label: 'Sensitivity & Specificity', val: 'Sensitivity = TP / (TP + FN) × 100%  |  Specificity = TN / (TN + FP) × 100%' },
+          { label: 'FIFO Equivalent Units', val: 'Equivalent Units = Opening WIP Completed + Units Started & Completed + (Closing WIP × % Completion)' },
+          { label: 'Cost per Equivalent Unit', val: 'Cost per EU = Current Period Costs / Total Equivalent Units' }
+        ];
+
+        const applyTableTemplate = (tplKey) => {
+          const templates = {
+            frequency: {
+              title: 'Table 1: Frequency Distribution of Study Participants',
+              headers: ['Category / Variable', 'Frequency (n)', 'Percentage (%)', 'Cumulative %'],
+              rows: [
+                ['Age 18 - 29 years', '45', '37.5%', '37.5%'],
+                ['Age 30 - 44 years', '50', '41.7%', '79.2%'],
+                ['Age 45+ years', '25', '20.8%', '100.0%'],
+                ['Total (N)', '120', '100.0%', '—']
+              ]
+            },
+            regression: {
+              title: 'Table: Multiple Linear Regression Output (Dependent Variable: Birth Weight in kg)',
+              headers: ['Predictor Variable', 'Unstandardized B', 'Std. Error (SE)', 't-statistic', 'p-value', '95% CI (Lower, Upper)'],
+              rows: [
+                ['(Constant / Intercept β₀)', '2.140', '0.215', '9.95', '< 0.001', '1.71, 2.57'],
+                ['Maternal Age (years)', '0.032', '0.011', '2.91', '0.004', '0.01, 0.05'],
+                ['ANC Visits (count)', '0.145', '0.042', '3.45', '0.001', '0.06, 0.23'],
+                ['Maternal Smoking (1=Yes, 0=No)', '-0.410', '0.120', '-3.42', '0.001', '-0.65, -0.17']
+              ]
+            },
+            epi2x2: {
+              title: 'Table: 2×2 Epidemiological Contingency Table',
+              headers: ['Exposure Status', 'Diseased / Cases (a, c)', 'Non-Diseased / Controls (b, d)', 'Total'],
+              rows: [
+                ['Exposed (Unprotected Water)', '60 (a)', '40 (b)', '100 (a+b)'],
+                ['Unexposed (Treated Water)', '20 (c)', '80 (d)', '100 (c+d)'],
+                ['Total', '80 (a+c)', '120 (b+d)', '200 (N)']
+              ]
+            },
+            accounting: {
+              title: 'Schedule: Process Costing & FIFO Production Data (Department A)',
+              headers: ['Production & Cost Item', 'Physical Units', 'Materials (% Complete / UGX)', 'Conversion Costs (% Complete / UGX)'],
+              rows: [
+                ['Opening Work-in-Progress (1st Nov)', '4,000', '100% (UGX 12,000,000)', '60% (UGX 7,200,000)'],
+                ['Units Started into Production in Nov', '16,000', 'UGX 48,000,000', 'UGX 36,000,000'],
+                ['Units Completed & Transferred Out', '15,000', '100%', '100%'],
+                ['Closing Work-in-Progress (30th Nov)', '5,000', '100%', '40%']
+              ]
+            },
+            matching: {
+              title: 'Matching Table: Match Each Item in Column I with the Correct Description in Column II',
+              headers: ['Column I (Concept / Term)', 'Column II (Options A – H)', 'Candidate Match'],
+              rows: [
+                ['1. Confounding Variable', 'A. Probability of rejecting a true null hypothesis (Type I error)', ''],
+                ['2. Alpha (α) Level', 'B. Associated with both the exposure and outcome independently', ''],
+                ['3. Incidence Density', 'C. New cases per person-time of follow-up at risk', ''],
+                ['4. Selection Bias', 'D. Systematic error arising from how study subjects are recruited', '']
+              ]
+            },
+            clinical: {
+              title: 'Clinical & Laboratory Investigation Panel',
+              headers: ['Parameter / Investigation', 'Patient Result', 'Normal Reference Range', 'Clinical Interpretation'],
+              rows: [
+                ['Hemoglobin (Hb)', '8.2 g/dL', '12.0 – 16.0 g/dL', ''],
+                ['White Blood Cell Count (WBC)', '14.8 × 10⁹/L', '4.0 – 11.0 × 10⁹/L', ''],
+                ['Fasting Blood Glucose', '11.4 mmol/L', '3.9 – 5.6 mmol/L', ''],
+                ['Serum Creatinine', '168 µmol/L', '53 – 106 µmol/L', '']
+              ]
+            }
+          };
+          const chosen = templates[tplKey];
+          if (chosen) {
+            setExamQEditForm(prev => ({
+              ...prev,
+              table_data: JSON.parse(JSON.stringify(chosen))
+            }));
+          }
+        };
+
+        const renderStudioQuestionEditor = (examId, qId = null) => {
+          const qType = examQEditForm.question_type || 'mcq';
+          const hasTable = Boolean(examQEditForm.table_data && Array.isArray(examQEditForm.table_data.headers));
+
+          return (
+            <div className="p-5 bg-purple-50/80 border-2 border-purple-300 rounded-2xl space-y-4 animate-fade-in text-xs shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-purple-200 pb-2.5">
+                <div>
+                  <h5 className="font-black text-purple-950 uppercase text-xs flex items-center gap-1.5">
+                    <span>🛠️</span>
+                    <span>{qId ? 'Edit Examination Question in Studio' : 'Add New Question to Examination Paper'}</span>
+                  </h5>
+                  <p className="text-[10.5px] text-purple-800 font-medium">
+                    Supports Sections (A, B, C, D), Sub-parts (a, b, c), Calculations/Formulas, Image Uploads, and Tabular Data.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingExamQId(null);
+                    setShowExamAddQ(false);
+                  }}
+                  className="text-slate-500 hover:text-slate-800 font-extrabold text-sm cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Row 1: Section, Question Number, Marks, Question Type */}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">Paper Section *</label>
+                  <select
+                    value={examQEditForm.section || 'A'}
+                    onChange={(e) => setExamQEditForm({ ...examQEditForm, section: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-extrabold text-slate-900"
+                  >
+                    {studioSectionsConfig.map(sec => (
+                      <option key={sec.code} value={sec.code}>Section {sec.code} — {sec.title?.replace(/^SECTION [A-Z]:\s*/i, '').slice(0, 28)}</option>
+                    ))}
+                    {!studioSectionsConfig.some(s => s.code === 'A') && <option value="A">Section A</option>}
+                    {!studioSectionsConfig.some(s => s.code === 'B') && <option value="B">Section B</option>}
+                    {!studioSectionsConfig.some(s => s.code === 'C') && <option value="C">Section C</option>}
+                    {!studioSectionsConfig.some(s => s.code === 'D') && <option value="D">Section D</option>}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">Question No. / Label</label>
+                  <input
+                    type="text"
+                    value={examQEditForm.question_number || ''}
+                    onChange={(e) => setExamQEditForm({ ...examQEditForm, question_number: e.target.value })}
+                    placeholder="e.g. 1, 2a, Part 1"
+                    className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">Total Marks / Points *</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    value={examQEditForm.points ?? 1}
+                    onChange={(e) => setExamQEditForm({ ...examQEditForm, points: parseFloat(e.target.value) || 1 })}
+                    className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-black text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">Question Type *</label>
+                  <select
+                    value={qType}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setExamQEditForm(prev => ({
+                        ...prev,
+                        question_type: nextType,
+                        allow_student_calculation: nextType === 'calculation' ? true : prev.allow_student_calculation,
+                        allow_student_table: nextType === 'tabular' ? true : prev.allow_student_table,
+                        points: nextType === 'mcq' ? (prev.points || 1) : (prev.points === 1 ? 10 : prev.points)
+                      }));
+                    }}
+                    className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-extrabold text-slate-900"
+                  >
+                    <option value="mcq">🔘 Multiple Choice (MCQ)</option>
+                    <option value="structured">✍️ Structured / Essay / Scenario</option>
+                    <option value="calculation">🧮 Calculation / Quantitative / Formula</option>
+                    <option value="tabular">📊 Tabular Data / Schedule / Matching</option>
+                    <option value="fill_blank">🔤 Fill in Blanks / Short Answer</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Format Quick Pills */}
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'mcq', label: '🔘 Multiple Choice (MCQ)' },
+                  { id: 'structured', label: '✍️ Structured / Essay' },
+                  { id: 'calculation', label: '🧮 Calculation & Formulas' },
+                  { id: 'tabular', label: '📊 Tabular / Accounting / SPSS' },
+                  { id: 'fill_blank', label: '🔤 Fill-in-Blank / Matching' }
+                ].map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setExamQEditForm(prev => ({
+                      ...prev,
+                      question_type: t.id,
+                      allow_student_calculation: t.id === 'calculation' ? true : prev.allow_student_calculation,
+                      allow_student_table: t.id === 'tabular' ? true : prev.allow_student_table
+                    }))}
+                    className={`px-3 py-1.5 rounded-xl border text-[11px] font-extrabold transition cursor-pointer ${
+                      qType === t.id
+                        ? 'bg-purple-800 text-white border-purple-900 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Question Stem / Problem Statement */}
+              <div>
+                <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">
+                  Question Stem / Case Scenario / Problem Statement *
+                </label>
+                <textarea
+                  rows={4}
+                  value={examQEditForm.question_text}
+                  onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
+                  placeholder="Enter the main question stem, clinical vignette, accounting scenario, or quantitative problem statement..."
+                  className="w-full px-3 py-2 bg-white border border-purple-300 rounded-xl font-medium text-slate-900"
+                />
+              </div>
+
+              {/* MCQ Options (When question_type === 'mcq') */}
+              {qType === 'mcq' && (
+                <div className="p-3.5 bg-white border border-emerald-200 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-[10.5px] text-emerald-900 uppercase">🔘 Multiple Choice Options (A – D)</span>
+                    <div className="flex items-center space-x-2">
+                      <label className="font-extrabold text-[10px] text-emerald-950 uppercase">Correct Answer Key:</label>
+                      <select
+                        value={examQEditForm.correct_option || 'A'}
+                        onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
+                        className="px-2.5 py-1 bg-emerald-50 border border-emerald-300 rounded-lg font-black text-emerald-950"
+                      >
+                        <option value="A">Option A</option>
+                        <option value="B">Option B</option>
+                        <option value="C">Option C</option>
+                        <option value="D">Option D</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Option A *"
+                      value={examQEditForm.option_a}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Option B *"
+                      value={examQEditForm.option_b}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Option C"
+                      value={examQEditForm.option_c}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Option D"
+                      value={examQEditForm.option_d}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
+                      className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-parts Builder (a, b, c, d / i, ii, iii) */}
+              {qType !== 'mcq' && (
+                <div className="p-3.5 bg-white border border-purple-200 rounded-xl space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-extrabold text-[10.5px] text-purple-950 uppercase block">
+                        📑 Sub-Questions / Sub-Parts Builder (a, b, c... / i, ii, iii...)
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Ideal for multi-part structured, calculation, or case study questions (e.g. Q1(a) 5 marks, Q1(b) 10 marks, Q1(c) 5 marks).
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const currentParts = Array.isArray(examQEditForm.sub_parts) ? examQEditForm.sub_parts : [];
+                          const nextLetter = String.fromCharCode(97 + currentParts.length); // a, b, c, d...
+                          setExamQEditForm({
+                            ...examQEditForm,
+                            sub_parts: [...currentParts, { label: `(${nextLetter})`, text: '', points: 5 }]
+                          });
+                        }}
+                        className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 font-extrabold rounded-lg text-[10.5px] border border-purple-300 cursor-pointer"
+                      >
+                        + Add Sub-Part (a, b, c)
+                      </button>
+                      {(examQEditForm.sub_parts || []).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sum = (examQEditForm.sub_parts || []).reduce((acc, sp) => acc + (parseFloat(sp.points) || 0), 0);
+                            if (sum > 0) setExamQEditForm(prev => ({ ...prev, points: sum }));
+                          }}
+                          className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold rounded-lg text-[10px] border border-emerald-200 cursor-pointer"
+                        >
+                          ∑ Sync Marks ({(examQEditForm.sub_parts || []).reduce((acc, sp) => acc + (parseFloat(sp.points) || 0), 0)} pts)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {Array.isArray(examQEditForm.sub_parts) && examQEditForm.sub_parts.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      {examQEditForm.sub_parts.map((sp, spIdx) => (
+                        <div key={spIdx} className="flex items-start gap-2 bg-slate-50 p-2 rounded-xl border border-slate-200">
+                          <input
+                            type="text"
+                            value={sp.label || ''}
+                            onChange={(e) => {
+                              const next = [...examQEditForm.sub_parts];
+                              next[spIdx] = { ...next[spIdx], label: e.target.value };
+                              setExamQEditForm({ ...examQEditForm, sub_parts: next });
+                            }}
+                            placeholder="(a)"
+                            className="w-16 px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-extrabold text-center text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={sp.text || ''}
+                            onChange={(e) => {
+                              const next = [...examQEditForm.sub_parts];
+                              next[spIdx] = { ...next[spIdx], text: e.target.value };
+                              setExamQEditForm({ ...examQEditForm, sub_parts: next });
+                            }}
+                            placeholder="Sub-question prompt (e.g. Calculate the 95% confidence interval for the mean birth weight)..."
+                            className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                          />
+                          <div className="w-24 flex items-center gap-1">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0.5"
+                              value={sp.points ?? 2}
+                              onChange={(e) => {
+                                const next = [...examQEditForm.sub_parts];
+                                next[spIdx] = { ...next[spIdx], points: parseFloat(e.target.value) || 0 };
+                                setExamQEditForm({ ...examQEditForm, sub_parts: next });
+                              }}
+                              className="w-16 px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-xs text-center"
+                            />
+                            <span className="text-[10px] font-bold text-slate-500">pts</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = examQEditForm.sub_parts.filter((_, idx2) => idx2 !== spIdx);
+                              setExamQEditForm({ ...examQEditForm, sub_parts: next });
+                            }}
+                            className="px-2 py-1.5 text-red-600 hover:bg-red-50 rounded-lg font-bold cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Calculations & Formula Studio Builder */}
+              <div className="p-3.5 bg-white border border-blue-200 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-[10.5px] text-blue-950 uppercase flex items-center gap-1.5">
+                      <span>🧮</span>
+                      <span>Calculations, Equations &amp; Formula Reference Builder</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Insert statistical, epidemiological, or accounting formulas &amp; symbols into the question or formula reference box.
+                    </span>
+                  </div>
+                  <label className="flex items-center space-x-1.5 cursor-pointer bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(examQEditForm.allow_student_calculation || qType === 'calculation')}
+                      onChange={(e) => setExamQEditForm({ ...examQEditForm, allow_student_calculation: e.target.checked })}
+                      className="rounded text-blue-600"
+                    />
+                    <span className="text-[10.5px] font-bold text-blue-900">Enable Candidate Calculation Pad &amp; Symbol Toolbar</span>
+                  </label>
+                </div>
+
+                {/* Clickable Math / Stat Symbol Bar */}
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {FORMULA_SYMBOLS.map(sym => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => setExamQEditForm(prev => ({
+                        ...prev,
+                        formula_data: `${prev.formula_data || ''}${sym}`
+                      }))}
+                      className="px-2 py-1 bg-slate-100 hover:bg-blue-100 text-slate-800 hover:text-blue-900 font-mono font-bold text-xs rounded border border-slate-200 cursor-pointer"
+                      title={`Insert ${sym} into formula box`}
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+
+                {/* 1-Click Sample Paper Formula Templates */}
+                <div className="flex flex-wrap gap-1.5">
+                  {SAMPLE_FORMULAS.map((fItem, fIdx) => (
+                    <button
+                      key={fIdx}
+                      type="button"
+                      onClick={() => setExamQEditForm(prev => ({
+                        ...prev,
+                        formula_data: prev.formula_data ? `${prev.formula_data}\n${fItem.val}` : fItem.val,
+                        allow_student_calculation: true
+                      }))}
+                      className="px-2 py-1 bg-blue-50/80 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                    >
+                      + {fItem.label}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  rows={2}
+                  value={examQEditForm.formula_data || ''}
+                  onChange={(e) => setExamQEditForm({ ...examQEditForm, formula_data: e.target.value })}
+                  placeholder="Optional formula / equation / given parameters (e.g. Y = 2.14 + 0.032(Age) + 0.145(ANC), R² = 0.68, n = 120, Z = 1.96)..."
+                  className="w-full px-3 py-1.5 bg-slate-50 border border-blue-200 rounded-xl font-mono text-xs text-slate-900"
+                />
+              </div>
+
+              {/* Image / Diagram Upload Studio */}
+              <div className="p-3.5 bg-white border border-teal-200 rounded-xl space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-[10.5px] text-teal-950 uppercase flex items-center gap-1.5">
+                      <span>🖼️</span>
+                      <span>Image, Diagram, Population Pyramid or Chart Upload</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Attach figures (e.g. Population Pyramids for Country A &amp; B, clinical radiographs, graphs, charts) directly to this question.
+                    </span>
+                  </div>
+                  {examQEditForm.image_data && (
+                    <button
+                      type="button"
+                      onClick={() => setExamQEditForm({ ...examQEditForm, image_data: '', image_caption: '' })}
+                      className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-lg text-[10px] border border-red-200 cursor-pointer"
+                    >
+                      🗑️ Remove Image
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleImageUploadForQuestion}
+                    className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-900 hover:file:bg-teal-100 cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={examQEditForm.image_caption || ''}
+                    onChange={(e) => setExamQEditForm({ ...examQEditForm, image_caption: e.target.value })}
+                    placeholder="Figure caption (e.g. Figure 1: Population Pyramids of Country A and Country B)"
+                    className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+
+                {examQEditForm.image_data && (
+                  <div className="p-2.5 bg-slate-50 border border-teal-200 rounded-xl text-center space-y-1">
+                    <img
+                      src={examQEditForm.image_data}
+                      alt={examQEditForm.image_caption || 'Question diagram'}
+                      className="max-h-56 mx-auto rounded-lg border border-slate-200 object-contain bg-white p-1"
+                    />
+                    {examQEditForm.image_caption && (
+                      <p className="text-[10.5px] font-bold text-slate-600 italic">{examQEditForm.image_caption}</p>
+                    )}
+                  </div>
                 )}
               </div>
-              
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-black/20 p-4 rounded-xl border border-white/10 text-xs mt-4">
-                <div>
-                  <span className="text-white/60 text-[10px] uppercase font-bold block">Pass Grade Target</span>
-                  <span className="font-extrabold text-emerald-300">50.0%</span>
-                </div>
-                <div>
-                  <span className="text-white/60 text-[10px] uppercase font-bold block">Exam Duration</span>
-                  <span className="font-extrabold text-white">{examScorecardPreviewData.duration_minutes} Mins</span>
-                </div>
-                <div>
-                  <span className="text-white/60 text-[10px] uppercase font-bold block">Total Questions</span>
-                  <span className="font-extrabold text-white">{examScorecardPreviewData.total_questions} Questions</span>
-                </div>
-                <div>
-                  <span className="text-white/60 text-[10px] uppercase font-bold block">Target Year</span>
-                  <span className="font-extrabold text-amber-300">{examScorecardPreviewData.year_of_study === 0 ? 'All Years' : `Year ${examScorecardPreviewData.year_of_study}`}</span>
-                </div>
-              </div>
-            </div>
 
-            {/* Simulated Candidate Identity & Audit Banner Preview */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-200/80 pb-2">
-                <div className="flex items-center space-x-2">
-                  <span className="text-[10px] font-black uppercase text-brand-dark bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                    Scorecard Layout Preview: Candidate Header & Audit Verification
-                  </span>
+              {/* Interactive Tabular Data Builder */}
+              <div className="p-3.5 bg-white border border-amber-300 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-extrabold text-[10.5px] text-amber-950 uppercase flex items-center gap-1.5">
+                      <span>📊</span>
+                      <span>Tabular Data, Statistical Output &amp; Accounting Schedule Builder</span>
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      Build or paste tables for Biostatistics, SPSS Regression, 2×2 Epidemiology, Accounting Schedules, or Matching questions.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="flex items-center space-x-1.5 cursor-pointer bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(examQEditForm.allow_student_table || qType === 'tabular')}
+                        onChange={(e) => setExamQEditForm({ ...examQEditForm, allow_student_table: e.target.checked })}
+                        className="rounded text-amber-600"
+                      />
+                      <span className="text-[10.5px] font-bold text-amber-950">Allow Student Table in Answer</span>
+                    </label>
+                    {!hasTable ? (
+                      <button
+                        type="button"
+                        onClick={() => setExamQEditForm({
+                          ...examQEditForm,
+                          table_data: {
+                            title: 'Question Data Table',
+                            headers: ['Column 1', 'Column 2', 'Column 3'],
+                            rows: [['', '', ''], ['', '', '']]
+                          }
+                        })}
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-[10.5px] cursor-pointer"
+                      >
+                        + Create Blank Table
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setExamQEditForm({ ...examQEditForm, table_data: null })}
+                        className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-lg text-[10px] border border-red-200 cursor-pointer"
+                      >
+                        🗑️ Remove Table
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  <span>✅</span>
-                  <span>Manual Submission</span>
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
-                <div>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Candidate Full Name</span>
-                  <span className="font-extrabold text-slate-850 block">Sarah Namubiru (Sample)</span>
-                </div>
-                <div>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Registration Number</span>
-                  <span className="font-mono font-bold text-brand-dark block">CIU/2026/BIT/042</span>
-                </div>
-                <div>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Student Started (EAT)</span>
-                  <span className="font-mono text-slate-700 block">🟢 13 Oct 2026, 09:00 EAT</span>
-                </div>
-                <div>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider block">Submitted At (EAT)</span>
-                  <span className="font-mono text-slate-700 block">🔴 13 Oct 2026, 11:30 EAT</span>
-                </div>
-              </div>
-            </div>
 
-            {/* Questions Breakdown & Scorecard Editor */}
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">Examination Scorecard Answer Key & Questions Editor</h4>
-                
-                {!isExecutiveReadOnly && canBuildExam && (
+                {/* 1-Click Sample Paper Table Templates */}
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" onClick={() => applyTableTemplate('frequency')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    📊 + Frequency Table
+                  </button>
+                  <button type="button" onClick={() => applyTableTemplate('regression')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    📈 + SPSS Regression Table
+                  </button>
+                  <button type="button" onClick={() => applyTableTemplate('epi2x2')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    🏥 + 2×2 Epidemiology Table
+                  </button>
+                  <button type="button" onClick={() => applyTableTemplate('accounting')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    💰 + Accounting / FIFO Schedule
+                  </button>
+                  <button type="button" onClick={() => applyTableTemplate('matching')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    🔗 + Matching Columns Table
+                  </button>
+                  <button type="button" onClick={() => applyTableTemplate('clinical')} className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-lg text-[10px] font-bold cursor-pointer">
+                    🧪 + Clinical Lab Panel
+                  </button>
+                </div>
+
+                {/* CSV / TSV Paste Quick Importer */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={tablePasteText}
+                    onChange={(e) => setTablePasteText(e.target.value)}
+                    placeholder="Or paste comma/tab-separated rows here (Row 1 = Headers) and click Convert..."
+                    className="flex-1 px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px]"
+                  />
                   <button
+                    type="button"
+                    onClick={handleParseTablePaste}
+                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-bold rounded-lg cursor-pointer shrink-0"
+                  >
+                    Convert to Table
+                  </button>
+                </div>
+
+                {/* Interactive Grid Editor */}
+                {hasTable && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <input
+                        type="text"
+                        value={examQEditForm.table_data.title || ''}
+                        onChange={(e) => setExamQEditForm({
+                          ...examQEditForm,
+                          table_data: { ...examQEditForm.table_data, title: e.target.value }
+                        })}
+                        placeholder="Table Title / Caption (e.g. Table 1: Multiple Regression Output)..."
+                        className="flex-1 px-2.5 py-1 bg-slate-50 border border-amber-300 rounded-lg font-bold text-xs"
+                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const hdrs = [...(examQEditForm.table_data.headers || []), `Col ${(examQEditForm.table_data.headers?.length || 0) + 1}`];
+                            const rws = (examQEditForm.table_data.rows || []).map(r => [...r, '']);
+                            setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, headers: hdrs, rows: rws } });
+                          }}
+                          className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[10px] font-bold cursor-pointer"
+                        >
+                          + Col
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if ((examQEditForm.table_data.headers?.length || 0) <= 1) return;
+                            const hdrs = examQEditForm.table_data.headers.slice(0, -1);
+                            const rws = (examQEditForm.table_data.rows || []).map(r => r.slice(0, -1));
+                            setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, headers: hdrs, rows: rws } });
+                          }}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                        >
+                          - Col
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const colCount = examQEditForm.table_data.headers?.length || 2;
+                            const rws = [...(examQEditForm.table_data.rows || []), Array(colCount).fill('')];
+                            setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, rows: rws } });
+                          }}
+                          className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[10px] font-bold cursor-pointer"
+                        >
+                          + Row
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if ((examQEditForm.table_data.rows?.length || 0) <= 1) return;
+                            const rws = examQEditForm.table_data.rows.slice(0, -1);
+                            setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, rows: rws } });
+                          }}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-[10px] font-bold cursor-pointer"
+                        >
+                          - Row
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-amber-200 rounded-xl">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-amber-100/70">
+                            {(examQEditForm.table_data.headers || []).map((h, cIdx) => (
+                              <th key={cIdx} className="p-1 border border-amber-200">
+                                <input
+                                  type="text"
+                                  value={h}
+                                  onChange={(e) => {
+                                    const nextH = [...examQEditForm.table_data.headers];
+                                    nextH[cIdx] = e.target.value;
+                                    setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, headers: nextH } });
+                                  }}
+                                  className="w-full px-2 py-1 bg-white border border-amber-300 rounded font-extrabold text-amber-950 text-[11px]"
+                                />
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(examQEditForm.table_data.rows || []).map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              {row.map((cell, cIdx) => (
+                                <td key={cIdx} className="p-1 border border-slate-200 bg-white">
+                                  <input
+                                    type="text"
+                                    value={cell}
+                                    onChange={(e) => {
+                                      const nextRows = examQEditForm.table_data.rows.map((r, ri) =>
+                                        ri === rIdx ? r.map((c, ci) => (ci === cIdx ? e.target.value : c)) : r
+                                      );
+                                      setExamQEditForm({ ...examQEditForm, table_data: { ...examQEditForm.table_data, rows: nextRows } });
+                                    }}
+                                    className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-[11px]"
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Examiner Marking Rubric / Guidelines */}
+              <div>
+                <label className="block font-extrabold text-[10px] text-purple-950 uppercase mb-1">
+                  Examiner Marking Scheme / Expected Solution / Rubric (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={examQEditForm.guidelines || ''}
+                  onChange={(e) => setExamQEditForm({ ...examQEditForm, guidelines: e.target.value })}
+                  placeholder="e.g. Award 2 marks for formula, 4 marks for working/table, 4 marks for clinical/statistical interpretation..."
+                  className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
+                />
+              </div>
+
+              {/* Save / Cancel Question Actions */}
+              <div className="flex items-center justify-between pt-2 border-t border-purple-200">
+                <div className="flex space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveExamScorecardQuestion(examId, qId)}
+                    className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-xl text-xs cursor-pointer shadow-sm transition"
+                  >
+                    💾 {qId ? 'Save Question Changes' : `Save Question to Section ${examQEditForm.section || 'A'}`}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setEditingExamQId(null);
-                      setExamQEditForm({
-                        question_type: 'mcq',
-                        question_text: '',
-                        points: 1.0,
-                        guidelines: '',
-                        option_a: '',
-                        option_b: '',
-                        option_c: '',
-                        option_d: '',
-                        correct_option: 'A'
-                      });
-                      setShowExamAddQ(true);
+                      setShowExamAddQ(false);
                     }}
-                    className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer"
+                    className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition"
                   >
-                    ➕ Add Question to Score Card
+                    Cancel
+                  </button>
+                </div>
+
+                {qId && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteExamScorecardQuestion(examId, qId)}
+                    className="px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 font-bold rounded-xl text-xs cursor-pointer"
+                  >
+                    🗑️ Delete Question
                   </button>
                 )}
               </div>
+            </div>
+          );
+        };
 
-              {/* Add New Exam Question Form */}
-              {showExamAddQ && (
-                <div className="p-4 bg-purple-50/70 border-2 border-purple-200 rounded-2xl space-y-3 animate-fade-in text-xs">
-                  <div className="flex items-center justify-between">
-                    <h5 className="font-extrabold text-purple-950 uppercase text-xs">Add New Examination Question</h5>
-                    <span className="text-[10px] text-purple-700 font-bold">Both MCQs &amp; Structured Questions Supported</span>
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fade-in">
+            <div className="bg-white rounded-3xl max-w-5xl w-full p-6 md:p-8 space-y-6 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto custom-scrollbar">
+              
+              {/* Studio Header Banner */}
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-300 px-3 py-1 rounded-full">
+                      🏛️ CIU Exam Building Studio &amp; Official Question Paper Preview
+                    </span>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${examScorecardPreviewData.is_published ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-900 border border-amber-300'}`}>
+                      {examScorecardPreviewData.is_published ? '🟢 Published' : '🟡 Saved as Draft'}
+                    </span>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${examScorecardPreviewData.is_approved_by_dean ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-700 border border-slate-300'}`}>
+                      {examScorecardPreviewData.is_approved_by_dean ? `✅ Approved by Dean (${examScorecardPreviewData.approved_by_name || 'Dean'})` : '⏳ Pending Faculty Dean Approval'}
+                    </span>
                   </div>
+                  <h3 className="text-xl font-black text-slate-850 mt-2">{examScorecardPreviewData.title}</h3>
+                  <p className="text-xs text-slate-600 font-semibold mt-0.5">
+                    Course: [{examScorecardPreviewData.course_code}] {examScorecardPreviewData.course_name}
+                    {examScorecardPreviewData.course_unit_name ? ` · Course Unit: [${examScorecardPreviewData.course_unit_code || ''}] ${examScorecardPreviewData.course_unit_name}` : ''}
+                    {` · Academic Year: ${examScorecardPreviewData.academic_year || '2026/2027'} · Semester ${examScorecardPreviewData.semester || 1}`}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setExamScorecardPreviewData(null)}
+                  className="text-slate-400 hover:text-slate-600 font-extrabold text-xl p-1 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
 
-                  {/* Format Selector */}
-                  <div>
-                    <label className="block font-bold text-[10px] text-purple-900 uppercase mb-1">Question Format</label>
-                    <div className="grid grid-cols-2 gap-2">
+              {/* Scorecard Header Card Simulation */}
+              <div className={`rounded-2xl p-5 text-white space-y-3 ${examScorecardPreviewData.is_published ? 'bg-gradient-to-r from-emerald-900 to-slate-900' : 'bg-gradient-to-r from-amber-950 to-slate-900'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border ${examScorecardPreviewData.is_published ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border-amber-500/30'}`}>
+                    {examScorecardPreviewData.is_published
+                      ? (examScorecardPreviewData.is_approved_by_dean ? '🟢 PUBLISHED & DEAN APPROVED (Ready for Candidates)' : '🟢 PUBLISHED BY AUTHOR (Awaiting Faculty Dean Approval)')
+                      : '🟡 DRAFT MODE (Saved as Draft — Click "Publish Exam" below when ready)'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canEditThisStudio && (
                       <button
                         type="button"
-                        onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'mcq' })}
-                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
-                          examQEditForm.question_type !== 'structured'
-                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
+                        onClick={() => setShowStudioSectionsEditor(prev => !prev)}
+                        className="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white rounded-xl text-xs font-extrabold border border-white/20 cursor-pointer"
                       >
-                        <span>🔘</span>
-                        <span>Multiple Choice (MCQ)</span>
+                        ⚙️ {showStudioSectionsEditor ? 'Hide Sections Config' : 'Configure Sections (A, B, C) & Instructions'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-black/20 p-3.5 rounded-xl border border-white/10 text-xs">
+                  <div>
+                    <span className="text-white/60 text-[10px] uppercase font-bold block">Pass Grade Target</span>
+                    <span className="font-extrabold text-emerald-300">50.0%</span>
+                  </div>
+                  <div>
+                    <span className="text-white/60 text-[10px] uppercase font-bold block">Exam Duration</span>
+                    <span className="font-extrabold text-white">{examScorecardPreviewData.duration_minutes} Mins</span>
+                  </div>
+                  <div>
+                    <span className="text-white/60 text-[10px] uppercase font-bold block">Total Questions</span>
+                    <span className="font-extrabold text-white">{allStudioQuestions.length} Questions</span>
+                  </div>
+                  <div>
+                    <span className="text-white/60 text-[10px] uppercase font-bold block">Paper Sections</span>
+                    <span className="font-extrabold text-purple-300">{studioSectionsConfig.map(s => `Sec ${s.code}`).join(', ')}</span>
+                  </div>
+                  <div>
+                    <span className="text-white/60 text-[10px] uppercase font-bold block">Target Cohort</span>
+                    <span className="font-extrabold text-amber-300">
+                      {examScorecardPreviewData.year_of_study === 0 ? 'All Years' : `Year ${examScorecardPreviewData.year_of_study}`} · Sem {examScorecardPreviewData.semester || 1}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Paper Instructions & Sections Configuration Drawer (Sections A, B, C, D) */}
+              {showStudioSectionsEditor && canEditThisStudio && (
+                <div className="p-5 bg-slate-50 border-2 border-emerald-300 rounded-2xl space-y-4 text-xs animate-fade-in">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+                    <div>
+                      <h4 className="font-black text-slate-900 uppercase text-xs">
+                        📐 Paper Structure: Sections (A, B, C) &amp; Candidate Instructions
+                      </h4>
+                      <p className="text-[10.5px] text-slate-500">
+                        Configure your exam sections to match CIU university paper formats (e.g. Section A: MCQs, Section B: Structured/Calculations, Section C: Essays).
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setStudioSectionsConfig([
+                          { code: 'A', title: 'SECTION A: Multiple Choice Questions (20 Marks)', instructions: 'Attempt ALL twenty (20) questions in this section. Each question carries 1 mark.', total_marks: 20, compulsory: true },
+                          { code: 'B', title: 'SECTION B: Short Answer, Calculation & Tabular Questions (40 Marks)', instructions: 'Attempt ALL questions in this section. Show all statistical/mathematical formulas and working.', total_marks: 40, compulsory: true },
+                          { code: 'C', title: 'SECTION C: Long Essay / Case Scenario Questions (40 Marks)', instructions: 'Answer ANY TWO (2) questions from this section. Each question carries 20 marks.', total_marks: 40, compulsory: false }
+                        ])}
+                        className="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-lg text-[10px] font-bold cursor-pointer"
+                      >
+                        Preset 1: 3-Section (A: MCQ, B: Calc/Short, C: Essay)
                       </button>
                       <button
                         type="button"
-                        onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'structured' })}
-                        className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1.5 cursor-pointer ${
-                          examQEditForm.question_type === 'structured'
-                            ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                        }`}
+                        onClick={() => setStudioSectionsConfig([
+                          { code: 'A', title: 'SECTION A: Compulsory Case Study, Tabular & Quantitative Analysis (40 Marks)', instructions: 'Question 1 is COMPULSORY. Show all accounting schedules / statistical tables and calculations clearly.', total_marks: 40, compulsory: true },
+                          { code: 'B', title: 'SECTION B: Applied Problem Solving & Essay Questions (60 Marks)', instructions: 'Attempt ANY THREE (3) questions from this section. Each question carries 20 marks.', total_marks: 60, compulsory: false }
+                        ])}
+                        className="px-2.5 py-1 bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-lg text-[10px] font-bold cursor-pointer"
                       >
-                        <span>✍️</span>
-                        <span>Structured / Essay</span>
+                        Preset 2: 2-Section (A: Compulsory Case/Calc, B: Choice)
                       </button>
                     </div>
                   </div>
-                  
+
                   <div>
-                    <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Question Prompt / Problem Statement</label>
+                    <label className="block font-extrabold text-[10px] text-slate-700 uppercase mb-1">General Candidate Instructions</label>
                     <textarea
-                      placeholder={examQEditForm.question_type === 'structured' ? "Type structured/essay question prompt requiring students to type their detailed answer..." : "Type multiple choice question text..."}
-                      value={examQEditForm.question_text}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-purple-200 rounded-xl"
                       rows={3}
+                      value={studioPaperInstructions}
+                      onChange={(e) => setStudioPaperInstructions(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-medium"
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Points / Marks Awardable</label>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0.5"
-                        value={examQEditForm.points ?? 1}
-                        onChange={(e) => setExamQEditForm({ ...examQEditForm, points: parseFloat(e.target.value) || 1 })}
-                        className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
-                        placeholder="e.g. 1, 5, 10, 20"
-                      />
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-[10px] text-slate-700 uppercase">Configured Paper Sections ({studioSectionsConfig.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextCode = String.fromCharCode(65 + studioSectionsConfig.length);
+                          setStudioSectionsConfig(prev => [
+                            ...prev,
+                            { code: nextCode, title: `SECTION ${nextCode}: Additional Section`, instructions: 'Attempt questions as instructed.', total_marks: 20, compulsory: false }
+                          ]);
+                        }}
+                        className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-bold rounded-lg text-[10px] cursor-pointer"
+                      >
+                        + Add Section
+                      </button>
                     </div>
-                    {examQEditForm.question_type === 'structured' && (
-                      <div>
-                        <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Grading Guidelines / Instructions (Optional)</label>
-                        <input
-                          type="text"
-                          value={examQEditForm.guidelines || ''}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, guidelines: e.target.value })}
-                          className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                          placeholder="e.g. Expected concepts, length guide, marking rubric"
-                        />
-                      </div>
-                    )}
-                  </div>
 
-                  {examQEditForm.question_type !== 'structured' && (
-                    <>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <input
-                          type="text"
-                          placeholder="Option A"
-                          value={examQEditForm.option_a}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
-                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Option B"
-                          value={examQEditForm.option_b}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
-                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Option C"
-                          value={examQEditForm.option_c}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
-                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Option D"
-                          value={examQEditForm.option_d}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
-                          className="px-3 py-1.5 bg-white border border-purple-200 rounded-xl"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Correct Option</label>
-                        <select
-                          value={examQEditForm.correct_option}
-                          onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
-                          className="w-full max-w-xs px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
-                        >
-                          <option value="A">Option A</option>
-                          <option value="B">Option B</option>
-                          <option value="C">Option C</option>
-                          <option value="D">Option D</option>
-                        </select>
-                      </div>
-                    </>
-                  )}
-
-                  <div className="flex space-x-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleSaveExamScorecardQuestion(examScorecardPreviewData.id)}
-                      className="px-4 py-1.5 bg-brand-light hover:bg-brand-medium text-white font-bold rounded-xl text-xs cursor-pointer shadow-xs transition"
-                    >
-                      💾 Save Question
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowExamAddQ(false)}
-                      className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              )}
-              
-              {(!examScorecardPreviewData.questions || examScorecardPreviewData.questions.length === 0) ? (
-                <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-300 rounded-2xl text-slate-500 text-xs italic">
-                  No examination questions set yet. Click "Add Question to Score Card" above to set questions.
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {examScorecardPreviewData.questions.map((q, idx) => {
-                    const isEditing = editingExamQId === q.id;
-
-                    if (isEditing) {
-                      return (
-                        <div key={q.id} className="p-4 bg-amber-50/80 border-2 border-amber-300 rounded-2xl space-y-3 text-xs animate-fade-in">
-                          <div className="flex items-center justify-between font-extrabold text-amber-950">
-                            <span>Editing Exam Q{idx + 1}</span>
-                            <button onClick={() => setEditingExamQId(null)} className="text-slate-500 hover:text-slate-800 cursor-pointer">✕</button>
-                          </div>
-
-                          {/* Format Selector in Edit */}
-                          <div>
-                            <label className="block font-bold text-[10px] text-amber-900 uppercase mb-1">Question Format</label>
-                            <div className="grid grid-cols-2 gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'mcq' })}
-                                className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 cursor-pointer ${
-                                  examQEditForm.question_type !== 'structured'
-                                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                                }`}
-                              >
-                                <span>🔘 MCQ</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setExamQEditForm({ ...examQEditForm, question_type: 'structured' })}
-                                className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center justify-center space-x-1 cursor-pointer ${
-                                  examQEditForm.question_type === 'structured'
-                                    ? 'bg-purple-700 text-white border-purple-700 shadow-sm'
-                                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                                }`}
-                              >
-                                <span>✍️ Structured / Essay</span>
-                              </button>
-                            </div>
-                          </div>
-
-                          <textarea
-                            value={examQEditForm.question_text}
-                            onChange={(e) => setExamQEditForm({ ...examQEditForm, question_text: e.target.value })}
-                            className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl font-bold"
-                            rows={3}
+                    {studioSectionsConfig.map((sec, sIdx) => (
+                      <div key={sIdx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-white p-2.5 rounded-xl border border-slate-200 items-center">
+                        <div className="sm:col-span-1">
+                          <input
+                            type="text"
+                            value={sec.code}
+                            onChange={(e) => {
+                              const next = [...studioSectionsConfig];
+                              next[sIdx] = { ...next[sIdx], code: e.target.value.toUpperCase() };
+                              setStudioSectionsConfig(next);
+                            }}
+                            className="w-full px-2 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-black text-center"
                           />
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Points / Marks Awardable</label>
-                              <input
-                                type="number"
-                                step="0.5"
-                                min="0.5"
-                                value={examQEditForm.points ?? 1}
-                                onChange={(e) => setExamQEditForm({ ...examQEditForm, points: parseFloat(e.target.value) || 1 })}
-                                className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
-                              />
-                            </div>
-                            {examQEditForm.question_type === 'structured' && (
-                              <div>
-                                <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Answer Guidelines (Optional)</label>
-                                <input
-                                  type="text"
-                                  value={examQEditForm.guidelines || ''}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, guidelines: e.target.value })}
-                                  className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl"
-                                />
-                              </div>
-                            )}
-                          </div>
-
-                          {examQEditForm.question_type !== 'structured' && (
-                            <>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <input
-                                  type="text"
-                                  placeholder="Option A"
-                                  value={examQEditForm.option_a}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_a: e.target.value })}
-                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                                />
-                                <input
-                                  type="text"
-                                  placeholder="Option B"
-                                  value={examQEditForm.option_b}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_b: e.target.value })}
-                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                                />
-                                <input
-                                  type="text"
-                                  placeholder="Option C"
-                                  value={examQEditForm.option_c}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_c: e.target.value })}
-                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                                />
-                                <input
-                                  type="text"
-                                  placeholder="Option D"
-                                  value={examQEditForm.option_d}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, option_d: e.target.value })}
-                                  className="px-3 py-1.5 bg-white border border-amber-200 rounded-xl"
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Correct Option</label>
-                                <select
-                                  value={examQEditForm.correct_option}
-                                  onChange={(e) => setExamQEditForm({ ...examQEditForm, correct_option: e.target.value })}
-                                  className="w-full max-w-xs px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
-                                >
-                                  <option value="A">Option A</option>
-                                  <option value="B">Option B</option>
-                                  <option value="C">Option C</option>
-                                  <option value="D">Option D</option>
-                                </select>
-                              </div>
-                            </>
-                          )}
-
-                          <div className="flex items-center justify-between pt-1">
-                            <div className="flex space-x-2">
-                              <button
-                                type="button"
-                                onClick={() => handleSaveExamScorecardQuestion(examScorecardPreviewData.id, q.id)}
-                                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs cursor-pointer shadow-xs transition"
-                              >
-                                💾 Save Changes
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingExamQId(null)}
-                                className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl text-xs cursor-pointer transition"
-                              >
-                                Cancel
-                              </button>
-                            </div>
+                        </div>
+                        <div className="sm:col-span-4">
+                          <input
+                            type="text"
+                            value={sec.title}
+                            onChange={(e) => {
+                              const next = [...studioSectionsConfig];
+                              next[sIdx] = { ...next[sIdx], title: e.target.value };
+                              setStudioSectionsConfig(next);
+                            }}
+                            placeholder="Section Title"
+                            className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-bold"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <input
+                            type="text"
+                            value={sec.instructions}
+                            onChange={(e) => {
+                              const next = [...studioSectionsConfig];
+                              next[sIdx] = { ...next[sIdx], instructions: e.target.value };
+                              setStudioSectionsConfig(next);
+                            }}
+                            placeholder="Section Instructions"
+                            className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 flex items-center gap-1">
+                          <input
+                            type="number"
+                            value={sec.total_marks || 20}
+                            onChange={(e) => {
+                              const next = [...studioSectionsConfig];
+                              next[sIdx] = { ...next[sIdx], total_marks: parseInt(e.target.value) || 0 };
+                              setStudioSectionsConfig(next);
+                            }}
+                            className="w-16 px-2 py-1.5 bg-slate-50 border border-slate-300 rounded-lg font-bold text-center"
+                          />
+                          <span className="text-[10px] font-bold text-slate-500">Marks</span>
+                        </div>
+                        <div className="sm:col-span-1 text-right">
+                          {studioSectionsConfig.length > 1 && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteExamScorecardQuestion(examScorecardPreviewData.id, q.id)}
-                              className="px-3 py-1.5 bg-red-100 text-red-700 hover:bg-red-200 font-bold rounded-xl text-xs cursor-pointer"
+                              onClick={() => setStudioSectionsConfig(studioSectionsConfig.filter((_, i) => i !== sIdx))}
+                              className="px-2 py-1 text-red-600 hover:bg-red-50 rounded font-bold cursor-pointer"
                             >
-                              🗑️ Delete Question
+                              ✕
                             </button>
-                          </div>
+                          )}
                         </div>
-                      );
-                    }
-
-                    const isStructured = q.question_type === 'structured';
-                    const qPoints = q.points || 1.0;
-
-                    return (
-                      <div key={q.id || idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="space-y-1">
-                            <div className="flex items-center space-x-2">
-                              <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${isStructured ? 'bg-purple-100 text-purple-900 border border-purple-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
-                                {isStructured ? '✍️ Structured / Essay' : '🔘 MCQ'}
-                              </span>
-                              <span className="text-[10px] font-bold bg-white text-slate-600 px-2 py-0.5 rounded border border-slate-200">
-                                {qPoints} Mark{qPoints > 1 ? 's' : ''}
-                              </span>
-                            </div>
-                            <span className="font-bold text-slate-800 text-xs block whitespace-pre-wrap">
-                              Q{idx + 1}: {q.question_text}
-                            </span>
-                            {q.guidelines && (
-                              <p className="text-[10.5px] text-slate-500 italic">
-                                <strong className="not-italic text-slate-600">Guidelines:</strong> {q.guidelines}
-                              </p>
-                            )}
-                          </div>
-                          
-                          <div className="flex items-center space-x-2 shrink-0">
-                            {!isExecutiveReadOnly && canBuildExam && (
-                              <button
-                                onClick={() => {
-                                  setEditingExamQId(q.id);
-                                  setShowExamAddQ(false);
-                                  setExamQEditForm({
-                                    question_type: q.question_type || 'mcq',
-                                    question_text: q.question_text || '',
-                                    points: q.points || 1.0,
-                                    guidelines: q.guidelines || '',
-                                    option_a: q.option_a || '',
-                                    option_b: q.option_b || '',
-                                    option_c: q.option_c || '',
-                                    option_d: q.option_d || '',
-                                    correct_option: q.correct_option || 'A'
-                                  });
-                                }}
-                                className="px-2.5 py-1 bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-extrabold rounded-lg border border-amber-300 cursor-pointer"
-                              >
-                                ✏️ Edit
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {!isStructured && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-medium">
-                            {['A', 'B', 'C', 'D'].map((optKey) => {
-                              const optText = q[`option_${optKey.toLowerCase()}`];
-                              const isCorrect = String(q.correct_option).toUpperCase() === optKey;
-                              if (!optText) return null;
-                              return (
-                                <div key={optKey} className={`p-2.5 rounded-xl border flex items-center space-x-2 ${isCorrect ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950 font-bold' : 'bg-white border-slate-200 text-slate-700'}`}>
-                                  <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
-                                    {optKey}
-                                  </span>
-                                  <span>{optText}</span>
-                                  {isCorrect && <span className="ml-auto text-xs text-emerald-700 font-bold">✓ Official Key</span>}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
+                    ))}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={savingPaperConfig}
+                      onClick={() => handleSavePaperConfig(examScorecardPreviewData.id)}
+                      className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold rounded-xl text-xs shadow-sm cursor-pointer"
+                    >
+                      {savingPaperConfig ? 'Saving...' : '💾 Save Paper Instructions & Sections'}
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
 
-            {/* Modal Footer Actions */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-100">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setExamScorecardPreviewData(null)}
-                  className="px-5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition-all cursor-pointer"
-                >
-                  Close Preview
-                </button>
-                <button
-                  onClick={() => handleDownloadExamTxt(examScorecardPreviewData)}
-                  className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  title="Download Exam Paper in Aiken TXT Format"
-                >
-                  <span>📄 Download TXT Paper</span>
-                </button>
-              </div>
-
-              {!isExecutiveReadOnly && (
-                <button
-                  onClick={async () => {
-                    await handleToggleExamPublish(examScorecardPreviewData);
-                    const updated = await api.get(`/exams/${examScorecardPreviewData.id}/preview_scorecard/`);
-                    setExamScorecardPreviewData(updated);
-                  }}
-                  className={`px-5 py-2 text-xs font-bold rounded-xl transition-all shadow-sm ${examScorecardPreviewData.is_published ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
-                >
-                  {examScorecardPreviewData.is_published ? 'Unpublish Exam' : 'Publish Exam Now'}
-                </button>
+              {/* Candidate Instructions Display Banner */}
+              {studioPaperInstructions && !showStudioSectionsEditor && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-4 text-xs space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold uppercase text-[10.5px] text-amber-950">📋 Official Candidate Instructions</span>
+                    {canEditThisStudio && (
+                      <button
+                        type="button"
+                        onClick={() => setShowStudioSectionsEditor(true)}
+                        className="text-[10px] font-bold text-amber-900 underline cursor-pointer"
+                      >
+                        ✏️ Edit Instructions &amp; Sections
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-slate-700 whitespace-pre-wrap leading-relaxed">{studioPaperInstructions}</p>
+                </div>
               )}
-            </div>
 
-          </div>
-        </div>
-      )}
+              {/* Section Filter Tabs & Add Question Toolbar */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setStudioActiveSection('ALL')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                        studioActiveSection === 'ALL'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      All Sections ({allStudioQuestions.length})
+                    </button>
+                    {studioSectionsConfig.map(sec => {
+                      const count = allStudioQuestions.filter(q => (q.section || 'A').toUpperCase() === sec.code).length;
+                      return (
+                        <button
+                          key={sec.code}
+                          type="button"
+                          onClick={() => setStudioActiveSection(sec.code)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                            studioActiveSection === sec.code
+                              ? 'bg-purple-700 text-white shadow-xs'
+                              : 'bg-purple-50 text-purple-900 border border-purple-200 hover:bg-purple-100'
+                          }`}
+                        >
+                          Section {sec.code} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
 
-      {/* MODAL: AIKEN TXT EXAM IMPORT & TRANSLATION */}
-      {showExamTxtModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-850">
-                  {examTxtMode === 'append' ? `Import Questions into "${selectedExam?.title}"` : 'Translate .TXT File into Exam Paper'}
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">Standard Aiken Format Parser (Questions, Options A-D, ANSWER: X)</p>
+                  {canEditThisStudio && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={downloadSampleAikenExam}
+                        className="px-3 py-2 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 text-xs font-extrabold rounded-xl transition-all cursor-pointer"
+                        title="Download the official CIU Question Paper .TXT Template with Sections A, B, C, Calculations, Images & Tabular Data"
+                      >
+                        📥 Sample .TXT Template
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedExam(examScorecardPreviewData);
+                          setExamTxtMode('append');
+                          setExamTxtFile(null);
+                          setExamTxtText('');
+                          setExamTxtImageMap({});
+                          setShowExamTxtModal(true);
+                        }}
+                        className="px-3.5 py-2 bg-teal-700 hover:bg-teal-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all cursor-pointer"
+                        title="Upload or paste a .TXT Question Paper containing Sections (A, B, C), Calculations, Diagrams/Images, and Tabular Data"
+                      >
+                        📄 Upload .TXT Question Paper
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingExamQId(null);
+                          resetStudioQuestionForm(studioActiveSection === 'ALL' ? 'A' : studioActiveSection);
+                          setShowExamAddQ(true);
+                        }}
+                        className="px-3.5 py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-extrabold rounded-xl shadow-sm transition-all cursor-pointer"
+                      >
+                        ➕ Add Question ({studioActiveSection === 'ALL' ? 'Section A/B/C' : `Section ${studioActiveSection}`})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Add New Question Studio Form */}
+                {showExamAddQ && !editingExamQId && renderStudioQuestionEditor(examScorecardPreviewData.id, null)}
+
+                {/* Questions Breakdown Grouped by Section */}
+                {filteredStudioQuestions.length === 0 ? (
+                  <div className="p-8 text-center bg-slate-50 border border-dashed border-slate-300 rounded-2xl text-slate-500 text-xs italic">
+                    No examination questions in {studioActiveSection === 'ALL' ? 'this paper' : `Section ${studioActiveSection}`} yet. Click &quot;➕ Add Question&quot; above to add MCQs, Structured, Calculations, Images, or Tabular questions.
+                  </div>
+                ) : (
+                  <div className="space-y-5">
+                    {(studioActiveSection === 'ALL' ? studioSectionsConfig : studioSectionsConfig.filter(s => s.code === studioActiveSection)).map(secObj => {
+                      const secQuestions = filteredStudioQuestions.filter(q => (q.section || 'A').toUpperCase() === secObj.code);
+                      if (secQuestions.length === 0 && studioActiveSection === 'ALL') return null;
+
+                      return (
+                        <div key={secObj.code} className="space-y-3">
+                          <div className="p-3 bg-slate-900 text-white rounded-2xl flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h5 className="font-black text-xs uppercase tracking-wide text-emerald-300">
+                                {secObj.title || `SECTION ${secObj.code}`}
+                              </h5>
+                              {secObj.instructions && (
+                                <p className="text-[11px] text-slate-300">{secObj.instructions}</p>
+                              )}
+                            </div>
+                            <span className="px-2.5 py-1 rounded-lg bg-white/10 text-[10px] font-extrabold">
+                              {secQuestions.length} Question{secQuestions.length === 1 ? '' : 's'} · {secObj.total_marks || secQuestions.reduce((a, b) => a + (b.points || 1), 0)} Marks
+                            </span>
+                          </div>
+
+                          {secQuestions.map((q, idx) => {
+                            const isEditing = editingExamQId === q.id;
+                            if (isEditing) {
+                              return (
+                                <Fragment key={q.id}>
+                                  {renderStudioQuestionEditor(examScorecardPreviewData.id, q.id)}
+                                </Fragment>
+                              );
+                            }
+
+                            const qType = q.question_type || 'mcq';
+                            const qPoints = q.points || 1.0;
+                            const typeBadges = {
+                              mcq: { label: '🔘 Multiple Choice', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+                              structured: { label: '✍️ Structured / Essay', cls: 'bg-purple-100 text-purple-900 border-purple-200' },
+                              calculation: { label: '🧮 Calculation & Formula', cls: 'bg-blue-100 text-blue-900 border-blue-200' },
+                              tabular: { label: '📊 Tabular / Schedule', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+                              fill_blank: { label: '🔤 Fill-in-Blank / Matching', cls: 'bg-teal-100 text-teal-900 border-teal-200' }
+                            };
+                            const badge = typeBadges[qType] || typeBadges.structured;
+
+                            return (
+                              <div key={q.id || idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="space-y-1.5 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9.5px] font-black uppercase">
+                                        Section {q.section || 'A'}
+                                      </span>
+                                      <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase border ${badge.cls}`}>
+                                        {badge.label}
+                                      </span>
+                                      <span className="text-[10px] font-extrabold bg-white text-slate-700 px-2 py-0.5 rounded border border-slate-200">
+                                        {qPoints} Mark{qPoints > 1 ? 's' : ''}
+                                      </span>
+                                      {q.allow_student_calculation && (
+                                        <span className="text-[9.5px] font-bold bg-blue-50 text-blue-800 px-2 py-0.5 rounded border border-blue-200">
+                                          🧮 Calc Pad Enabled
+                                        </span>
+                                      )}
+                                      {q.allow_student_table && (
+                                        <span className="text-[9.5px] font-bold bg-amber-50 text-amber-900 px-2 py-0.5 rounded border border-amber-200">
+                                          📊 Student Table Enabled
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="font-bold text-slate-900 text-xs block whitespace-pre-wrap leading-relaxed">
+                                      Q{q.question_number || idx + 1}: {q.question_text}
+                                    </span>
+                                  </div>
+
+                                  {canEditThisStudio && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingExamQId(q.id);
+                                        setShowExamAddQ(false);
+                                        setExamQEditForm({
+                                          section: q.section || 'A',
+                                          question_number: q.question_number || '',
+                                          question_type: q.question_type || 'mcq',
+                                          question_text: q.question_text || '',
+                                          points: q.points || 1.0,
+                                          guidelines: q.guidelines || '',
+                                          option_a: q.option_a || '',
+                                          option_b: q.option_b || '',
+                                          option_c: q.option_c || '',
+                                          option_d: q.option_d || '',
+                                          correct_option: q.correct_option || 'A',
+                                          sub_parts: Array.isArray(q.sub_parts) ? q.sub_parts : [],
+                                          table_data: q.table_data || null,
+                                          image_data: q.image_data || '',
+                                          image_caption: q.image_caption || '',
+                                          formula_data: q.formula_data || '',
+                                          allow_student_table: Boolean(q.allow_student_table),
+                                          allow_student_calculation: Boolean(q.allow_student_calculation)
+                                        });
+                                      }}
+                                      className="px-2.5 py-1 bg-amber-100 text-amber-900 hover:bg-amber-200 text-[10px] font-extrabold rounded-lg border border-amber-300 cursor-pointer shrink-0"
+                                    >
+                                      ✏️ Edit Question
+                                    </button>
+                                  )}
+                                </div>
+
+                                {/* Formula Reference Box */}
+                                {q.formula_data && (
+                                  <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                                    <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
+                                    {q.formula_data}
+                                  </div>
+                                )}
+
+                                {/* Uploaded Question Image / Diagram */}
+                                {q.image_data && (
+                                  <div className="p-3 bg-white border border-slate-200 rounded-xl text-center space-y-1">
+                                    <img
+                                      src={q.image_data}
+                                      alt={q.image_caption || 'Question diagram'}
+                                      className="max-h-64 mx-auto rounded-lg object-contain"
+                                    />
+                                    {q.image_caption && (
+                                      <p className="text-[11px] font-bold text-slate-600 italic">{q.image_caption}</p>
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* Question Tabular Data */}
+                                {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
+                                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                                    {q.table_data.title && (
+                                      <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
+                                        📊 {q.table_data.title}
+                                      </div>
+                                    )}
+                                    <div className="overflow-x-auto">
+                                      <table className="w-full text-left text-xs border-collapse">
+                                        <thead>
+                                          <tr className="bg-slate-100 border-b border-slate-200">
+                                            {q.table_data.headers.map((h, hi) => (
+                                              <th key={hi} className="px-3 py-2 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
+                                            ))}
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                          {(q.table_data.rows || []).map((r, ri) => (
+                                            <tr key={ri} className="hover:bg-slate-50">
+                                              {r.map((c, ci) => (
+                                                <td key={ci} className="px-3 py-1.5 border-r border-slate-100 text-slate-700 font-medium">{c}</td>
+                                              ))}
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Sub-parts Display (a, b, c...) */}
+                                {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
+                                  <div className="space-y-1.5 pl-3 border-l-2 border-purple-300">
+                                    {q.sub_parts.map((sp, spIdx) => (
+                                      <div key={spIdx} className="flex items-start justify-between gap-2 bg-white p-2 rounded-lg border border-slate-200 text-xs">
+                                        <div>
+                                          <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                                          <span className="text-slate-800">{sp.text}</span>
+                                        </div>
+                                        <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
+                                          {sp.points || 1} Marks
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* MCQ Options */}
+                                {qType === 'mcq' && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-medium">
+                                    {['A', 'B', 'C', 'D'].map((optKey) => {
+                                      const optText = q[`option_${optKey.toLowerCase()}`];
+                                      const isCorrect = String(q.correct_option).toUpperCase() === optKey;
+                                      if (!optText) return null;
+                                      return (
+                                        <div key={optKey} className={`p-2.5 rounded-xl border flex items-center space-x-2 ${isCorrect ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950 font-bold' : 'bg-white border-slate-200 text-slate-700'}`}>
+                                          <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-extrabold ${isCorrect ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                                            {optKey}
+                                          </span>
+                                          <span>{optText}</span>
+                                          {isCorrect && <span className="ml-auto text-xs text-emerald-700 font-bold">✓ Official Key</span>}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {q.guidelines && (
+                                  <p className="text-[10.5px] text-slate-500 italic bg-white p-2 rounded-lg border border-slate-200">
+                                    <strong className="not-italic text-slate-700">📋 Marking Scheme / Rubric:</strong> {q.guidelines}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <button onClick={() => setShowExamTxtModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+
+              {/* Studio Modal Footer Actions (Download, Author Publish, Faculty Dean Approve) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setExamScorecardPreviewData(null)}
+                    className="px-5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition-all cursor-pointer"
+                  >
+                    Close Studio
+                  </button>
+                  <button
+                    onClick={() => handleDownloadExamTxt(examScorecardPreviewData)}
+                    className="px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    title="Download Exam Paper in TXT Format"
+                  >
+                    <span>📄 Download TXT Paper</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {!isExecutiveReadOnly && isAuthorOrAdmin && (!isLecturer || !examScorecardPreviewData.is_approved_by_dean) && (
+                    <button
+                      onClick={async () => {
+                        await handleToggleExamPublish(examScorecardPreviewData);
+                        const updated = await api.get(`/exams/${examScorecardPreviewData.id}/preview_scorecard/`);
+                        setExamScorecardPreviewData(updated);
+                      }}
+                      className={`px-5 py-2 text-xs font-extrabold rounded-xl transition-all shadow-sm cursor-pointer ${
+                        examScorecardPreviewData.is_published
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                      }`}
+                    >
+                      {examScorecardPreviewData.is_published ? '📁 Revert to Draft (Unpublish)' : '🚀 Publish Exam (Submit for Dean Approval)'}
+                    </button>
+                  )}
+
+                  {canApproveExam && (
+                    <button
+                      type="button"
+                      disabled={!examScorecardPreviewData.is_published && !examScorecardPreviewData.is_approved_by_dean}
+                      onClick={() => handleToggleDeanApproval(examScorecardPreviewData)}
+                      className={`px-5 py-2 text-xs font-extrabold rounded-xl transition-all shadow-sm cursor-pointer disabled:opacity-50 ${
+                        examScorecardPreviewData.is_approved_by_dean
+                          ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                          : 'bg-emerald-800 hover:bg-emerald-900 text-white'
+                      }`}
+                    >
+                      {examScorecardPreviewData.is_approved_by_dean
+                        ? '↩️ Revoke Faculty Dean Approval'
+                        : '✅ Approve Published Exam (Faculty Dean)'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: RICH STUDIO & AIKEN TXT EXAM IMPORT & TRANSLATION */}
+      {showExamTxtModal && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto custom-scrollbar">
+            <div className="flex justify-between items-start border-b border-slate-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-teal-100 text-teal-900 border border-teal-300">
+                    📄 CIU Studio .TXT Question Paper Importer
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-200">
+                    Sections A, B, C · Calc · Tables · Images
+                  </span>
+                </div>
+                <h3 className="text-base font-black text-slate-900 mt-1.5">
+                  {examTxtMode === 'append'
+                    ? `Import .TXT Question Paper into "${(examScorecardPreviewData || selectedExam)?.title}"`
+                    : 'Upload & Translate .TXT Question Paper into Draft Exam'}
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  Supports multi-section exams (Sections A, B, C), MCQs, Calculations/Formulas, Pipe Tables, Sub-parts (a, b, c), and Diagram Uploads.
+                </p>
+              </div>
+              <button onClick={() => setShowExamTxtModal(false)} className="text-slate-400 hover:text-slate-600 font-bold text-lg cursor-pointer">✕</button>
             </div>
 
-            <form onSubmit={handleUploadTxtExam} className="space-y-3 text-xs">
-              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl space-y-1.5 text-teal-900">
-                <p className="font-bold flex items-center justify-between">
-                  <span>Aiken Format Structure:</span>
-                  <span className="text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded font-extrabold">Instant Auto-Translation</span>
-                </p>
-                <div className="font-mono text-[10.5px] bg-white p-2 rounded-lg border border-teal-200 text-slate-700 leading-relaxed">
-                  Question text goes here on line 1<br/>
-                  A. First option<br/>
-                  B. Second option<br/>
-                  C. Third option<br/>
-                  D. Fourth option<br/>
-                  ANSWER: B
+            <form onSubmit={handleUploadTxtExam} className="space-y-3.5 text-xs">
+              {/* Template Format Reference Card */}
+              <div className="p-3.5 bg-teal-50/90 border border-teal-200 rounded-2xl space-y-2 text-teal-950">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-[11px] uppercase tracking-wide text-teal-900">
+                    📐 Supported .TXT Question Paper Template Syntax:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExamTxtFile(null);
+                        setExamTxtText(SAMPLE_STUDIO_QUESTION_PAPER_TXT);
+                      }}
+                      className="px-2.5 py-1 bg-purple-700 hover:bg-purple-800 text-white rounded-lg text-[10px] font-extrabold shadow-2xs cursor-pointer"
+                    >
+                      ✨ Load Full Sample Paper into Editor
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadSampleAikenExam}
+                      className="px-2.5 py-1 bg-white hover:bg-teal-100 text-teal-900 border border-teal-300 rounded-lg text-[10px] font-extrabold cursor-pointer"
+                    >
+                      📥 Download Sample .TXT Template
+                    </button>
+                  </div>
+                </div>
+                <div className="font-mono text-[10px] bg-white p-2.5 rounded-xl border border-teal-200 text-slate-700 leading-relaxed overflow-x-auto">
+                  <strong className="text-emerald-800">SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)</strong><br/>
+                  Q1. [TYPE: mcq] [MARKS: 2] Question stem here...<br/>
+                  A. Option 1 &nbsp; B. Option 2 &nbsp; C. Option 3 &nbsp; D. Option 4 &nbsp; <strong>ANSWER: B</strong><br/>
+                  <strong className="text-blue-800">SECTION B: CALCULATIONS, DIAGRAMS &amp; TABULAR DATA (40 MARKS)</strong><br/>
+                  Q4. [TYPE: calculation] [MARKS: 20] Compute the Net Present Value (NPV) from the schedule:<br/>
+                  <strong>FORMULA:</strong> NPV = ∑ [CF_t / (1 + r)^t] - C_0 | r = 10%<br/>
+                  <strong>IMAGE:</strong> diagram1.png &nbsp; <strong>IMAGE_CAPTION:</strong> Fig 1.1: Cash Flow Timeline<br/>
+                  <strong>TABLE_TITLE:</strong> Projected Cash Flows (2025 - 2027)<br/>
+                  | Year | Cash Inflow (UGX) | Cash Outflow (UGX) |<br/>
+                  | 2025 | 55,000,000 | 15,000,000 |<br/>
+                  <strong>(a)</strong> Calculate annual net cash flows. [6 marks] &nbsp; <strong>(b)</strong> Compute NPV. [14 marks]<br/>
+                  <strong>MARKING GUIDE:</strong> Award 6 marks for net cash flows, 14 marks for NPV working.
                 </div>
               </div>
 
               {examTxtMode === 'new' && (
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+                  {/* Pick from Exam Timetable Slot */}
+                  <div>
+                    <label className="block text-[11px] font-extrabold text-emerald-900 uppercase mb-1">
+                      🗓️ Pick Exam Details from Timetable Slot (Recommended)
+                    </label>
+                    <select
+                      value={examTxtTimetableId}
+                      onChange={(e) => {
+                        const ttId = e.target.value;
+                        setExamTxtTimetableId(ttId);
+                        const slot = myTimetableSlots.find(s => String(s.id) === String(ttId));
+                        if (slot) {
+                          if (slot.course_unit) setExamTxtCourseUnit(String(slot.course_unit));
+                          if (slot.title) setExamTxtTitle(slot.title);
+                          if (slot.duration_minutes) setExamTxtDuration(slot.duration_minutes);
+                          if (slot.exam_date && slot.start_time) {
+                            setExamTxtScheduledStart(`${slot.exam_date}T${String(slot.start_time).slice(0, 5)}`);
+                          }
+                          if (slot.exam_date && slot.end_time) {
+                            setExamTxtDueDate(`${slot.exam_date}T${String(slot.end_time).slice(0, 5)}`);
+                          }
+                        }
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
+                    >
+                      <option value="">-- Select Timetabled Slot (Auto-fills Unit, Date, Time &amp; Duration) --</option>
+                      {myTimetableSlots.map(slot => (
+                        <option key={slot.id} value={slot.id}>
+                          [{slot.course_unit_code || slot.course_code}] {slot.course_unit_name || slot.title} — {slot.exam_date} ({String(slot.start_time || '').slice(0, 5)} - {String(slot.end_time || '').slice(0, 5)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="grid grid-cols-2 gap-2">
                     <div>
                       <div className="flex items-center justify-between mb-1">
@@ -4242,8 +6018,8 @@ ANSWER: C`;
                       <select
                         value={examTxtCourseUnit}
                         onChange={(e) => setExamTxtCourseUnit(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
-                        required
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                        required={!examTxtTimetableId}
                       >
                         <option value="">-- Select Course Unit --</option>
                         {filteredTxtCourseUnits.map(u => (
@@ -4257,7 +6033,7 @@ ANSWER: C`;
                       <select
                         value={examTxtType}
                         onChange={(e) => setExamTxtType(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
                       >
                         <option value="final">Final Examination</option>
                         <option value="midterm">Midterm Examination</option>
@@ -4271,10 +6047,10 @@ ANSWER: C`;
                     <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Exam Title *</label>
                     <input
                       type="text"
-                      placeholder="e.g. Neurology Clinical Comprehensive Examination"
+                      placeholder="e.g. End of Semester Final Examination"
                       value={examTxtTitle}
                       onChange={(e) => setExamTxtTitle(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold"
+                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold"
                       required
                     />
                   </div>
@@ -4286,7 +6062,7 @@ ANSWER: C`;
                         type="number"
                         value={examTxtDuration}
                         onChange={(e) => setExamTxtDuration(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
                       />
                     </div>
                     <div>
@@ -4295,7 +6071,7 @@ ANSWER: C`;
                         type="datetime-local"
                         value={examTxtScheduledStart}
                         onChange={(e) => setExamTxtScheduledStart(e.target.value)}
-                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold"
+                        className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold"
                       />
                     </div>
                     <div>
@@ -4304,36 +6080,93 @@ ANSWER: C`;
                         type="datetime-local"
                         value={examTxtDueDate}
                         onChange={(e) => setExamTxtDueDate(e.target.value)}
-                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold"
+                        className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold"
                       />
                     </div>
                   </div>
                 </div>
               )}
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Select .txt File (e.g. neuro.txt)</label>
-                <input
-                  type="file"
-                  accept=".txt"
-                  onChange={(e) => setExamTxtFile(e.target.files[0])}
-                  className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-800 hover:file:bg-teal-100"
-                />
+              {/* Step 1: Select .TXT File & Optional Companion Images */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                  <label className="block text-slate-800 font-extrabold uppercase text-[10.5px]">
+                    1. Select Question Paper .TXT File
+                  </label>
+                  <input
+                    type="file"
+                    accept=".txt"
+                    onChange={(e) => setExamTxtFile(e.target.files[0])}
+                    className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-teal-600 file:text-white hover:file:bg-teal-700 cursor-pointer"
+                  />
+                  {examTxtFile && (
+                    <p className="text-[10px] font-bold text-emerald-700">✓ Selected: {examTxtFile.name}</p>
+                  )}
+                </div>
+
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1">
+                  <label className="block text-slate-800 font-extrabold uppercase text-[10.5px]">
+                    2. Attach Companion Diagrams / Images (Optional)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={handleTxtCompanionImagesChange}
+                    className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-purple-600 file:text-white hover:file:bg-purple-700 cursor-pointer"
+                  />
+                  <p className="text-[10px] text-slate-500">
+                    Reference attached images in your .txt via <code className="bg-white px-1 rounded border">IMAGE: filename.png</code>
+                  </p>
+                </div>
               </div>
 
-              <div className="relative flex py-1 items-center">
+              {/* Attached Companion Images Preview Chips */}
+              {Object.keys(examTxtImageMap).length > 0 && (
+                <div className="p-2.5 bg-purple-50 border border-purple-200 rounded-xl space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase text-purple-900">
+                      🖼️ Attached Companion Images ({Object.keys(examTxtImageMap).length}) — Click to insert IMAGE tag into editor:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setExamTxtImageMap({})}
+                      className="text-[10px] font-bold text-red-600 hover:underline cursor-pointer"
+                    >
+                      Clear Images
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(examTxtImageMap).map(([fname, dataUri]) => (
+                      <button
+                        key={fname}
+                        type="button"
+                        onClick={() => {
+                          setExamTxtText(prev => `${prev}\nIMAGE: ${fname}\nIMAGE_CAPTION: Figure - ${fname.replace(/\.[^/.]+$/, '')}\n`);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-purple-100 text-purple-950 border border-purple-300 rounded-lg text-[10.5px] font-bold cursor-pointer shadow-2xs"
+                      >
+                        <img src={dataUri} alt={fname} className="w-4 h-4 rounded object-cover" />
+                        <span>+ Insert IMAGE: {fname}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="relative flex py-0.5 items-center">
                 <div className="flex-grow border-t border-slate-200"></div>
-                <span className="flex-shrink mx-3 text-slate-400 text-[10px] uppercase font-bold">Or Paste Aiken Content</span>
+                <span className="flex-shrink mx-3 text-slate-400 text-[10px] uppercase font-bold">Or Paste / Edit Question Paper .TXT Content Directly</span>
                 <div className="flex-grow border-t border-slate-200"></div>
               </div>
 
               <div>
                 <textarea
-                  rows={4}
+                  rows={8}
                   value={examTxtText}
                   onChange={(e) => setExamTxtText(e.target.value)}
-                  placeholder="Paste question text, options A-D, and ANSWER: X here..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-[11px] resize-none"
+                  placeholder="Paste your multi-section question paper (.txt) with SECTION A, SECTION B, SECTION C, FORMULA:, TABLE_TITLE:, | Col1 | Col2 |, IMAGE:, (a) sub-parts, or Aiken MCQs here..."
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl font-mono text-[11px] resize-y custom-scrollbar"
                 />
               </div>
 
@@ -4341,25 +6174,25 @@ ANSWER: C`;
                 <button
                   type="button"
                   onClick={downloadSampleAikenExam}
-                  className="text-teal-700 hover:text-teal-800 text-[11px] font-bold underline flex items-center space-x-1"
+                  className="text-teal-700 hover:text-teal-900 text-[11px] font-extrabold underline flex items-center space-x-1 cursor-pointer"
                 >
-                  <span>📥 Download Sample Aiken .txt</span>
+                  <span>📥 Download Acceptable Sample Question Paper Template (.TXT)</span>
                 </button>
 
                 <div className="flex items-center space-x-2">
                   <button
                     type="button"
                     onClick={() => setShowExamTxtModal(false)}
-                    className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200"
+                    className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50"
+                    className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-extrabold rounded-xl shadow-md disabled:opacity-50 cursor-pointer"
                   >
-                    {submitting ? 'Translating...' : examTxtMode === 'append' ? 'Translate & Append' : 'Translate & Create Exam'}
+                    {submitting ? 'Translating & Importing...' : examTxtMode === 'append' ? '⚡ Translate & Import into Studio' : '⚡ Translate & Create Draft Exam'}
                   </button>
                 </div>
               </div>
@@ -4675,14 +6508,14 @@ ANSWER: C`;
                   <p className="text-xs font-bold text-slate-500">Loading structured questions and candidate responses...</p>
                 </div>
               ) : (() => {
-                const structuredQuestions = (gradingQuestions || []).filter(q => q.question_type === 'structured');
+                const structuredQuestions = (gradingQuestions || []).filter(q => q.question_type !== 'mcq');
                 if (structuredQuestions.length === 0) {
                   return (
                     <div className="bg-blue-50 border border-blue-200 rounded-2xl p-6 text-center space-y-2">
                       <span className="text-2xl">ℹ️</span>
                       <h4 className="text-sm font-black text-blue-900">All Questions Are Autograded MCQs</h4>
                       <p className="text-xs text-blue-700 max-w-md mx-auto">
-                        This examination does not contain open-ended or structured essay questions. The candidate's score ({gradingAttempt.score}%) was autograded directly against official question keys.
+                        This examination does not contain open-ended, calculation, or tabular questions. The candidate's score ({gradingAttempt.score}%) was autograded directly against official question keys.
                       </p>
                     </div>
                   );
@@ -4693,10 +6526,10 @@ ANSWER: C`;
                     <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 text-xs text-emerald-950 flex items-center justify-between">
                       <div className="space-y-0.5">
                         <span className="font-extrabold uppercase text-[11px] tracking-wide text-emerald-800">Lecturer Evaluation Guidelines</span>
-                        <p className="text-slate-600">Review student typed answers below, assign points awarded against each question's max points, and optionally provide examiner feedback.</p>
+                        <p className="text-slate-600">Review student typed answers, calculations, and tabular work below, assign points awarded against each question's max points, and optionally provide examiner feedback.</p>
                       </div>
                       <span className="bg-emerald-700 text-white font-black px-2.5 py-1 rounded-xl text-xs whitespace-nowrap">
-                        {structuredQuestions.length} Structured {structuredQuestions.length === 1 ? 'Question' : 'Questions'}
+                        {structuredQuestions.length} Written {structuredQuestions.length === 1 ? 'Question' : 'Questions'}
                       </span>
                     </div>
 
@@ -4705,21 +6538,96 @@ ANSWER: C`;
                       const wordCount = studentAnswer ? studentAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
                       const maxPts = q.points || 1.0;
                       const gradeItem = gradingForm.grades?.[String(q.id)] || { points_awarded: 0, comment: '', max_points: maxPts };
+                      const typeLabels = {
+                        structured: '✍️ Structured / Essay',
+                        calculation: '🧮 Calculation & Formula',
+                        tabular: '📊 Tabular / Schedule',
+                        fill_blank: '🔤 Fill-in-Blank / Matching'
+                      };
 
                       return (
                         <div key={q.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
                           {/* Question Title & Max Points */}
                           <div className="flex items-start justify-between gap-3">
                             <div className="space-y-1">
-                              <span className="text-[10px] font-black text-brand-dark uppercase tracking-wider bg-brand-light/10 px-2 py-0.5 rounded-md">
-                                Question {idx + 1} • Structured / Essay
-                              </span>
-                              <h4 className="text-sm font-extrabold text-slate-850">{q.text}</h4>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-black text-white uppercase tracking-wider bg-slate-800 px-2 py-0.5 rounded-md">
+                                  Section {q.section || 'A'}
+                                </span>
+                                <span className="text-[10px] font-black text-brand-dark uppercase tracking-wider bg-brand-light/10 px-2 py-0.5 rounded-md">
+                                  Question {q.question_number || idx + 1} • {typeLabels[q.question_type] || '✍️ Written'}
+                                </span>
+                              </div>
+                              <h4 className="text-sm font-extrabold text-slate-850 whitespace-pre-wrap">{q.text || q.question_text}</h4>
                             </div>
                             <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 whitespace-nowrap">
                               Max: {maxPts} pts
                             </span>
                           </div>
+
+                          {/* Formula / Given Parameters */}
+                          {q.formula_data && (
+                            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                              <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Data:</span>
+                              {q.formula_data}
+                            </div>
+                          )}
+
+                          {/* Uploaded Question Image */}
+                          {q.image_data && (
+                            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
+                              <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain" />
+                              {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
+                            </div>
+                          )}
+
+                          {/* Tabular Data */}
+                          {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
+                            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                              {q.table_data.title && (
+                                <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
+                                  📊 {q.table_data.title}
+                                </div>
+                              )}
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-left text-xs border-collapse">
+                                  <thead>
+                                    <tr className="bg-slate-100 border-b border-slate-200">
+                                      {q.table_data.headers.map((h, hi) => (
+                                        <th key={hi} className="px-2.5 py-1.5 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
+                                      ))}
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {(q.table_data.rows || []).map((r, ri) => (
+                                      <tr key={ri}>
+                                        {r.map((c, ci) => (
+                                          <td key={ci} className="px-2.5 py-1 border-r border-slate-100 text-slate-700">{c}</td>
+                                        ))}
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Sub-parts */}
+                          {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
+                            <div className="space-y-1 pl-3 border-l-2 border-purple-300">
+                              {q.sub_parts.map((sp, spIdx) => (
+                                <div key={spIdx} className="flex items-start justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
+                                  <div>
+                                    <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                                    <span className="text-slate-800">{sp.text}</span>
+                                  </div>
+                                  <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
+                                    {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
 
                           {/* Lecturer Grading Scheme / Guidelines (if configured) */}
                           {q.guidelines && (

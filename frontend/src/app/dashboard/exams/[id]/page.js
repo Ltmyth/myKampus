@@ -62,6 +62,13 @@ export default function TakeExamPage() {
   const canvasRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
 
+  // Student Interactive Table / Calculation Helper State
+  const [showStudentTablePad, setShowStudentTablePad] = useState(false);
+  const [studentTableGrid, setStudentTableGrid] = useState({
+    headers: ['Column 1', 'Column 2', 'Column 3'],
+    rows: [['', '', ''], ['', '', '']]
+  });
+
   useEffect(() => {
     answersRef.current = answers;
   }, [answers]);
@@ -692,6 +699,59 @@ export default function TakeExamPage() {
         </div>
       )}
 
+      {/* Candidate General Instructions Banner */}
+      {exam?.instructions && (
+        <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 shadow-sm space-y-1">
+          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 block">
+            📋 Official Examination Instructions to Candidates
+          </span>
+          <p className="text-xs text-slate-200 whitespace-pre-wrap leading-relaxed">
+            {exam.instructions}
+          </p>
+        </div>
+      )}
+
+      {/* Section Header Banner (Section A / B / C) */}
+      {(() => {
+        const curSecCode = (currentQ.section || 'A').toUpperCase();
+        const secCfg = Array.isArray(exam?.sections_config)
+          ? exam.sections_config.find(s => (s.code || '').toUpperCase() === curSecCode)
+          : null;
+        return (
+          <div className="bg-emerald-950 text-white px-5 py-3 rounded-2xl border border-emerald-800 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+            <div>
+              <span className="text-xs font-black uppercase tracking-wider text-emerald-300">
+                {secCfg?.title || `SECTION ${curSecCode}`}
+              </span>
+              {secCfg?.instructions && (
+                <p className="text-[11px] text-slate-200 mt-0.5">{secCfg.instructions}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {['A', 'B', 'C', 'D'].map(secCode => {
+                const firstIdx = questions.findIndex(q => (q.section || 'A').toUpperCase() === secCode);
+                if (firstIdx === -1) return null;
+                const isActiveSec = curSecCode === secCode;
+                return (
+                  <button
+                    key={secCode}
+                    type="button"
+                    onClick={() => setCurrentIdx(firstIdx)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
+                      isActiveSec
+                        ? 'bg-emerald-500 text-slate-950 shadow-xs'
+                        : 'bg-white/10 text-white hover:bg-white/20'
+                    }`}
+                  >
+                    Sec {secCode}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Main wizard grid */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
         
@@ -699,20 +759,114 @@ export default function TakeExamPage() {
         <div className="lg:col-span-3 space-y-6">
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 min-h-[300px] flex flex-col justify-between">
             
-            {/* Question Text */}
+            {/* Question Text & Rich Attachments */}
             <div className="space-y-4">
-              <div className="flex justify-between items-center text-xs text-slate-400 font-semibold border-b border-slate-100 pb-3">
-                <div className="flex items-center space-x-2">
-                  <span>Question {currentIdx + 1} of {questions.length}</span>
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${currentQ.question_type === 'structured' ? 'bg-purple-100 text-purple-900 border border-purple-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
-                    {currentQ.question_type === 'structured' ? '✍️ Structured / Essay' : '🔘 Multiple Choice (MCQ)'}
+              <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-400 font-semibold border-b border-slate-100 pb-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[10px] font-black uppercase">
+                    Section {currentQ.section || 'A'}
                   </span>
+                  <span>
+                    Question {currentQ.question_number || currentIdx + 1} ({currentIdx + 1} of {questions.length})
+                  </span>
+                  {(() => {
+                    const qType = currentQ.question_type || 'mcq';
+                    const badgeMap = {
+                      mcq: { label: '🔘 Multiple Choice (MCQ)', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+                      structured: { label: '✍️ Structured / Essay', cls: 'bg-purple-100 text-purple-900 border-purple-200' },
+                      calculation: { label: '🧮 Calculation & Formula', cls: 'bg-blue-100 text-blue-900 border-blue-200' },
+                      tabular: { label: '📊 Tabular / Schedule', cls: 'bg-amber-100 text-amber-900 border-amber-300' },
+                      fill_blank: { label: '🔤 Fill-in-Blank / Matching', cls: 'bg-teal-100 text-teal-900 border-teal-200' }
+                    };
+                    const b = badgeMap[qType] || badgeMap.structured;
+                    return (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${b.cls}`}>
+                        {b.label}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <span className="font-bold text-slate-700">Value: {currentQ.points ?? 1} {Number(currentQ.points ?? 1) === 1 ? 'Mark' : 'Marks'}</span>
               </div>
+
               <h3 className="text-base font-bold text-slate-880 leading-relaxed whitespace-pre-wrap">
                 {currentQ.question_text}
               </h3>
+
+              {/* Formula / Given Parameters Reference Box */}
+              {currentQ.formula_data && (
+                <div className="p-3.5 bg-blue-50/90 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                  <span className="text-[10px] font-sans font-extrabold uppercase text-blue-800 block mb-1">
+                    🧮 Formula / Given Parameters &amp; Constants:
+                  </span>
+                  {currentQ.formula_data}
+                </div>
+              )}
+
+              {/* Uploaded Question Diagram / Image */}
+              {currentQ.image_data && (
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-2">
+                  <img
+                    src={currentQ.image_data}
+                    alt={currentQ.image_caption || 'Question diagram'}
+                    className="max-h-80 mx-auto rounded-xl object-contain border border-slate-200 bg-white p-1"
+                  />
+                  {currentQ.image_caption && (
+                    <p className="text-xs font-bold text-slate-600 italic">{currentQ.image_caption}</p>
+                  )}
+                </div>
+              )}
+
+              {/* Question Tabular Data / Schedule */}
+              {currentQ.table_data && Array.isArray(currentQ.table_data.headers) && currentQ.table_data.headers.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                  {currentQ.table_data.title && (
+                    <div className="bg-amber-50 px-4 py-2 border-b border-amber-200 font-extrabold text-xs text-amber-950">
+                      📊 {currentQ.table_data.title}
+                    </div>
+                  )}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-200">
+                          {currentQ.table_data.headers.map((h, hi) => (
+                            <th key={hi} className="px-3 py-2 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {(currentQ.table_data.rows || []).map((r, ri) => (
+                          <tr key={ri} className="hover:bg-slate-50">
+                            {r.map((c, ci) => (
+                              <td key={ci} className="px-3 py-1.5 border-r border-slate-100 text-slate-700 font-medium">{c}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Sub-parts Breakdown (a, b, c...) */}
+              {Array.isArray(currentQ.sub_parts) && currentQ.sub_parts.length > 0 && (
+                <div className="space-y-2 pl-3.5 border-l-2 border-purple-400">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-purple-800 block">
+                    Question Sub-Parts Breakdown:
+                  </span>
+                  {currentQ.sub_parts.map((sp, spIdx) => (
+                    <div key={spIdx} className="flex items-start justify-between gap-3 bg-purple-50/40 p-2.5 rounded-xl border border-purple-200/80 text-xs">
+                      <div>
+                        <strong className="text-purple-950 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                        <span className="text-slate-800 font-medium">{sp.text}</span>
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-900 font-extrabold text-[10px] shrink-0">
+                        {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {currentQ.guidelines && (
                 <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl text-purple-950 text-xs">
@@ -721,20 +875,194 @@ export default function TakeExamPage() {
                 </div>
               )}
 
-              {/* Answers Input: Structured Essay vs MCQ options */}
-              {currentQ.question_type === 'structured' ? (
-                <div className="space-y-2 pt-2">
-                  <div className="flex justify-between items-center text-[11px] font-bold text-slate-500">
-                    <span>Type your answer below:</span>
-                    <span>{String(answers[currentQ.id] || '').trim() ? `${String(answers[currentQ.id]).trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}</span>
+              {/* Answers Input: Written / Calculation / Tabular vs MCQ options */}
+              {currentQ.question_type !== 'mcq' ? (
+                <div className="space-y-3 pt-2">
+                  {/* Helper Toolbar: Sub-part labels, Calculation Symbols, and Student Table Pad */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {Array.isArray(currentQ.sub_parts) && currentQ.sub_parts.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={inGracePeriod}
+                          onClick={() => {
+                            const curAns = String(answers[currentQ.id] || '');
+                            const template = currentQ.sub_parts
+                              .map((sp, idx) => `${sp.label || `(${String.fromCharCode(97 + idx)})`} `)
+                              .join('\n\n');
+                            selectOption(currentQ.id, curAns ? `${curAns}\n\n${template}` : template);
+                          }}
+                          className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg text-[10.5px] font-extrabold border border-purple-300 cursor-pointer"
+                        >
+                          ➕ Insert Sub-Part Labels (a, b, c)
+                        </button>
+                      )}
+
+                      {(currentQ.question_type === 'tabular' || currentQ.allow_student_table || (currentQ.table_data && Array.isArray(currentQ.table_data.headers))) && (
+                        <button
+                          type="button"
+                          disabled={inGracePeriod}
+                          onClick={() => {
+                            if (!showStudentTablePad && currentQ.table_data && Array.isArray(currentQ.table_data.headers) && currentQ.table_data.headers.length > 0) {
+                              setStudentTableGrid({
+                                headers: [...currentQ.table_data.headers],
+                                rows: (currentQ.table_data.rows || []).map(r => [...r])
+                              });
+                            }
+                            setShowStudentTablePad(prev => !prev);
+                          }}
+                          className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-lg text-[10.5px] font-extrabold border border-amber-300 cursor-pointer"
+                        >
+                          📊 {showStudentTablePad ? 'Hide Table Builder' : 'Open Student Table Builder'}
+                        </button>
+                      )}
+                    </div>
+
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {String(answers[currentQ.id] || '').trim() ? `${String(answers[currentQ.id]).trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}
+                    </span>
                   </div>
+
+                  {/* Clickable Calculation & Formula Symbol Bar */}
+                  {(currentQ.question_type === 'calculation' || currentQ.allow_student_calculation) && (
+                    <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-1.5">
+                      <span className="text-[10px] font-extrabold uppercase text-blue-900 block">
+                        🧮 Calculation &amp; Formula Symbol Pad (Click to insert into your workings):
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {['÷', '×', '±', '≈', '≠', '≤', '≥', '√(', '²', '³', '∑', 'Δ', 'π', 'μ', 'σ', 'x̄', 'χ²', '→', '⇌', '%', '$', 'UGX ', 'NPV = ', 'ROI = ', 'CF / (1 + r)^t'].map(sym => (
+                          <button
+                            key={sym}
+                            type="button"
+                            disabled={inGracePeriod}
+                            onClick={() => {
+                              const curAns = String(answers[currentQ.id] || '');
+                              selectOption(currentQ.id, `${curAns}${sym}`);
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-blue-100 text-blue-950 border border-blue-200 rounded text-[11px] font-mono font-bold transition cursor-pointer shadow-2xs"
+                          >
+                            {sym}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive Student Table Builder Pad */}
+                  {showStudentTablePad && (
+                    <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-2xl space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-amber-950 uppercase">
+                          📊 Interactive Student Schedule / Table Builder
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentTableGrid(prev => ({
+                                headers: [...prev.headers, `Col ${prev.headers.length + 1}`],
+                                rows: prev.rows.map(r => [...r, ''])
+                              }));
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            + Column
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentTableGrid(prev => ({
+                                ...prev,
+                                rows: [...prev.rows, Array(prev.headers.length).fill('')]
+                              }));
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            + Row
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const headerLine = `| ${studentTableGrid.headers.join(' | ')} |`;
+                              const sepLine = `| ${studentTableGrid.headers.map(() => '---').join(' | ')} |`;
+                              const rowLines = studentTableGrid.rows.map(r => `| ${r.map(c => c || ' ').join(' | ')} |`).join('\n');
+                              const formattedTable = `\n${headerLine}\n${sepLine}\n${rowLines}\n`;
+                              const curAns = String(answers[currentQ.id] || '');
+                              selectOption(currentQ.id, `${curAns}${formattedTable}`);
+                              setShowStudentTablePad(false);
+                            }}
+                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-extrabold shadow-xs cursor-pointer"
+                          >
+                            ✓ Insert Table into Answer
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto bg-white rounded-xl border border-amber-200">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-amber-100/70 border-b border-amber-200">
+                              {studentTableGrid.headers.map((h, hi) => (
+                                <th key={hi} className="p-1.5 border-r border-amber-200">
+                                  <input
+                                    type="text"
+                                    value={h}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setStudentTableGrid(prev => {
+                                        const nextH = [...prev.headers];
+                                        nextH[hi] = val;
+                                        return { ...prev, headers: nextH };
+                                      });
+                                    }}
+                                    className="w-full px-2 py-1 bg-white border border-amber-300 rounded font-extrabold text-slate-800 text-xs"
+                                  />
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {studentTableGrid.rows.map((row, ri) => (
+                              <tr key={ri} className="border-b border-slate-100">
+                                {row.map((cell, ci) => (
+                                  <td key={ci} className="p-1.5 border-r border-slate-100">
+                                    <input
+                                      type="text"
+                                      value={cell}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setStudentTableGrid(prev => {
+                                          const nextR = prev.rows.map(r => [...r]);
+                                          nextR[ri][ci] = val;
+                                          return { ...prev, rows: nextR };
+                                        });
+                                      }}
+                                      placeholder="Value..."
+                                      className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs"
+                                    />
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
                   <textarea
                     disabled={inGracePeriod}
                     value={answers[currentQ.id] || ''}
                     onChange={(e) => selectOption(currentQ.id, e.target.value)}
-                    placeholder="Type your comprehensive structured answer here as required by the lecturer..."
-                    rows={8}
-                    className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
+                    placeholder={
+                      currentQ.question_type === 'calculation'
+                        ? 'Show all your step-by-step mathematical workings, formulas used, substitutions, and final answer with units...'
+                        : currentQ.question_type === 'tabular'
+                        ? 'Complete your tabular schedule or type your structured explanation below...'
+                        : 'Type your comprehensive structured answer here as required by the lecturer...'
+                    }
+                    rows={9}
+                    className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-mono sm:font-sans font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
                   />
                   <p className="text-[10px] text-slate-400 italic">Your response is continuously autosaved to CIU exam cloud storage.</p>
                 </div>
@@ -813,19 +1141,35 @@ export default function TakeExamPage() {
               </div>
             </div>
 
-            {/* Jump circles */}
-            <div className="grid grid-cols-4 gap-2">
-              {questions.map((q, idx) => {
-                const isCurrent = idx === currentIdx;
-                const isAnswered = !!answers[q.id];
+            {/* Jump circles grouped by Section */}
+            <div className="space-y-3">
+              {['A', 'B', 'C', 'D'].map(secCode => {
+                const secItems = questions
+                  .map((q, idx) => ({ q, idx }))
+                  .filter(item => (item.q.section || 'A').toUpperCase() === secCode);
+                if (secItems.length === 0) return null;
                 return (
-                  <button
-                    key={q.id}
-                    onClick={() => setCurrentIdx(idx)}
-                    className={`h-9 w-9 rounded-xl flex items-center justify-center font-bold text-xs transition-all border ${isCurrent ? 'ring-2 ring-brand-light border-brand-light' : ''} ${isAnswered ? 'bg-brand-light text-white border-brand-light' : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'}`}
-                  >
-                    {idx + 1}
-                  </button>
+                  <div key={secCode} className="space-y-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
+                      Section {secCode} ({secItems.length})
+                    </span>
+                    <div className="grid grid-cols-4 gap-2">
+                      {secItems.map(({ q, idx }) => {
+                        const isCurrent = idx === currentIdx;
+                        const isAnswered = !!answers[q.id];
+                        return (
+                          <button
+                            key={q.id}
+                            onClick={() => setCurrentIdx(idx)}
+                            title={`Section ${secCode} - Q${q.question_number || idx + 1}`}
+                            className={`h-9 w-9 rounded-xl flex items-center justify-center font-bold text-xs transition-all border ${isCurrent ? 'ring-2 ring-brand-light border-brand-light' : ''} ${isAnswered ? 'bg-brand-light text-white border-brand-light' : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'}`}
+                          >
+                            {q.question_number || idx + 1}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </div>

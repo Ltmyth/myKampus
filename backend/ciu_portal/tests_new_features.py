@@ -10,9 +10,9 @@ django.setup()
 from django.utils import timezone
 from datetime import timedelta
 from rest_framework.test import APIRequestFactory, force_authenticate
-from ciu_portal.models import User, Faculty, Course, CourseUnit, Exam, Test, ExamAttempt, TestAttempt, ProctorSnapshot, SystemLog
+from ciu_portal.models import User, Faculty, Course, CourseUnit, Exam, Test, ExamAttempt, TestAttempt, ProctorSnapshot, SystemLog, ExamTimetable, Question
 from ciu_portal.views import (
-    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet
+    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet, ExamTimetableViewSet, QuestionViewSet
 )
 
 def test_all():
@@ -210,8 +210,193 @@ def test_all():
     assert resp.data['verified'] is True
     print("✓ Idle session password re-authentication successfully validates authorized users.")
 
+    # 7. Faculty Admin creating Exam Timetable with auto-populated lecturer
+    print("\n--- 7. Testing Faculty Admin Exam Timetable Creation & Auto-Populated Lecturers ---")
+    fac_admin_fst, _ = User.objects.get_or_create(
+        username="fac_admin_fst",
+        defaults={"role": "faculty_admin", "faculty": fac_sci, "email": "facadmin@ciu.ac.ug"}
+    )
+    tt_create_view = ExamTimetableViewSet.as_view({'post': 'create'})
+    req = factory.post('/exam-timetables/', {
+        "course": course_cs.id,
+        "course_unit": cu_prog.id,
+        "year_of_study": 1,
+        "semester": 2,
+        "academic_year": "2026/2027",
+        "exam_date": "2026-12-15",
+        "start_time": "09:00:00",
+        "end_time": "12:00:00",
+        "venue": "Online Portal"
+    }, format='json')
+    force_authenticate(req, user=fac_admin_fst)
+    resp = tt_create_view(req)
+    assert resp.status_code == 201, f"Faculty Admin timetable creation failed: {resp.data}"
+    tt_id = resp.data['id']
+    assert resp.data['lecturer'] == lecturer.id, f"Expected auto-populated lecturer {lecturer.id}, got {resp.data.get('lecturer')}"
+    assert len(resp.data.get('assigned_lecturers_details', [])) >= 1, "Expected assigned_lecturers_details to be populated"
+    print(f"✓ Faculty Admin created ExamTimetable #{tt_id} with auto-populated lecturer: {resp.data.get('lecturer_name')}")
+
+    # 8. Exams can ONLY be set by timetabled lecturers and admins
+    print("\n--- 8. Testing Exam Creation Restricted to Timetabled Lecturers & Admins ---")
+    untimetabled_lecturer, _ = User.objects.get_or_create(
+        username="untimetabled_lec",
+        defaults={"role": "lecturer", "faculty": fac_sci, "email": "untimetabled@ciu.ac.ug"}
+    )
+    untimetabled_lecturer.assigned_faculties.set([fac_sci])
+    untimetabled_lecturer.save()
+
+    req_blocked = factory.post('/exams/', {
+        "title": "Unauthorized Exam Attempt",
+        "timetable_id": tt_id,
+        "course": course_cs.id,
+        "course_unit": cu_prog.id
+    }, format='json')
+    force_authenticate(req_blocked, user=untimetabled_lecturer)
+    resp_blocked = exam_create_view(req_blocked)
+    assert resp_blocked.status_code == 403, f"Expected 403 for untimetabled lecturer, got {resp_blocked.status_code}"
+    print("✓ Untimetabled lecturer strictly blocked (403 Forbidden) from creating exam.")
+
+    # 9 & 10. Timetabled lecturer creates exam -> picks details from timetable & saves as DRAFT
+    print("\n--- 9 & 10. Testing Timetabled Exam Auto-Picked Details & Draft State on Creation ---")
+    req_timetabled = factory.post('/exams/', {
+        "title": "End of Semester Examination",
+        "timetable_id": tt_id,
+        "course": course_cs.id,
+        "course_unit": cu_prog.id,
+        "is_published": True,  # Even if client passes True, backend must save as Draft first
+        "is_active": True
+    }, format='json')
+    force_authenticate(req_timetabled, user=lecturer)
+    resp_timetabled = exam_create_view(req_timetabled)
+    assert resp_timetabled.status_code == 201, f"Timetabled lecturer exam creation failed: {resp_timetabled.data}"
+    tt_exam = Exam.objects.get(id=resp_timetabled.data['id'])
+    assert tt_exam.is_published is False and tt_exam.is_active is False, "Newly created exam must be saved as a Draft"
+    assert tt_exam.academic_year == "2026/2027", "Academic year should be picked from timetable"
+    assert tt_exam.semester == 2, f"Semester should be picked from timetable (2), got {tt_exam.semester}"
+    assert tt_exam.duration_minutes == 180, f"Duration should be computed from timetable (09:00-12:00 = 180m), got {tt_exam.duration_minutes}"
+    assert "Intro to Programming" in tt_exam.title, "Course unit name should be in exam title"
+    assert created_test.is_published is False, "Newly created test must also be saved as a Draft"
+    print(f"✓ Timetabled lecturer created Exam #{tt_exam.id} as Draft with auto-picked timetable details (Sem {tt_exam.semester}, {tt_exam.duration_minutes} mins).")
+
+    # 11. Exam Building Studio: Sections (A, B, C), Calculations, Image Uploads & Tabular Data (while in Draft)
+    print("\n--- 11. Testing Exam Studio Sections (A, B, C), Calculations, Images & Tabular Data ---")
+    save_cfg_view = ExamViewSet.as_view({'post': 'save_paper_config'})
+    req_cfg = factory.post(f'/exams/{tt_exam.id}/save_paper_config/', {
+        "instructions": "Answer ALL questions in Section A & B, and any TWO in Section C.",
+        "sections_config": [
+            {"code": "A", "title": "SECTION A: OBJECTIVE QUESTIONS (20 MARKS)", "instructions": "Answer all questions.", "total_marks": 20},
+            {"code": "B", "title": "SECTION B: CALCULATIONS & TABULAR DATA (40 MARKS)", "instructions": "Show all workings.", "total_marks": 40},
+            {"code": "C", "title": "SECTION C: STRUCTURED ESSAYS (40 MARKS)", "instructions": "Choose any two.", "total_marks": 40}
+        ]
+    }, format='json')
+    force_authenticate(req_cfg, user=lecturer)
+    resp_cfg = save_cfg_view(req_cfg, pk=tt_exam.id)
+    assert resp_cfg.status_code == 200, f"Saving paper config failed: {resp_cfg.data}"
+
+    q_create_view = QuestionViewSet.as_view({'post': 'create'})
+    req_q_calc = factory.post('/questions/', {
+        "exam": tt_exam.id,
+        "section": "B",
+        "question_number": "1",
+        "question_type": "calculation",
+        "question_text": "Compute the Net Present Value (NPV) and Return on Investment (ROI) from the schedule below.",
+        "points": 20.0,
+        "formula_data": "NPV = ∑ [CF_t / (1 + r)^t] - C_0, where r = 10%",
+        "image_data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        "image_caption": "Fig 1. Cash Flow Timeline",
+        "table_data": {
+            "title": "Project Cash Flows (2024 - 2026)",
+            "headers": ["Year", "Cash Inflow (UGX)", "Cash Outflow (UGX)"],
+            "rows": [["2024", "50,000,000", "20,000,000"], ["2025", "75,000,000", "25,000,000"]]
+        },
+        "sub_parts": [
+            {"label": "(a)", "text": "Calculate the annual net cash flows.", "marks": 8},
+            {"label": "(b)", "text": "Compute the NPV at 10% discount rate.", "marks": 12}
+        ],
+        "allow_student_calculation": True,
+        "allow_student_table": True
+    }, format='json')
+    force_authenticate(req_q_calc, user=lecturer)
+    resp_q_calc = q_create_view(req_q_calc)
+    assert resp_q_calc.status_code == 201, f"Creating rich studio question failed: {resp_q_calc.data}"
+    q_obj = Question.objects.get(id=resp_q_calc.data['id'])
+    assert q_obj.section == "B" and q_obj.question_type == "calculation"
+    assert len(q_obj.sub_parts) == 2 and q_obj.table_data['title'] == "Project Cash Flows (2024 - 2026)"
+    assert q_obj.image_data.startswith("data:image/png;base64,")
+    print("✓ Exam Studio saved Sections (A, B, C), Calculation formulas, Base64 Image diagram, Tabular data, and Sub-parts.")
+
+    # 12. Author publishes exam, then Faculty Dean approves exam
+    print("\n--- 12. Testing Author Publish & Respective Faculty Dean Approval Workflow ---")
+    dean_fst, _ = User.objects.get_or_create(
+        username="dean_fst",
+        defaults={"role": "dean", "faculty": fac_sci, "email": "dean_fst@ciu.ac.ug"}
+    )
+    exam_approve_view = ExamViewSet.as_view({'post': 'approve_exam'})
+    exam_publish_view = ExamViewSet.as_view({'post': 'publish'})
+
+    # Dean cannot approve draft exam before author publishes it
+    req_early_approve = factory.post(f'/exams/{tt_exam.id}/approve_exam/')
+    force_authenticate(req_early_approve, user=dean_fst)
+    resp_early = exam_approve_view(req_early_approve, pk=tt_exam.id)
+    assert resp_early.status_code == 400, f"Dean should not be able to approve draft exam before publish, got {resp_early.status_code}"
+    print("✓ Faculty Dean blocked from approving exam while still in Draft state.")
+
+    # Author publishes the exam
+    req_pub = factory.post(f'/exams/{tt_exam.id}/publish/')
+    force_authenticate(req_pub, user=lecturer)
+    resp_pub = exam_publish_view(req_pub, pk=tt_exam.id)
+    assert resp_pub.status_code == 200, f"Author publish failed: {resp_pub.data}"
+    tt_exam.refresh_from_db()
+    assert tt_exam.is_published is True, "Exam should be published after author calls publish"
+
+    # Respective Faculty Dean approves the published exam
+    req_approve = factory.post(f'/exams/{tt_exam.id}/approve_exam/')
+    force_authenticate(req_approve, user=dean_fst)
+    resp_approve = exam_approve_view(req_approve, pk=tt_exam.id)
+    assert resp_approve.status_code == 200, f"Dean approval failed: {resp_approve.data}"
+    tt_exam.refresh_from_db()
+    assert tt_exam.is_approved_by_dean is True and tt_exam.approved_by == dean_fst
+    print("✓ Author published exam and respective Faculty Dean approved it.")
+
+    # 13. Rich .TXT Question Paper Template Download & Upload (Sections A, B, C, Calc, Images, Tabular Data)
+    print("\n--- 13. Testing Rich .TXT Question Paper Template & Studio .TXT Upload ---")
+    sample_tpl_view = ExamViewSet.as_view({'get': 'sample_txt_template'})
+    req_tpl = factory.get('/exams/sample_txt_template/')
+    force_authenticate(req_tpl, user=lecturer)
+    resp_tpl = sample_tpl_view(req_tpl)
+    assert resp_tpl.status_code == 200
+    tpl_text = resp_tpl.content.decode('utf-8')
+    assert "SECTION A:" in tpl_text and "SECTION B:" in tpl_text and "SECTION C:" in tpl_text
+    assert "FORMULA:" in tpl_text and "TABLE_TITLE:" in tpl_text and "IMAGE:" in tpl_text
+
+    txt_create_view = ExamViewSet.as_view({'post': 'create_from_txt'})
+    req_txt_create = factory.post('/exams/create_from_txt/', {
+        "title": "Rich TXT Imported Exam",
+        "timetable_id": tt_id,
+        "course_unit": cu_prog.id,
+        "txt_text": tpl_text
+    }, format='json')
+    force_authenticate(req_txt_create, user=lecturer)
+    resp_txt_create = txt_create_view(req_txt_create)
+    assert resp_txt_create.status_code == 201, f"create_from_txt failed: {resp_txt_create.data}"
+    assert resp_txt_create.data['questions_count'] == 7, f"Expected 7 questions from sample template, got {resp_txt_create.data['questions_count']}"
+    assert set(resp_txt_create.data['sections_imported']) == {'A', 'B', 'C'}, f"Expected sections A, B, C, got {resp_txt_create.data['sections_imported']}"
+
+    imported_exam_id = resp_txt_create.data['exam']['id']
+    imported_qs = list(Question.objects.filter(exam_id=imported_exam_id).order_by('id'))
+    sec_a_qs = [q for q in imported_qs if q.section == 'A']
+    sec_b_qs = [q for q in imported_qs if q.section == 'B']
+    sec_c_qs = [q for q in imported_qs if q.section == 'C']
+    assert len(sec_a_qs) == 3 and all(q.question_type == 'mcq' for q in sec_a_qs)
+    assert len(sec_b_qs) == 2 and all(q.question_type == 'calculation' for q in sec_b_qs)
+    assert sec_b_qs[0].formula_data.startswith("NPV =") and sec_b_qs[0].table_data['title'] == "Projected Cash Flow Schedule (2025 - 2027)"
+    assert len(sec_b_qs[0].sub_parts) == 3
+    assert sec_b_qs[1].image_data.startswith("data:image/svg+xml") and sec_b_qs[1].image_caption.startswith("Fig 1.1")
+    assert len(sec_c_qs) == 2 and sec_c_qs[0].question_type == 'tabular' and sec_c_qs[1].question_type == 'structured'
+    print("✓ Rich .TXT Question Paper Template downloaded & imported 7 questions across Sections A, B, C with Calculations, Images, Tables, and Sub-parts.")
+
     print("\n==================================================")
-    print("✅ ALL 6 NEW FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 13 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":
