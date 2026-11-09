@@ -4035,8 +4035,27 @@ class ExamViewSet(viewsets.ModelViewSet):
         acad_param = self.request.query_params.get('academic_year') or self.request.query_params.get('acad')
         sem_param = self.request.query_params.get('semester') or self.request.query_params.get('sem')
         status_param = self.request.query_params.get('status')
+        without_timetabling_param = self.request.query_params.get('without_timetabling') or self.request.query_params.get('untimetabled')
+        without_approval_param = self.request.query_params.get('without_approval') or self.request.query_params.get('unapproved')
 
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        is_admin_or_coord = user.role in ['admin', 'platform_coordinator']
+
+        # Enforce: ONLY admins and platform coordinators can query or filter exams without timetabling or approval
+        if without_timetabling_param in ['true', '1', 'True'] and not is_admin_or_coord:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Permission Denied: Only System Administrators and Platform Coordinators can view exams without timetabling.")
+
+        if without_approval_param in ['true', '1', 'True'] and not is_admin_or_coord:
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied("Permission Denied: Only System Administrators and Platform Coordinators can view exams without approval.")
+
+        if is_admin_or_coord:
+            qs = Exam.objects.all().order_by('-created_at')
+            if without_timetabling_param in ['true', '1', 'True']:
+                qs = qs.filter(timetables__isnull=True)
+            if without_approval_param in ['true', '1', 'True']:
+                qs = qs.filter(is_approved_by_dean=False)
+        elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
             qs = Exam.objects.filter(
                 models.Q(course__faculty__in=assigned_facs) |
@@ -4192,6 +4211,7 @@ class ExamViewSet(viewsets.ModelViewSet):
             tt_any = qs_unit.order_by('-exam_date').first()
             if tt_any:
                 return tt_any
+            return None
         if course:
             qs_course = qs.filter(course=course)
             if user and user.role == 'lecturer':
@@ -4224,8 +4244,8 @@ class ExamViewSet(viewsets.ModelViewSet):
         from datetime import datetime
         from rest_framework.exceptions import PermissionDenied
         user = self.request.user
-        if user.role in ['faculty_admin', 'faculty_secretary', 'dean', 'registrar', 'dvc', 'vc']:
-            raise PermissionDenied("Permission Denied: Only timetabled Lecturers and System Administrators can set examinations.")
+        if user.role not in ['admin', 'platform_coordinator', 'lecturer']:
+            raise PermissionDenied("Permission Denied: Only timetabled Lecturers, System Administrators, and Platform Coordinators can set examinations.")
 
         req_data = self.request.data
         tt_id = req_data.get('timetable') or req_data.get('timetable_id')
@@ -4234,10 +4254,10 @@ class ExamViewSet(viewsets.ModelViewSet):
 
         timetable_obj = self._resolve_exam_timetable(user, course=course, course_unit=course_unit, timetable_id=tt_id)
 
-        # Enforce: Exams can ONLY be set by timetabled lecturers and admins
+        # Enforce: Exams can ONLY be set without timetabling by Admins and Platform Coordinators
         if user.role == 'lecturer':
             if not timetable_obj or not self._is_user_timetabled_for_slot(user, timetable_obj):
-                raise PermissionDenied("Permission Denied: Exams can only be set by timetabled lecturers and administrators. Ensure your course unit has been scheduled on the Faculty Exam Timetable and you are the assigned lecturer.")
+                raise PermissionDenied("Permission Denied: Exams can only be set without timetabling by administrators and platform coordinators. For lecturers, ensure your course unit has been scheduled on the Faculty Exam Timetable and you are the assigned lecturer.")
 
         # Automatically pick exam details from the Exam Timetable slot when available
         if timetable_obj:
@@ -4312,11 +4332,37 @@ class ExamViewSet(viewsets.ModelViewSet):
                 if lec_u:
                     target_lecturer = lec_u
 
+        target_approved = False
+        target_approved_by = None
+        target_approved_at = None
+        target_published = False
+        target_active = False
+
+        if user.role in ['admin', 'platform_coordinator']:
+            # Only Admins and Platform Coordinators can set exams without approval
+            if req_data.get('is_approved_by_dean') is not None or req_data.get('is_approved') is not None or req_data.get('without_approval'):
+                target_approved = bool(req_data.get('is_approved_by_dean') or req_data.get('is_approved') or req_data.get('without_approval'))
+            elif req_data.get('is_published') is not None or req_data.get('is_active') is not None:
+                target_approved = bool(req_data.get('is_published') or req_data.get('is_active'))
+            
+            if req_data.get('is_published') is not None or req_data.get('is_active') is not None:
+                target_published = bool(req_data.get('is_published') or req_data.get('is_active'))
+                target_active = target_published
+            elif target_approved:
+                target_published = True
+                target_active = True
+
+            if target_approved:
+                target_approved_by = user
+                target_approved_at = timezone.now()
+
         exam = serializer.save(
             lecturer=target_lecturer,
-            is_published=False,
-            is_active=False,
-            is_approved_by_dean=False
+            is_published=target_published,
+            is_active=target_active,
+            is_approved_by_dean=target_approved,
+            approved_by=target_approved_by,
+            approved_at=target_approved_at
         )
         if timetable_obj and timetable_obj.exam_id != exam.id:
             timetable_obj.exam = exam
@@ -4776,10 +4822,13 @@ class ExamViewSet(viewsets.ModelViewSet):
         if not course and course_unit:
             course = course_unit.course
 
+        if request.user.role not in ['admin', 'platform_coordinator', 'lecturer']:
+            return Response({'detail': 'Permission Denied: Only timetabled Lecturers, System Administrators, and Platform Coordinators can set examinations.'}, status=status.HTTP_403_FORBIDDEN)
+
         timetable_obj = self._resolve_exam_timetable(request.user, course=course, course_unit=course_unit, timetable_id=tt_id)
         if request.user.role == 'lecturer':
             if not timetable_obj or not self._is_user_timetabled_for_slot(request.user, timetable_obj):
-                return Response({'detail': 'Permission Denied: Exams can only be set by timetabled lecturers and administrators.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response({'detail': 'Permission Denied: Exams can only be set without timetabling by administrators and platform coordinators. For lecturers, ensure your course unit has been scheduled on the Faculty Exam Timetable.'}, status=status.HTTP_403_FORBIDDEN)
 
         if timetable_obj:
             course = timetable_obj.course or course
@@ -4814,6 +4863,29 @@ class ExamViewSet(viewsets.ModelViewSet):
             "3. Observe the compulsory and optional question rules indicated for each section."
         )
 
+        target_approved = False
+        target_approved_by = None
+        target_approved_at = None
+        target_published = False
+        target_active = False
+
+        if request.user.role in ['admin', 'platform_coordinator']:
+            if request.data.get('is_approved_by_dean') is not None or request.data.get('is_approved') is not None or request.data.get('without_approval'):
+                target_approved = bool(request.data.get('is_approved_by_dean') or request.data.get('is_approved') or request.data.get('without_approval'))
+            elif request.data.get('is_published') is not None or request.data.get('is_active') is not None:
+                target_approved = bool(request.data.get('is_published') or request.data.get('is_active'))
+            
+            if request.data.get('is_published') is not None or request.data.get('is_active') is not None:
+                target_published = bool(request.data.get('is_published') or request.data.get('is_active'))
+                target_active = target_published
+            elif target_approved:
+                target_published = True
+                target_active = True
+
+            if target_approved:
+                target_approved_by = request.user
+                target_approved_at = timezone.now()
+
         exam = Exam.objects.create(
             course=course,
             course_unit=course_unit,
@@ -4827,9 +4899,11 @@ class ExamViewSet(viewsets.ModelViewSet):
             due_date=due_date,
             instructions=default_instructions,
             sections_config=default_sections,
-            is_active=False,
-            is_published=False,
-            is_approved_by_dean=False
+            is_active=target_active,
+            is_published=target_published,
+            is_approved_by_dean=target_approved,
+            approved_by=target_approved_by,
+            approved_at=target_approved_at
         )
         if timetable_obj and timetable_obj.exam_id != exam.id:
             timetable_obj.exam = exam
@@ -4903,10 +4977,16 @@ class ExamViewSet(viewsets.ModelViewSet):
             exam.is_approved_by_dean = False
             exam.approved_by = None
             exam.approved_at = None
+        else:
+            if user.role in ['admin', 'platform_coordinator']:
+                # Admins and Platform Coordinators can set/publish exams without Dean approval
+                exam.is_approved_by_dean = True
+                exam.approved_by = user
+                exam.approved_at = timezone.now()
         exam.save()
         log_system_event(user, f"Exam Publication Status set to {exam.is_published} for {exam.title}"[:150], level="INFO")
         return Response({
-            'detail': f"Exam publication status set to {'PUBLISHED (Ready for Faculty Dean Approval)' if exam.is_published else 'DRAFT'}.",
+            'detail': f"Exam publication status set to {'PUBLISHED & APPROVED (Admin Privilege)' if (exam.is_published and exam.is_approved_by_dean) else ('PUBLISHED (Ready for Faculty Dean Approval)' if exam.is_published else 'DRAFT')}.",
             'is_published': exam.is_published,
             'is_active': exam.is_active,
             'is_approved_by_dean': exam.is_approved_by_dean
@@ -5189,7 +5269,12 @@ class ExamViewSet(viewsets.ModelViewSet):
             assigned_facs = get_user_assigned_faculties(user)
             if assigned_facs.exists():
                 qs = qs.filter(models.Q(course__faculty__in=assigned_facs) | models.Q(course_unit__course__faculty__in=assigned_facs))
-        count = qs.update(is_published=is_published, is_active=is_published)
+        if is_published and user.role in ['admin', 'platform_coordinator']:
+            count = qs.update(is_published=True, is_active=True, is_approved_by_dean=True, approved_by=user, approved_at=timezone.now())
+        elif not is_published:
+            count = qs.update(is_published=False, is_active=False, is_approved_by_dean=False, approved_by=None, approved_at=None)
+        else:
+            count = qs.update(is_published=is_published, is_active=is_published)
         status_label = "published" if is_published else "unpublished"
         log_system_event(user, "BULK_EXAM_PUBLISH_SUCCESS", level="AUDIT", details=f"Bulk {status_label} {count} exam(s)."[:150])
         return Response({'detail': f'Successfully {status_label} {count} examination(s).', 'count': count, 'is_published': is_published})

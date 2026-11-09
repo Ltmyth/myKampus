@@ -72,6 +72,10 @@ export default function ExamsPage() {
   const [selectedSemesterFilter, setSelectedSemesterFilter] = useState('All');
   const [selectedAcademicYearFilter, setSelectedAcademicYearFilter] = useState('All');
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
+  const [selectedTimetablingFilter, setSelectedTimetablingFilter] = useState('All'); // 'All' | 'Timetabled' | 'Untimetabled'
+  const [selectedApprovalFilter, setSelectedApprovalFilter] = useState('All'); // 'All' | 'Approved' | 'Pending'
+  const [adminDirectApproval, setAdminDirectApproval] = useState(false);
+  const [adminDirectPublish, setAdminDirectPublish] = useState(false);
 
   // Bulk Actions & Expansion State for Exams
   const [selectedExamIds, setSelectedExamIds] = useState([]);
@@ -369,7 +373,7 @@ export default function ExamsPage() {
 
   useEffect(() => {
     setExamCatalogPage(1);
-  }, [examSearchQuery, selectedCourseFilter, selectedCourseUnitFilter, selectedExamStatusFilter, selectedFacultyFilter, selectedSemesterFilter, selectedAcademicYearFilter]);
+  }, [examSearchQuery, selectedCourseFilter, selectedCourseUnitFilter, selectedExamStatusFilter, selectedFacultyFilter, selectedSemesterFilter, selectedAcademicYearFilter, selectedTimetablingFilter, selectedApprovalFilter]);
 
   async function loadExamData() {
     try {
@@ -1055,6 +1059,10 @@ export default function ExamsPage() {
       return;
     }
     const finalCourseIds = targetCourseIds.length > 0 ? targetCourseIds : (selectedCourse ? [parseInt(selectedCourse)] : []);
+    if (isLecturer && !isAdmin && !selectedTimetableId) {
+      setErrorMsg('Timetabled Slot Required: As a lecturer, you must select an assigned Exam Timetable slot to set an examination paper. Only System Administrators and Platform Coordinators can set exams without timetabling.');
+      return;
+    }
     if (!examTitle && !selectedCourseUnit && !selectedTimetableId) {
       setErrorMsg('Please select an Exam Timetable slot or Course Unit and enter an Exam Title.');
       return;
@@ -1090,9 +1098,11 @@ export default function ExamsPage() {
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(examYearOfStudy || 1)],
         semester: parseInt(examSemester || 1),
         academic_year: examAcademicYear || '2026/2027',
-        // Saved as draft upon confirmed creation until published by author
-        is_active: false,
-        is_published: false,
+        // Only Admins & Platform Coordinators can set exams without approval or publish immediately
+        is_active: isAdmin ? adminDirectPublish : false,
+        is_published: isAdmin ? adminDirectPublish : false,
+        is_approved_by_dean: isAdmin ? adminDirectApproval : false,
+        without_approval: isAdmin ? adminDirectApproval : false,
         instructions: studioPaperInstructions || '1. Read all instructions carefully before answering.\n2. Write clear, legible responses and show all calculation steps where applicable.\n3. Observe the compulsory and optional question rules indicated for each section.',
         sections_config: DEFAULT_SECTIONS_CONFIG,
         scheduled_start: scheduledStart ? getUgandanISOString(scheduledStart) : null,
@@ -1103,7 +1113,11 @@ export default function ExamsPage() {
 
       const created = await api.post('/exams/', payload);
       const createdExam = Array.isArray(created) ? created[0] : created;
-      setSuccessMsg('Exam paper saved as a DRAFT! Opening the Exam Building Studio — add your Sections (A, B, C), calculations, tables, or images, then click "Publish Exam" when ready for Faculty Dean approval.');
+      setSuccessMsg(
+        isAdmin && (adminDirectApproval || adminDirectPublish)
+          ? `Exam paper created successfully with Administrator Privileges (${adminDirectApproval ? 'Directly Approved' : ''}${adminDirectApproval && adminDirectPublish ? ' & ' : ''}${adminDirectPublish ? 'Live Published' : ''})!`
+          : 'Exam paper saved as a DRAFT! Opening the Exam Building Studio — add your Sections (A, B, C), calculations, tables, or images, then click "Publish Exam" when ready for Faculty Dean approval.'
+      );
       setExamTitle('');
       setSelectedTimetableId('');
       setSelectedCourse('');
@@ -1198,6 +1212,11 @@ export default function ExamsPage() {
         }
         loadExamData();
       } else {
+        if (isLecturer && !isAdmin && !examTxtTimetableId) {
+          setErrorMsg('Timetabled Slot Required: As a lecturer, you must select an assigned Exam Timetable slot to create an examination from a question paper. Only System Administrators and Platform Coordinators can set exams without timetabling.');
+          setSubmitting(false);
+          return;
+        }
         if (!examTxtCourseUnit && !examTxtTimetableId) {
           setErrorMsg('Please select a Timetable Slot or Course Unit for the new examination.');
           setSubmitting(false);
@@ -1217,10 +1236,14 @@ export default function ExamsPage() {
         formData.append('academic_year', examAcademicYear || '2026/2027');
         if (examTxtScheduledStart) formData.append('scheduled_start', examTxtScheduledStart);
         if (examTxtDueDate) formData.append('due_date', examTxtDueDate);
+        if (isAdmin) {
+          if (adminDirectApproval) formData.append('without_approval', 'true');
+          if (adminDirectPublish) formData.append('is_published', 'true');
+        }
 
         const res = await api.post('/exams/create_from_txt/', formData);
         const createdExam = res.exam || res;
-        setSuccessMsg(res.detail || `Draft examination "${createdExam?.title || txtTitle}" created with ${res.questions_count || 0} questions!`);
+        setSuccessMsg(res.detail || `Examination "${createdExam?.title || txtTitle}" created successfully with ${res.questions_count || 0} questions!`);
         setShowExamTxtModal(false);
         setExamTxtFile(null);
         setExamTxtText('');
@@ -1649,8 +1672,38 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
   const activeFacultiesList = isLecturer || user?.role === 'student' ? scopedFaculties : faculties;
   
   const examsFiltered = exams.filter(e => {
+    // Only admins and platform coordinators can view exams without timetabling or approval
+    if (isAdmin) {
+      if (selectedTimetablingFilter === 'Timetabled' && (e.is_without_timetabling || (!e.timetable_id && !e.has_timetable))) {
+        return false;
+      }
+      if (selectedTimetablingFilter === 'Untimetabled' && !(e.is_without_timetabling || (!e.timetable_id && !e.has_timetable))) {
+        return false;
+      }
+      if (selectedApprovalFilter === 'Approved' && !e.is_approved_by_dean && !e.is_approved) {
+        return false;
+      }
+      if (selectedApprovalFilter === 'Pending' && (e.is_approved_by_dean || e.is_approved)) {
+        return false;
+      }
+    } else {
+      // Non-admins cannot view untimetabled exams (unless special exam for student or own exam)
+      const hasTimetable = e.has_timetable || !!e.timetable_id;
+      if (!hasTimetable && !e.is_special) {
+        const isAuthor = isLecturer && (e.lecturer === user?.id || e.lecturer_name === user?.username);
+        if (!isAuthor) return false;
+      }
+      // Non-admins cannot view unapproved exams (unless authoring lecturer)
+      if (!e.is_approved_by_dean && !e.is_approved) {
+        const isAuthor = isLecturer && (e.lecturer === user?.id || e.lecturer_name === user?.username);
+        if (!isAuthor) return false;
+      }
+    }
+
     const fCode = e.faculty_code || (courses.find(c => c.id === e.course)?.faculty_code);
     if (user?.role === 'student') {
+      if (!e.is_active && !e.is_published) return false;
+      if (!e.is_approved_by_dean && !e.is_approved) return false;
       const assignedIds = user?.assigned_courses || [];
       const assignedCodes = user?.assigned_course_codes || [];
       const isDesignatedSpecial = e.is_special && (
@@ -1990,6 +2043,38 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                 )}
               </div>
             </div>
+
+            {isAdmin && (
+              <>
+                {/* Admin Exclusive: Timetabling Filter */}
+                <div className="flex items-center space-x-1.5 bg-indigo-50/80 px-2 py-0.5 rounded-lg border border-indigo-200">
+                  <span className="text-[11px] font-extrabold text-indigo-900 uppercase">⚡ Timetabling:</span>
+                  <select
+                    value={selectedTimetablingFilter}
+                    onChange={(e) => setSelectedTimetablingFilter(e.target.value)}
+                    className="bg-white border border-indigo-200 text-indigo-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer"
+                  >
+                    <option value="All">All Timetabling</option>
+                    <option value="Timetabled">📅 Timetabled</option>
+                    <option value="Untimetabled">⚡ Untimetabled (Admin Only)</option>
+                  </select>
+                </div>
+
+                {/* Admin Exclusive: Dean Approval Filter */}
+                <div className="flex items-center space-x-1.5 bg-emerald-50/80 px-2 py-0.5 rounded-lg border border-emerald-200">
+                  <span className="text-[11px] font-extrabold text-emerald-900 uppercase">🛡️ Approval:</span>
+                  <select
+                    value={selectedApprovalFilter}
+                    onChange={(e) => setSelectedApprovalFilter(e.target.value)}
+                    className="bg-white border border-emerald-200 text-emerald-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-emerald-400 cursor-pointer"
+                  >
+                    <option value="All">All Approvals</option>
+                    <option value="Approved">✅ Approved</option>
+                    <option value="Pending">⏳ Pending Approval (Admin Only)</option>
+                  </select>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -3020,7 +3105,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-extrabold text-emerald-950 uppercase flex items-center gap-1.5">
                         <span>🗓️</span>
-                        <span>Pick from Official Exam Timetable *</span>
+                        <span>{isAdmin ? 'Official Exam Timetable Slot (Optional for Admins/Coordinators - Set Without Timetabling)' : 'Pick from Official Exam Timetable *'}</span>
                       </label>
                       <span className="text-[10px] font-bold text-emerald-800 bg-white px-2 py-0.5 rounded border border-emerald-200">
                         {myTimetableSlots.length} Slot{myTimetableSlots.length === 1 ? '' : 's'}
@@ -3031,7 +3116,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                       onChange={(e) => handleSelectTimetableForExam(e.target.value)}
                       className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500"
                     >
-                      <option value="">-- Select Scheduled Exam Timetable Slot (Auto-Populates Details) --</option>
+                      <option value="">-- {isAdmin ? 'Optional: Select Scheduled Timetable Slot (or leave empty to Set Without Timetabling)' : 'Select Scheduled Exam Timetable Slot (Auto-Populates Details)'} --</option>
                       {myTimetableSlots.map((tt) => (
                         <option key={tt.id} value={tt.id}>
                           [{tt.course_unit_code || tt.course_code}] {tt.course_unit_name || tt.title} — {tt.exam_date} ({String(tt.start_time || '').slice(0, 5)}-{String(tt.end_time || '').slice(0, 5)})
@@ -3053,6 +3138,50 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                         </div>
                       );
                     })()}
+
+                    {isAdmin && (
+                      <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-lg space-y-2 mt-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-extrabold text-indigo-900 uppercase flex items-center gap-1.5">
+                            <span>⚡</span>
+                            <span>Administrator Privileges (Set Without Timetabling &amp; Direct Approval)</span>
+                          </span>
+                          <span className="text-[10px] font-mono font-bold bg-indigo-200 text-indigo-900 px-2 py-0.5 rounded">ADMIN PRIVILEGE</span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                          <label className="flex items-center space-x-2 text-slate-700 cursor-pointer font-medium p-1.5 bg-white rounded border border-indigo-100 hover:bg-indigo-50/50">
+                            <input
+                              type="checkbox"
+                              checked={adminDirectApproval}
+                              onChange={(e) => setAdminDirectApproval(e.target.checked)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                            />
+                            <div>
+                              <span className="font-bold text-slate-800">Direct Approval</span>
+                              <p className="text-[10px] text-slate-500">Auto-approve without waiting for Faculty Dean approval</p>
+                            </div>
+                          </label>
+                          <label className="flex items-center space-x-2 text-slate-700 cursor-pointer font-medium p-1.5 bg-white rounded border border-indigo-100 hover:bg-indigo-50/50">
+                            <input
+                              type="checkbox"
+                              checked={adminDirectPublish}
+                              onChange={(e) => setAdminDirectPublish(e.target.checked)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
+                            />
+                            <div>
+                              <span className="font-bold text-slate-800">Publish Immediately</span>
+                              <p className="text-[10px] text-slate-500">Make live immediately (bypasses draft mode)</p>
+                            </div>
+                          </label>
+                        </div>
+                        {!selectedTimetableId && (
+                          <p className="text-[11px] text-indigo-800 font-semibold flex items-center gap-1">
+                            <span>ℹ️</span>
+                            <span>No Timetable selected: this exam will be set <strong>Without Timetabling</strong> (Admin Exclusive).</span>
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -5973,7 +6102,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                   {/* Pick from Exam Timetable Slot */}
                   <div>
                     <label className="block text-[11px] font-extrabold text-emerald-900 uppercase mb-1">
-                      🗓️ Pick Exam Details from Timetable Slot (Recommended)
+                      🗓️ {isAdmin ? 'Pick Exam Details from Timetable Slot (Optional for Admins/Coordinators - Set Without Timetabling)' : 'Pick Exam Details from Timetable Slot (Required for Lecturers) *'}
                     </label>
                     <select
                       value={examTxtTimetableId}
@@ -5995,13 +6124,45 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                       }}
                       className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
                     >
-                      <option value="">-- Select Timetabled Slot (Auto-fills Unit, Date, Time &amp; Duration) --</option>
+                      <option value="">-- {isAdmin ? 'Optional: Select Timetabled Slot (or leave empty to Set Without Timetabling)' : 'Select Timetabled Slot (Auto-fills Unit, Date, Time & Duration)'} --</option>
                       {myTimetableSlots.map(slot => (
                         <option key={slot.id} value={slot.id}>
                           [{slot.course_unit_code || slot.course_code}] {slot.course_unit_name || slot.title} — {slot.exam_date} ({String(slot.start_time || '').slice(0, 5)} - {String(slot.end_time || '').slice(0, 5)})
                         </option>
                       ))}
                     </select>
+
+                    {isAdmin && (
+                      <div className="p-2.5 bg-indigo-50/90 border border-indigo-200 rounded-lg space-y-1.5 mt-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] font-extrabold text-indigo-900 uppercase flex items-center gap-1">
+                            <span>⚡</span>
+                            <span>Admin Privilege: Direct Approval &amp; Set Without Timetabling</span>
+                          </span>
+                          <span className="text-[9px] font-mono font-bold bg-indigo-200 text-indigo-900 px-1.5 py-0.5 rounded">ADMIN ONLY</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <label className="flex items-center space-x-1.5 text-slate-700 cursor-pointer font-medium p-1 bg-white rounded border border-indigo-100">
+                            <input
+                              type="checkbox"
+                              checked={adminDirectApproval}
+                              onChange={(e) => setAdminDirectApproval(e.target.checked)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
+                            />
+                            <span className="font-bold text-[11px] text-slate-800">Direct Approval</span>
+                          </label>
+                          <label className="flex items-center space-x-1.5 text-slate-700 cursor-pointer font-medium p-1 bg-white rounded border border-indigo-100">
+                            <input
+                              type="checkbox"
+                              checked={adminDirectPublish}
+                              onChange={(e) => setAdminDirectPublish(e.target.checked)}
+                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5"
+                            />
+                            <span className="font-bold text-[11px] text-slate-800">Publish Immediately</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">

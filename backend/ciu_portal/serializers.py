@@ -536,6 +536,9 @@ class ExamSerializer(serializers.ModelSerializer):
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
     approved_by_name = serializers.SerializerMethodField()
     timetable_id = serializers.SerializerMethodField()
+    has_timetable = serializers.SerializerMethodField()
+    is_without_timetabling = serializers.SerializerMethodField()
+    is_without_approval = serializers.SerializerMethodField()
     questions_count = serializers.SerializerMethodField()
     additional_courses = serializers.PrimaryKeyRelatedField(many=True, queryset=Course.objects.all(), required=False)
     additional_course_units = serializers.PrimaryKeyRelatedField(many=True, queryset=CourseUnit.objects.all(), required=False)
@@ -590,6 +593,15 @@ class ExamSerializer(serializers.ModelSerializer):
             if tt_match:
                 return tt_match.id
         return None
+
+    def get_has_timetable(self, obj):
+        return bool(self.get_timetable_id(obj))
+
+    def get_is_without_timetabling(self, obj):
+        return not bool(self.get_timetable_id(obj))
+
+    def get_is_without_approval(self, obj):
+        return not bool(obj.is_approved_by_dean)
 
     def get_special_students_details(self, obj):
         return [

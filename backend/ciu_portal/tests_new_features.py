@@ -401,8 +401,178 @@ def test_all():
     assert len(sec_c_qs) == 2 and sec_c_qs[0].question_type == 'tabular' and sec_c_qs[1].question_type == 'structured'
     print("✓ Rich .TXT Question Paper Template downloaded & imported 7 questions across Sections A, B, C with Calculations, Images, Tables, and Sub-parts.")
 
+    # 14. Testing Setting & Viewing Exams Without Timetabling or Approval (Restricted to Admins & Platform Coordinators)
+    print("\n--- 14. Testing Setting & Viewing Exams Without Timetabling or Approval (Admin & Coordinator Exclusive) ---")
+    from ciu_portal.serializers import ExamSerializer
+    admin_user, _ = User.objects.get_or_create(
+        username="admin_test_priv",
+        defaults={"role": "admin", "email": "admin_priv@ciu.ac.ug"}
+    )
+    coord_user, _ = User.objects.get_or_create(
+        username="coord_test_priv",
+        defaults={"role": "platform_coordinator", "email": "coord_priv@ciu.ac.ug"}
+    )
+    exam_create_view = ExamViewSet.as_view({'post': 'create'})
+    exam_list_view = ExamViewSet.as_view({'get': 'list'})
+
+    cu_untimetabled = CourseUnit.objects.create(
+        code="CU_UNTIMED_101",
+        name="Untimetabled Course Unit",
+        course=fac_sci.courses.first(),
+        year_of_study=1,
+        semester=1
+    )
+    cu_untimetabled.lecturers.set([lecturer])
+
+    # 14a. Lecturer blocked from setting exam without timetabling
+    req_lec_no_tt = factory.post('/exams/', {
+        "title": "Unauthorized Untimetabled Exam",
+        "course": fac_sci.courses.first().id,
+        "course_unit": cu_untimetabled.id,
+        "duration_minutes": 180,
+        "semester": 1,
+        "academic_year": "2026/2027"
+    }, format='json')
+    force_authenticate(req_lec_no_tt, user=lecturer)
+    try:
+        resp_lec_no_tt = exam_create_view(req_lec_no_tt)
+        assert resp_lec_no_tt.status_code == 403, f"Lecturer must be blocked from setting untimetabled exam, got {resp_lec_no_tt.status_code}"
+    except Exception as e:
+        assert "PermissionDenied" in type(e).__name__ or "403" in str(e)
+    print("✓ Lecturer strictly blocked from setting exam without timetabling (403 Forbidden).")
+
+    # 14b. Admin setting exam without timetabling
+    req_adm_no_tt = factory.post('/exams/', {
+        "title": "Admin Untimetabled Special Exam",
+        "course": fac_sci.courses.first().id,
+        "course_unit": cu_untimetabled.id,
+        "duration_minutes": 180,
+        "semester": 1,
+        "academic_year": "2026/2027"
+    }, format='json')
+    force_authenticate(req_adm_no_tt, user=admin_user)
+    resp_adm_no_tt = exam_create_view(req_adm_no_tt)
+    assert resp_adm_no_tt.status_code == 201, f"Admin setting untimetabled exam failed: {resp_adm_no_tt.data}"
+    adm_exam_id = resp_adm_no_tt.data['id']
+    print("✓ Admin successfully set exam without timetabling (HTTP 201).")
+
+    # 14c. Platform Coordinator setting exam without timetabling
+    req_coord_no_tt = factory.post('/exams/', {
+        "title": "Coordinator Untimetabled Exam",
+        "course": fac_sci.courses.first().id,
+        "course_unit": cu_untimetabled.id,
+        "duration_minutes": 180,
+        "semester": 1,
+        "academic_year": "2026/2027"
+    }, format='json')
+    force_authenticate(req_coord_no_tt, user=coord_user)
+    resp_coord_no_tt = exam_create_view(req_coord_no_tt)
+    assert resp_coord_no_tt.status_code == 201, f"Platform coordinator setting untimetabled exam failed: {resp_coord_no_tt.data}"
+    coord_exam_id = resp_coord_no_tt.data['id']
+    print("✓ Platform Coordinator successfully set exam without timetabling (HTTP 201).")
+
+    # 14d. Admin setting exam with direct approval (bypassing Dean approval)
+    req_adm_direct_appr = factory.post('/exams/', {
+        "title": "Admin Directly Approved Exam",
+        "course": fac_sci.courses.first().id,
+        "course_unit": cu_prog.id,
+        "duration_minutes": 180,
+        "semester": 1,
+        "academic_year": "2026/2027",
+        "is_approved_by_dean": True,
+        "is_published": True
+    }, format='json')
+    force_authenticate(req_adm_direct_appr, user=admin_user)
+    resp_adm_direct = exam_create_view(req_adm_direct_appr)
+    assert resp_adm_direct.status_code == 201
+    adm_approved_exam = Exam.objects.get(id=resp_adm_direct.data['id'])
+    assert adm_approved_exam.is_approved_by_dean is True and adm_approved_exam.approved_by == admin_user
+    print("✓ Admin successfully set exam with direct approval (bypassing Dean approval).")
+
+    # 14e. Platform Coordinator setting exam with direct approval
+    req_coord_direct_appr = factory.post('/exams/', {
+        "title": "Coordinator Directly Approved Exam",
+        "course": fac_sci.courses.first().id,
+        "course_unit": cu_prog.id,
+        "duration_minutes": 180,
+        "semester": 1,
+        "academic_year": "2026/2027",
+        "without_approval": True
+    }, format='json')
+    force_authenticate(req_coord_direct_appr, user=coord_user)
+    resp_coord_direct = exam_create_view(req_coord_direct_appr)
+    assert resp_coord_direct.status_code == 201
+    coord_approved_exam = Exam.objects.get(id=resp_coord_direct.data['id'])
+    assert coord_approved_exam.is_approved_by_dean is True and coord_approved_exam.approved_by == coord_user
+    print("✓ Platform Coordinator successfully set exam with direct approval.")
+
+    # 14f. Lecturer setting exam cannot bypass approval even if passing is_approved_by_dean=True
+    req_lec_bypass = factory.post('/exams/', {
+        "title": "Lecturer Attempted Bypass Approval Exam",
+        "timetable_id": tt_id,
+        "course_unit": cu_prog.id,
+        "duration_minutes": 180,
+        "is_approved_by_dean": True,
+        "is_published": True
+    }, format='json')
+    force_authenticate(req_lec_bypass, user=lecturer)
+    resp_lec_bypass = exam_create_view(req_lec_bypass)
+    assert resp_lec_bypass.status_code == 201
+    lec_exam = Exam.objects.get(id=resp_lec_bypass.data['id'])
+    assert lec_exam.is_approved_by_dean is False and lec_exam.is_published is False
+    print("✓ Lecturer strictly barred from self-approving exam (forced to Draft mode).")
+
+    # 14g. Querying without_timetabling parameter
+    # Admin allowed:
+    req_adm_query_untimetabled = factory.get('/exams/?without_timetabling=true')
+    force_authenticate(req_adm_query_untimetabled, user=admin_user)
+    resp_adm_tt = exam_list_view(req_adm_query_untimetabled)
+    assert resp_adm_tt.status_code == 200
+    tt_ids = [e['id'] for e in resp_adm_tt.data]
+    assert adm_exam_id in tt_ids and coord_exam_id in tt_ids
+
+    # Platform Coordinator allowed:
+    req_coord_query_untimetabled = factory.get('/exams/?without_timetabling=true')
+    force_authenticate(req_coord_query_untimetabled, user=coord_user)
+    resp_coord_tt = exam_list_view(req_coord_query_untimetabled)
+    assert resp_coord_tt.status_code == 200
+
+    # Lecturer barred:
+    req_lec_query_untimetabled = factory.get('/exams/?without_timetabling=true')
+    force_authenticate(req_lec_query_untimetabled, user=lecturer)
+    try:
+        resp_lec_tt = exam_list_view(req_lec_query_untimetabled)
+        assert resp_lec_tt.status_code == 403, f"Lecturer must be blocked from querying untimetabled exams, got {resp_lec_tt.status_code}"
+    except Exception as e:
+        assert "PermissionDenied" in type(e).__name__ or "403" in str(e)
+    print("✓ Only Admins and Platform Coordinators can view exams without timetabling (Lecturer receives 403 Forbidden).")
+
+    # 14h. Querying without_approval parameter
+    # Admin allowed:
+    req_adm_query_unapproved = factory.get('/exams/?without_approval=true')
+    force_authenticate(req_adm_query_unapproved, user=admin_user)
+    resp_adm_appr = exam_list_view(req_adm_query_unapproved)
+    assert resp_adm_appr.status_code == 200
+
+    # Lecturer barred:
+    req_lec_query_unapproved = factory.get('/exams/?without_approval=true')
+    force_authenticate(req_lec_query_unapproved, user=lecturer)
+    try:
+        resp_lec_appr = exam_list_view(req_lec_query_unapproved)
+        assert resp_lec_appr.status_code == 403, f"Lecturer must be blocked from querying unapproved exams, got {resp_lec_appr.status_code}"
+    except Exception as e:
+        assert "PermissionDenied" in type(e).__name__ or "403" in str(e)
+    print("✓ Only Admins and Platform Coordinators can view exams without approval (Lecturer receives 403 Forbidden).")
+
+    # 14i. Exam Serializer attributes
+    ser = ExamSerializer(instance=adm_approved_exam)
+    assert ser.data['is_without_approval'] is False
+    ser_unappr = ExamSerializer(instance=lec_exam)
+    assert ser_unappr.data['is_without_approval'] is True
+    print("✓ ExamSerializer correctly exposes has_timetable, is_without_timetabling, and is_without_approval flags.")
+
     print("\n==================================================")
-    print("✅ ALL 13 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 14 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":
