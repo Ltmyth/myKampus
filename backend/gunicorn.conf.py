@@ -22,8 +22,23 @@ timeout = 60
 graceful_timeout = 30
 
 # Logging paths (owned by www-data)
-accesslog = "/var/log/myKampus/gunicorn_access.log"
-errorlog = "/var/log/myKampus/gunicorn_error.log"
+import os
+
+log_dir = "/var/log/myKampus"
+if not os.path.exists(log_dir):
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+    except Exception:
+        pass
+
+if os.path.exists(log_dir) and os.access(log_dir, os.W_OK):
+    accesslog = "/var/log/myKampus/gunicorn_access.log"
+    errorlog = "/var/log/myKampus/gunicorn_error.log"
+else:
+    # Safe fallback to stdout/stderr so systemd captures logs without failing to start
+    accesslog = "-"
+    errorlog = "-"
+
 loglevel = "info"
 
 def post_fork(server, worker):

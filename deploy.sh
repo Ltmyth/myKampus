@@ -55,9 +55,22 @@ python manage.py migrate --noinput
 echo "🎨 Collecting static assets..."
 python manage.py collectstatic --noinput
 
-# 7. Reload Backend Service Gracefully
-echo "🔄 Reloading Gunicorn backend workers..."
-sudo systemctl reload mykampus-backend
+# 7. Reload / Restart Backend Service Gracefully
+echo "🔄 Restarting Gunicorn backend workers..."
+if [ ! -f "${BACKEND_DIR}/.env" ]; then
+    cat << 'EOF' | sudo tee "${BACKEND_DIR}/.env" > /dev/null
+DJANGO_ENV=production
+USE_POSTGRES=true
+DB_NAME=mykampus_db
+DB_USER=mykampus_user
+DB_PASSWORD=examiner@c1u
+DB_HOST=127.0.0.1
+DB_PORT=5432
+EOF
+fi
+sudo chown -R www-data:www-data "${LOG_DIR}" "${BACKEND_DIR}/media" "${BACKEND_DIR}/staticfiles" "${BACKEND_DIR}/.env"
+sudo systemctl daemon-reload
+sudo systemctl restart mykampus-backend
 
 # 8. Frontend Build & Reload
 echo "⚛️ Building Next.js frontend standalone bundle..."
