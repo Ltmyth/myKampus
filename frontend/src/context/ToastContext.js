@@ -51,40 +51,37 @@ export function ToastProvider({ children }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto rounded-2xl p-4 shadow-xl border backdrop-blur-md transition-all duration-300 animate-slide-in flex items-start gap-3 relative overflow-hidden ${
-              t.type === 'success'
+            className={`pointer-events-auto rounded-2xl p-4 shadow-xl border backdrop-blur-md transition-all duration-300 animate-slide-in flex items-start gap-3 relative overflow-hidden ${t.type === 'success'
                 ? 'bg-slate-900/95 border-emerald-500/60 text-emerald-100 shadow-emerald-950/30'
                 : t.type === 'error'
-                ? 'bg-slate-900/95 border-rose-500/60 text-rose-100 shadow-rose-950/30'
-                : t.type === 'warning'
-                ? 'bg-slate-900/95 border-amber-500/60 text-amber-100 shadow-amber-950/30'
-                : 'bg-slate-900/95 border-sky-500/60 text-sky-100 shadow-sky-950/30'
-            }`}
+                  ? 'bg-slate-900/95 border-rose-500/60 text-rose-100 shadow-rose-950/30'
+                  : t.type === 'warning'
+                    ? 'bg-slate-900/95 border-amber-500/60 text-amber-100 shadow-amber-950/30'
+                    : 'bg-slate-900/95 border-sky-500/60 text-sky-100 shadow-sky-950/30'
+              }`}
           >
             {/* Severity Accent Glow Line */}
             <div
-              className={`absolute left-0 top-0 bottom-0 w-1.5 ${
-                t.type === 'success'
+              className={`absolute left-0 top-0 bottom-0 w-1.5 ${t.type === 'success'
                   ? 'bg-emerald-400'
                   : t.type === 'error'
-                  ? 'bg-rose-500'
-                  : t.type === 'warning'
-                  ? 'bg-amber-400'
-                  : 'bg-sky-400'
-              }`}
+                    ? 'bg-rose-500'
+                    : t.type === 'warning'
+                      ? 'bg-amber-400'
+                      : 'bg-sky-400'
+                }`}
             />
 
             {/* Severity Icon */}
             <div
-              className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold ${
-                t.type === 'success'
+              className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 text-xs font-bold ${t.type === 'success'
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                   : t.type === 'error'
-                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                  : t.type === 'warning'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                  : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-              }`}
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                    : t.type === 'warning'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                }`}
             >
               {t.type === 'success' ? '✓' : t.type === 'error' ? '✕' : t.type === 'warning' ? '⚠️' : 'ℹ️'}
             </div>
@@ -121,13 +118,14 @@ export function useToast() {
   if (!context) {
     // Fallback if rendered outside provider: no-op without crashing
     return {
-      showToast: () => {},
-      removeToast: () => {},
-      success: () => {},
-      error: () => {},
-      warning: () => {},
-      info: () => {},
+      showToast: () => { },
+      removeToast: () => { },
+      success: () => { },
+      error: () => { },
+      warning: () => { },
+      info: () => { },
     };
   }
   return context;
 }
+

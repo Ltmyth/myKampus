@@ -116,7 +116,7 @@ export default function ExamResultsPage() {
 
   return (
     <div className="space-y-6 max-w-4xl mx-auto animate-fade-in">
-      
+
       {/* 1. Official Candidate Profile & Scorecard Header Banner */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200 shadow-sm space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -183,7 +183,7 @@ export default function ExamResultsPage() {
 
       {/* 2. Assessment Score & Timing Banner */}
       <div className={`rounded-3xl p-8 border shadow-sm text-center relative overflow-hidden ${passed ? 'bg-gradient-to-br from-emerald-900 to-brand-dark text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 to-slate-900 text-white border-red-900/30'}`}>
-        
+
         <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-3 ${passed ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-red-500/20 text-red-300 border-red-500/30'}`}>
           {passed ? '🎉 EXAMINATION PASSED' : '⚠️ EXAMINATION FAILED'}
         </span>
@@ -284,15 +284,14 @@ export default function ExamResultsPage() {
                     <span className="text-xs font-bold text-slate-500">
                       Q{q.question_number || idx + 1}
                     </span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                      isMCQ
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${isMCQ
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : qType === 'calculation'
-                        ? 'bg-blue-100 text-blue-900 border-blue-200'
-                        : qType === 'tabular'
-                        ? 'bg-amber-100 text-amber-900 border-amber-300'
-                        : 'bg-purple-100 text-purple-900 border-purple-200'
-                    }`}>
+                          ? 'bg-blue-100 text-blue-900 border-blue-200'
+                          : qType === 'tabular'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : 'bg-purple-100 text-purple-900 border-purple-200'
+                      }`}>
                       {isMCQ ? '🔘 Multiple Choice' : qType === 'calculation' ? '🧮 Calculation' : qType === 'tabular' ? '📊 Tabular' : '✍️ Structured / Essay'}
                     </span>
                   </div>
