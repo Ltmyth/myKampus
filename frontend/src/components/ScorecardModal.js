@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { api, formatUgandanTime } from '@/lib/api';
+import ImageLightboxModal from '@/components/ImageLightboxModal';
+import QuestionTableViewer from '@/components/QuestionTableViewer';
 
 export default function ScorecardModal({
   isOpen,
@@ -16,6 +18,7 @@ export default function ScorecardModal({
   const [attempt, setAttempt] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [retryCount, setRetryCount] = useState(0);
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   useEffect(() => {
     if (!isOpen || !attemptId) return;
@@ -363,44 +366,25 @@ export default function ScorecardModal({
                               </div>
                             )}
 
-                            {/* Question Image */}
+                            {/* Question Image with Lightbox Preview */}
                             {q.image_data && (
-                              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
-                                <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain" />
+                              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
+                                <div
+                                  className="relative inline-block cursor-pointer"
+                                  onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                                  title="Click to view full size diagram"
+                                >
+                                  <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
+                                  <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                    🔍 Enlarge
+                                  </div>
+                                </div>
                                 {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
                               </div>
                             )}
 
                             {/* Question Tabular Data */}
-                            {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
-                              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                                {q.table_data.title && (
-                                  <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
-                                    📊 {q.table_data.title}
-                                  </div>
-                                )}
-                                <div className="overflow-x-auto">
-                                  <table className="w-full text-left text-xs border-collapse">
-                                    <thead>
-                                      <tr className="bg-slate-100 border-b border-slate-200">
-                                        {q.table_data.headers.map((h, hi) => (
-                                          <th key={hi} className="px-2.5 py-1.5 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
-                                        ))}
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                      {(q.table_data.rows || []).map((r, ri) => (
-                                        <tr key={ri}>
-                                          {r.map((c, ci) => (
-                                            <td key={ci} className="px-2.5 py-1 border-r border-slate-100 text-slate-700">{c}</td>
-                                          ))}
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            )}
+                            <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
 
                             {/* Sub-parts */}
                             {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
@@ -468,6 +452,34 @@ export default function ScorecardModal({
                               {isCorrect ? `✓ Correct (${qPoints} pt)` : '✕ Incorrect (0 pt)'}
                             </span>
                           </div>
+
+                          {/* Formula / Given Data for MCQ */}
+                          {q.formula_data && (
+                            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                              <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
+                              {q.formula_data}
+                            </div>
+                          )}
+
+                          {/* Question Image with Lightbox Preview for MCQ */}
+                          {q.image_data && (
+                            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
+                              <div
+                                className="relative inline-block cursor-pointer"
+                                onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                                title="Click to view full size diagram"
+                              >
+                                <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
+                                <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                  🔍 Enlarge
+                                </div>
+                              </div>
+                              {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
+                            </div>
+                          )}
+
+                          {/* Question Tabular Data for MCQ */}
+                          <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
 
                           {/* Options grid */}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold text-slate-700">
@@ -551,6 +563,14 @@ export default function ScorecardModal({
           </div>
         </div>
       </div>
+
+      {/* Lightbox Diagram Preview Modal */}
+      <ImageLightboxModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        src={lightboxImage?.src}
+        caption={lightboxImage?.caption}
+      />
     </div>
   );
 }

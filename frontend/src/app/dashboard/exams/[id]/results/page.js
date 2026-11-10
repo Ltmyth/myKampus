@@ -5,6 +5,9 @@ import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { ScorecardSkeleton } from '@/components/PortalSkeletons';
+import AlertBanner from '@/components/AlertBanner';
+import ImageLightboxModal from '@/components/ImageLightboxModal';
+import QuestionTableViewer from '@/components/QuestionTableViewer';
 
 export default function ExamResultsPage() {
   const { id: examId } = useParams();
@@ -15,6 +18,7 @@ export default function ExamResultsPage() {
   const [questions, setQuestions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   useEffect(() => {
     if (examId) {
@@ -75,16 +79,20 @@ export default function ExamResultsPage() {
 
   if (errorMsg) {
     return (
-      <div className="max-w-lg mx-auto py-20 text-center space-y-4">
-        <div className="p-6 bg-red-50 border-l-4 border-red-600 text-red-800 text-sm font-semibold rounded-2xl">
-          {errorMsg}
-        </div>
-        <button
-          onClick={() => router.push('/dashboard/exams')}
-          className="px-5 py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer"
-        >
-          Return to Exams Portal
-        </button>
+      <div className="max-w-lg mx-auto py-20 px-4 space-y-4">
+        <AlertBanner
+          type="warning"
+          title="Results Status"
+          message={errorMsg}
+          action={
+            <button
+              onClick={() => router.push('/dashboard/exams')}
+              className="px-5 py-2.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer"
+            >
+              Return to Exams Portal
+            </button>
+          }
+        />
       </div>
     );
   }
@@ -250,77 +258,196 @@ export default function ExamResultsPage() {
 
       {/* 3. Questionnaire Breakdown & Performance */}
       <div className="bg-white rounded-3xl p-6 md:p-8 shadow-sm border border-slate-100 space-y-6">
-        <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-3">
-          Questionnaire Breakdown &amp; Performance
+        <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-3 flex items-center justify-between">
+          <span>Questionnaire Breakdown &amp; Performance</span>
+          <span className="text-xs text-slate-500 font-semibold lowercase">
+            {questions.length} total question{questions.length === 1 ? '' : 's'}
+          </span>
         </h3>
 
         <div className="space-y-6 divide-y divide-slate-150">
           {questions.map((q, idx) => {
-            const studentAns = attempt.answers?.[q.id.toString()];
+            const studentAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
             const correctAns = q.correct_option;
-            const isCorrect = studentAns && studentAns.toUpperCase() === correctAns.toUpperCase();
+            const qType = (q.question_type || 'mcq').toLowerCase();
+            const isMCQ = qType === 'mcq';
+            const isCorrect = isMCQ && studentAns && correctAns && studentAns.toString().trim().toUpperCase() === correctAns.toString().trim().toUpperCase();
+            const qPoints = q.points ?? 1;
 
             return (
-              <div key={q.id} className="pt-6 first:pt-0 space-y-3">
-                <div className="flex items-start justify-between gap-4">
-                  <h4 className="text-sm font-bold text-slate-800 leading-relaxed">
-                    Q{idx + 1}: {q.question_text}
-                  </h4>
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 uppercase tracking-wider ${isCorrect ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
-                    {isCorrect ? 'Correct' : 'Incorrect'}
-                  </span>
+              <div key={q.id} className="pt-6 first:pt-0 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[10px] font-black uppercase">
+                      Section {q.section || 'A'}
+                    </span>
+                    <span className="text-xs font-bold text-slate-500">
+                      Q{q.question_number || idx + 1}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
+                      isMCQ
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : qType === 'calculation'
+                        ? 'bg-blue-100 text-blue-900 border-blue-200'
+                        : qType === 'tabular'
+                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                        : 'bg-purple-100 text-purple-900 border-purple-200'
+                    }`}>
+                      {isMCQ ? '🔘 Multiple Choice' : qType === 'calculation' ? '🧮 Calculation' : qType === 'tabular' ? '📊 Tabular' : '✍️ Structured / Essay'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-slate-500">
+                      Value: {qPoints} Mark{Number(qPoints) === 1 ? '' : 's'}
+                    </span>
+                    {isMCQ && (
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wider ${isCorrect ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
+                        {isCorrect ? '✓ Correct' : '✕ Incorrect'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                {/* Options mapping */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold text-slate-700">
-                  {[
-                    { label: 'A', text: q.option_a },
-                    { label: 'B', text: q.option_b },
-                    { label: 'C', text: q.option_c },
-                    { label: 'D', text: q.option_d },
-                  ].map((opt) => {
-                    const isStudentChoice = studentAns === opt.label;
-                    const isCorrectChoice = correctAns === opt.label;
+                <h4 className="text-sm font-bold text-slate-880 leading-relaxed whitespace-pre-wrap">
+                  {q.question_text}
+                </h4>
 
-                    let bgStyle = 'bg-slate-50 border-slate-200';
-                    let labelStyle = 'bg-white border-slate-300 text-slate-500';
+                {/* Formula / Given Parameters */}
+                {q.formula_data && (
+                  <div className="p-3 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                    <span className="text-[10px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">
+                      🧮 Formula / Given Parameters:
+                    </span>
+                    {q.formula_data}
+                  </div>
+                )}
 
-                    if (isCorrectChoice) {
-                      bgStyle = 'bg-emerald-50 border-emerald-300 text-emerald-900';
-                      labelStyle = 'bg-emerald-600 border-emerald-600 text-white';
-                    } else if (isStudentChoice && !isCorrect) {
-                      bgStyle = 'bg-red-50 border-red-300 text-red-950';
-                      labelStyle = 'bg-red-650 border-red-650 text-white';
-                    }
-
-                    return (
-                      <div
-                        key={opt.label}
-                        className={`px-4 py-2.5 rounded-xl border flex items-center space-x-2.5 ${bgStyle}`}
-                      >
-                        <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] border ${labelStyle}`}>
-                          {opt.label}
-                        </span>
-                        <span>{opt.text}</span>
+                {/* Question Image Diagram with Lightbox Zoom */}
+                {q.image_data && (
+                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-1.5 group">
+                    <div
+                      className="relative inline-block cursor-pointer"
+                      onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                      title="Click to expand diagram in high-resolution lightbox"
+                    >
+                      <img
+                        src={q.image_data}
+                        alt={q.image_caption || 'Question diagram'}
+                        className="max-h-64 mx-auto rounded-xl object-contain border border-slate-200 bg-white p-1 hover:brightness-95 transition"
+                      />
+                      <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/75 hover:bg-black/90 text-white text-[9.5px] font-extrabold rounded-lg backdrop-blur-xs flex items-center gap-1 shadow-md">
+                        🔍 Enlarge
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                    {q.image_caption && (
+                      <p className="text-xs font-bold text-slate-600 italic">{q.image_caption}</p>
+                    )}
+                  </div>
+                )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
-                  <div className={`p-3 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
-                    <span className="text-[10px] text-slate-500 font-bold uppercase block">Student Selected Answer</span>
-                    <span className={`font-bold text-sm block mt-0.5 ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
-                      {formatExamAnswerText(q, studentAns)}
+                {/* Question Tabular Data (from table_data or parsed pipe tables) */}
+                <QuestionTableViewer
+                  tableData={q.table_data}
+                  rawText={q.question_text}
+                  title={q.table_data?.title || (qType === 'tabular' ? 'Schedule Data' : null)}
+                />
+
+                {/* Sub-parts breakdown if present */}
+                {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
+                  <div className="space-y-1.5 pl-3 border-l-2 border-purple-300">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-purple-800 block">
+                      Question Sub-Parts Breakdown:
                     </span>
+                    {q.sub_parts.map((sp, spIdx) => (
+                      <div key={spIdx} className="flex items-start justify-between gap-2 bg-purple-50/50 p-2 rounded-xl border border-purple-200/70 text-xs">
+                        <div>
+                          <strong className="text-purple-950 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                          <span className="text-slate-800 font-medium">{sp.text}</span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-900 font-extrabold text-[10px] shrink-0">
+                          {sp.marks || sp.points || 2} marks
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                  <div className="p-3 rounded-xl bg-emerald-100/60 border border-emerald-300">
-                    <span className="text-[10px] text-emerald-900 font-bold uppercase block">✓ Official Correct Answer Key</span>
-                    <span className="font-bold text-sm text-emerald-950 block mt-0.5">
-                      {formatExamAnswerText(q, correctAns)}
-                    </span>
+                )}
+
+                {/* MCQ Question Answer Grid */}
+                {isMCQ ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold text-slate-700 pt-1">
+                      {[
+                        { label: 'A', text: q.option_a },
+                        { label: 'B', text: q.option_b },
+                        { label: 'C', text: q.option_c },
+                        { label: 'D', text: q.option_d },
+                      ].map((opt) => {
+                        const isStudentChoice = studentAns === opt.label;
+                        const isCorrectChoice = correctAns === opt.label;
+
+                        let bgStyle = 'bg-slate-50 border-slate-200';
+                        let labelStyle = 'bg-white border-slate-300 text-slate-500';
+
+                        if (isCorrectChoice) {
+                          bgStyle = 'bg-emerald-50 border-emerald-300 text-emerald-900';
+                          labelStyle = 'bg-emerald-600 border-emerald-600 text-white';
+                        } else if (isStudentChoice && !isCorrect) {
+                          bgStyle = 'bg-red-50 border-red-300 text-red-950';
+                          labelStyle = 'bg-red-650 border-red-650 text-white';
+                        }
+
+                        return (
+                          <div
+                            key={opt.label}
+                            className={`px-4 py-2.5 rounded-xl border flex items-center space-x-2.5 ${bgStyle}`}
+                          >
+                            <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] border ${labelStyle}`}>
+                              {opt.label}
+                            </span>
+                            <span>{opt.text}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 text-xs">
+                      <div className={`p-3 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                        <span className="text-[10px] text-slate-500 font-bold uppercase block">Student Selected Answer</span>
+                        <span className={`font-bold text-sm block mt-0.5 ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
+                          {formatExamAnswerText(q, studentAns)}
+                        </span>
+                      </div>
+                      <div className="p-3 rounded-xl bg-emerald-100/60 border border-emerald-300">
+                        <span className="text-[10px] text-emerald-900 font-bold uppercase block">✓ Official Correct Answer Key</span>
+                        <span className="font-bold text-sm text-emerald-950 block mt-0.5">
+                          {formatExamAnswerText(q, correctAns)}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  /* Non-MCQ Structured / Written / Calculation / Tabular Answer Display */
+                  <div className="space-y-2.5 pt-1">
+                    <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
+                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">
+                        Candidate Submitted Answer / Workings:
+                      </span>
+                      <p className="text-slate-850 font-medium whitespace-pre-wrap leading-relaxed text-xs">
+                        {studentAns ? String(studentAns) : <span className="italic text-slate-400">(No written answer provided)</span>}
+                      </p>
+                    </div>
+
+                    {q.guidelines && (
+                      <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl text-purple-950 text-xs">
+                        <span className="font-extrabold uppercase text-[10px] block text-purple-800 tracking-wider">
+                          Official Marking Scheme &amp; Rubric:
+                        </span>
+                        <p className="mt-0.5 text-[11px] leading-relaxed">{q.guidelines}</p>
+                      </div>
+                    )}
                   </div>
-                </div>
+                )}
               </div>
             );
           })}
@@ -335,6 +462,14 @@ export default function ExamResultsPage() {
           Return to Exams Portal
         </button>
       </div>
+
+      {/* Diagram Lightbox Modal */}
+      <ImageLightboxModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        src={lightboxImage?.src}
+        caption={lightboxImage?.caption}
+      />
 
     </div>
   );

@@ -2,15 +2,20 @@
 
 import { useState, useEffect, Fragment } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
 import { api, getApiBaseUrl, downloadProtectedFile, formatUgandanTime, getUgandanISOString, toUgandanDatetimeLocal, getUgandanNowDatetimeLocal } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
+import AlertBanner from '@/components/AlertBanner';
+import ImageLightboxModal from '@/components/ImageLightboxModal';
+import QuestionTableViewer from '@/components/QuestionTableViewer';
 
 export default function ExamsPage() {
   const { user } = useAuth();
   const router = useRouter();
+  const { success: showToastSuccess, error: showToastError, warning: showToastWarning, info: showToastInfo } = useToast();
   const [exams, setExams] = useState([]);
   const [courses, setCourses] = useState([]);
   const [courseUnits, setCourseUnits] = useState([]);
@@ -23,6 +28,7 @@ export default function ExamsPage() {
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
   const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   // Universal Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState({
@@ -279,6 +285,24 @@ export default function ExamsPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Auto Flash Toasts for all operations across the platform
+  useEffect(() => {
+    if (successMsg) {
+      showToastSuccess(successMsg, 'Operation Succeeded');
+    }
+  }, [successMsg]);
+
+  useEffect(() => {
+    if (errorMsg) {
+      const isCrit = errorMsg.toLowerCase().includes('denied') || errorMsg.toLowerCase().includes('fail') || errorMsg.toLowerCase().includes('clearance') || errorMsg.toLowerCase().includes('500') || errorMsg.toLowerCase().includes('blocked');
+      if (isCrit) {
+        showToastError(errorMsg, 'Error');
+      } else {
+        showToastWarning(errorMsg, 'Notice');
+      }
+    }
+  }, [errorMsg]);
 
   // Scorecard Preview & Full Exam Building Studio Modal State
   const [examScorecardPreviewData, setExamScorecardPreviewData] = useState(null);
@@ -1439,6 +1463,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
     a.click();
     document.body.removeChild(a);
     window.URL.revokeObjectURL(url);
+    showToastSuccess('CIU Question Paper Template (.TXT) downloaded with sample tables, formulas, and diagrams.', 'Template Downloaded');
   };
 
   const handleSelectExamForQuestions = async (exam) => {
@@ -1958,15 +1983,21 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
       </div>
 
       {errorMsg && (
-        <div className="p-3 bg-red-50 border-l-4 border-red-500 rounded text-red-700 text-xs font-semibold animate-slide-up">
-          {errorMsg}
-        </div>
+        <AlertBanner
+          type={errorMsg.toLowerCase().includes('denied') || errorMsg.toLowerCase().includes('fail') || errorMsg.toLowerCase().includes('clearance') || errorMsg.toLowerCase().includes('500') || errorMsg.toLowerCase().includes('blocked') ? 'critical' : 'warning'}
+          title="Attention / Action Notice"
+          message={errorMsg}
+          onClose={() => setErrorMsg('')}
+        />
       )}
 
       {successMsg && (
-        <div className="p-3 bg-emerald-50 border-l-4 border-brand-emerald rounded text-brand-medium text-xs font-semibold animate-slide-up">
-          {successMsg}
-        </div>
+        <AlertBanner
+          type="success"
+          title="Operation Completed"
+          message={successMsg}
+          onClose={() => setSuccessMsg('')}
+        />
       )}
 
       {/* Navigation Tabs & Faculty Filter Toolbar */}
@@ -6186,14 +6217,23 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                                   </div>
                                 )}
 
-                                {/* Uploaded Question Image / Diagram */}
+                                {/* Uploaded Question Image / Diagram with Lightbox Preview */}
                                 {q.image_data && (
-                                  <div className="p-3 bg-white border border-slate-200 rounded-xl text-center space-y-1">
-                                    <img
-                                      src={q.image_data}
-                                      alt={q.image_caption || 'Question diagram'}
-                                      className="max-h-64 mx-auto rounded-lg object-contain"
-                                    />
+                                  <div className="p-3 bg-white border border-slate-200 rounded-xl text-center space-y-1 group">
+                                    <div
+                                      className="relative inline-block cursor-pointer"
+                                      onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                                      title="Click to view full size diagram"
+                                    >
+                                      <img
+                                        src={q.image_data}
+                                        alt={q.image_caption || 'Question diagram'}
+                                        className="max-h-64 mx-auto rounded-lg object-contain hover:brightness-95 transition"
+                                      />
+                                      <div className="absolute bottom-1 right-1 px-2 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9.5px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                        🔍 Enlarge
+                                      </div>
+                                    </div>
                                     {q.image_caption && (
                                       <p className="text-[11px] font-bold text-slate-600 italic">{q.image_caption}</p>
                                     )}
@@ -6201,35 +6241,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                                 )}
 
                                 {/* Question Tabular Data */}
-                                {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
-                                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                                    {q.table_data.title && (
-                                      <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
-                                        📊 {q.table_data.title}
-                                      </div>
-                                    )}
-                                    <div className="overflow-x-auto">
-                                      <table className="w-full text-left text-xs border-collapse">
-                                        <thead>
-                                          <tr className="bg-slate-100 border-b border-slate-200">
-                                            {q.table_data.headers.map((h, hi) => (
-                                              <th key={hi} className="px-3 py-2 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
-                                            ))}
-                                          </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-slate-100">
-                                          {(q.table_data.rows || []).map((r, ri) => (
-                                            <tr key={ri} className="hover:bg-slate-50">
-                                              {r.map((c, ci) => (
-                                                <td key={ci} className="px-3 py-1.5 border-r border-slate-100 text-slate-700 font-medium">{c}</td>
-                                              ))}
-                                            </tr>
-                                          ))}
-                                        </tbody>
-                                      </table>
-                                    </div>
-                                  </div>
-                                )}
+                                <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
 
                                 {/* Sub-parts Display (a, b, c...) */}
                                 {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
@@ -7351,6 +7363,14 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
         paperId={selectedScorecardAttempt?.paperId}
         type="exam"
         candidateName={selectedScorecardAttempt?.candidateName}
+      />
+
+      {/* Lightbox Modal for Question Diagrams */}
+      <ImageLightboxModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        src={lightboxImage?.src}
+        caption={lightboxImage?.caption}
       />
 
     </div>

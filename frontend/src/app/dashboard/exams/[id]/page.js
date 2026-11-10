@@ -3,13 +3,18 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
+import { useToast } from '@/context/ToastContext';
 import { api } from '@/lib/api';
 import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
+import AlertBanner from '@/components/AlertBanner';
+import ImageLightboxModal from '@/components/ImageLightboxModal';
+import QuestionTableViewer from '@/components/QuestionTableViewer';
 
 export default function TakeExamPage() {
   const { id: examId } = useParams();
   const { user } = useAuth();
   const router = useRouter();
+  const { success: showToastSuccess, error: showToastError, warning: showToastWarning } = useToast();
 
   const [exam, setExam] = useState(null);
   const [questions, setQuestions] = useState([]);
@@ -17,6 +22,7 @@ export default function TakeExamPage() {
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   // Wizard state
   const [currentIdx, setCurrentIdx] = useState(0);
@@ -473,6 +479,7 @@ export default function TakeExamPage() {
         localStorage.removeItem(`ciu_exam_draft_${examId}_${user?.id}`);
       } catch (_) {}
 
+      showToastSuccess('Exam paper submitted successfully! Redirecting to results...', 'Submission Complete');
       setTimeout(() => {
         router.push(`/dashboard/exams/${examId}/results?attemptId=${attId}`);
       }, 700);
@@ -482,7 +489,9 @@ export default function TakeExamPage() {
       setSuccessMsg('');
       setSubmissionFailed(true);
       autoSubmittedRef.current = false; // Allow retry!
-      setErrorMsg(err.message || '⚠️ Network interruption during submission. Your answers are safely backed up in local browser memory. Please check your connection and click "Retry Submission".');
+      const errTxt = err.message || '⚠️ Network interruption during submission. Your answers are safely backed up in local browser memory. Please check your connection and click "Retry Submission".';
+      setErrorMsg(errTxt);
+      showToastError(errTxt, 'Submission Error');
     }
   };
 
@@ -497,9 +506,32 @@ export default function TakeExamPage() {
   }
 
   if (errorMsg) {
+    const isClearanceBlock = errorMsg.toLowerCase().includes('clearance') || errorMsg.toLowerCase().includes('tuition');
     return (
-      <div className="p-6 bg-red-50 border border-red-200 text-red-700 text-sm font-semibold rounded-xl">
-        {errorMsg}
+      <div className="max-w-xl mx-auto py-12 px-4 space-y-4">
+        <AlertBanner
+          type="critical"
+          title={isClearanceBlock ? "Tuition Clearance Requirement" : "Examination Access Blocked"}
+          message={errorMsg}
+          action={
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                onClick={() => router.push('/dashboard/exams')}
+                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+              >
+                ← Return to Examinations
+              </button>
+              {isClearanceBlock && (
+                <button
+                  onClick={() => router.push('/dashboard/reports')}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
+                >
+                  View Clearance Ledger
+                </button>
+              )}
+            </div>
+          }
+        />
       </div>
     );
   }
@@ -803,50 +835,35 @@ export default function TakeExamPage() {
                 </div>
               )}
 
-              {/* Uploaded Question Diagram / Image */}
+              {/* Uploaded Question Diagram / Image with Lightbox Zoom */}
               {currentQ.image_data && (
-                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-2">
-                  <img
-                    src={currentQ.image_data}
-                    alt={currentQ.image_caption || 'Question diagram'}
-                    className="max-h-80 mx-auto rounded-xl object-contain border border-slate-200 bg-white p-1"
-                  />
+                <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-center space-y-2 group">
+                  <div
+                    className="relative inline-block cursor-pointer"
+                    onClick={() => setLightboxImage({ src: currentQ.image_data, caption: currentQ.image_caption || 'Question diagram' })}
+                    title="Click to expand diagram in high-resolution lightbox"
+                  >
+                    <img
+                      src={currentQ.image_data}
+                      alt={currentQ.image_caption || 'Question diagram'}
+                      className="max-h-80 mx-auto rounded-xl object-contain border border-slate-200 bg-white p-1 hover:brightness-95 transition"
+                    />
+                    <div className="absolute bottom-2 right-2 px-2.5 py-1 bg-black/75 hover:bg-black/90 text-white text-[10px] font-extrabold rounded-lg backdrop-blur-xs flex items-center gap-1 shadow-md">
+                      🔍 Click to Enlarge Diagram
+                    </div>
+                  </div>
                   {currentQ.image_caption && (
                     <p className="text-xs font-bold text-slate-600 italic">{currentQ.image_caption}</p>
                   )}
                 </div>
               )}
 
-              {/* Question Tabular Data / Schedule */}
-              {currentQ.table_data && Array.isArray(currentQ.table_data.headers) && currentQ.table_data.headers.length > 0 && (
-                <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
-                  {currentQ.table_data.title && (
-                    <div className="bg-amber-50 px-4 py-2 border-b border-amber-200 font-extrabold text-xs text-amber-950">
-                      📊 {currentQ.table_data.title}
-                    </div>
-                  )}
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 border-b border-slate-200">
-                          {currentQ.table_data.headers.map((h, hi) => (
-                            <th key={hi} className="px-3 py-2 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {(currentQ.table_data.rows || []).map((r, ri) => (
-                          <tr key={ri} className="hover:bg-slate-50">
-                            {r.map((c, ci) => (
-                              <td key={ci} className="px-3 py-1.5 border-r border-slate-100 text-slate-700 font-medium">{c}</td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
+              {/* Question Tabular Data / Schedule (Structured or Markdown) */}
+              <QuestionTableViewer
+                tableData={currentQ.table_data}
+                rawText={currentQ.question_text}
+                title={currentQ.table_data?.title || (currentQ.question_type === 'tabular' ? 'Question Tabular Schedule' : null)}
+              />
 
               {/* Sub-parts Breakdown (a, b, c...) */}
               {Array.isArray(currentQ.sub_parts) && currentQ.sub_parts.length > 0 && (
@@ -1327,6 +1344,14 @@ export default function TakeExamPage() {
           </div>
         </div>
       )}
+
+      {/* Diagram Lightbox Preview Modal */}
+      <ImageLightboxModal
+        isOpen={Boolean(lightboxImage)}
+        onClose={() => setLightboxImage(null)}
+        src={lightboxImage?.src}
+        caption={lightboxImage?.caption}
+      />
 
     </div>
   );

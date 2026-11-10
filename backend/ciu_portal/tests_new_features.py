@@ -692,8 +692,89 @@ def test_all():
     assert 'course_test_analytics' in resp_custom_rep.data or 'total_students' in resp_custom_rep.data
     print("✓ Customizable academic reports summary responds cleanly to semester and academic year filters.")
 
+    # 16. Testing Tables & Images Handling in .TXT Uploads, Companion Images & Template Download
+    print("\n--- 16. Testing Tables & Images Handling in .TXT Uploads & Template Download ---")
+    from ciu_portal.views import parse_rich_exam_txt
+    from django.core.files.uploadedfile import SimpleUploadedFile
+
+    rich_test_txt = """SECTION A: CLINICAL DATA & IMAGES (20 MARKS)
+Q1. [TYPE: mcq] [MARKS: 5] [IMAGE: chest_xray.png] [IMAGE_CAPTION: Fig 1.2: Normal Chest Radiograph] Identify the anatomical structure labeled with the white pointer.
+A. Right Ventricle
+B. Left Atrium
+C. Aortic Knob
+D. Pulmonary Trunk
+ANSWER: C
+
+Q2. [TYPE: tabular] [MARKS: 15]
+TABLE_TITLE: Hemodynamic Parameters Pre and Post Intervention
+| Parameter | Baseline Value | Post-Treatment | Reference Normal |
+| Systolic BP (mmHg) | 165 | 125 | 110 - 130 |
+| Diastolic BP (mmHg) | 100 | 78 | 70 - 85 |
+| Heart Rate (bpm) | 94 | 72 | 60 - 100 |
+(a) Calculate the percentage change in Mean Arterial Pressure (MAP). [8 marks]
+(b) Evaluate the clinical efficacy based on reference ranges. [7 marks]
+MARKING GUIDE: Baseline MAP = 121.7 mmHg, Post MAP = 93.7 mmHg. 23% reduction.
+"""
+    # 16a. Test rich txt parser with companion image resolution
+    parsed_rich = parse_rich_exam_txt(rich_test_txt, image_map={'chest_xray.png': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='})
+    assert len(parsed_rich['questions']) == 2
+    q1_parsed = parsed_rich['questions'][0]
+    assert q1_parsed['question_type'] == 'mcq'
+    assert q1_parsed['points'] == 5.0
+    assert q1_parsed['image_data'].startswith('data:image/png;base64,')
+    assert q1_parsed['image_caption'] == 'Fig 1.2: Normal Chest Radiograph'
+
+    q2_parsed = parsed_rich['questions'][1]
+    assert q2_parsed['question_type'] == 'tabular'
+    assert q2_parsed['table_data']['title'] == 'Hemodynamic Parameters Pre and Post Intervention'
+    assert len(q2_parsed['table_data']['headers']) == 4
+    assert len(q2_parsed['table_data']['rows']) == 3
+    assert len(q2_parsed['sub_parts']) == 2
+    print("✓ Parser correctly extracts bracketed [IMAGE: ...] and [IMAGE_CAPTION: ...] with companion image mapping.")
+    print("✓ Parser correctly extracts markdown pipe tables into structured table_data.")
+
+    # 16b. Test multipart companion images upload via import_txt_questions endpoint
+    sample_img_file = SimpleUploadedFile(
+        "companion_diagram.png",
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82",
+        content_type="image/png"
+    )
+    sample_txt_file = SimpleUploadedFile(
+        "exam_paper.txt",
+        b"""SECTION B: PRACTICAL BIOSTATISTICS
+Q1. [TYPE: calculation] [MARKS: 10] [IMAGE: companion_diagram.png] Refer to the diagram below.
+TABLE_TITLE: Cohort Summary
+| Group | N | Success |
+| A | 50 | 40 |
+| B | 50 | 25 |
+(a) Compute the relative risk. [5 marks]
+(b) Comment on clinical significance. [5 marks]
+""".strip(),
+        content_type="text/plain"
+    )
+
+    import_txt_view = ExamViewSet.as_view({'post': 'import_txt_questions'})
+    req_multipart = factory.post(
+        f'/exams/{tt_exam.id}/import_txt_questions/',
+        {'txt_file': sample_txt_file, 'images': sample_img_file},
+        format='multipart'
+    )
+    # tt_exam was dean approved earlier in test 12, so set is_approved_by_dean to False to test lecturer import
+    tt_exam.is_approved_by_dean = False
+    tt_exam.save(update_fields=['is_approved_by_dean'])
+    force_authenticate(req_multipart, user=lecturer)
+    resp_multipart = import_txt_view(req_multipart, pk=tt_exam.id)
+    assert resp_multipart.status_code == 200, f"import_txt_questions failed: {resp_multipart.data}"
+    assert resp_multipart.data['questions_imported'] == 1
+    new_q = Question.objects.filter(exam=tt_exam, question_text__contains="Refer to the diagram below").first()
+    assert new_q is not None
+    assert new_q.image_data.startswith('data:image/png;base64,')
+    assert new_q.table_data['title'] == 'Cohort Summary'
+    assert len(new_q.table_data['rows']) == 2
+    print("✓ Multipart companion image files are decoded and matched automatically into question image_data.")
+
     print("\n==================================================")
-    print("✅ ALL 15 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 16 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":

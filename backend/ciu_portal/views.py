@@ -3680,15 +3680,15 @@ def parse_rich_exam_txt(raw_text, image_map=None):
     answer_re = re.compile(r'^(?:ANSWER|Ans|Correct\s+Answer)\s*:\s*([A-Da-d])', re.IGNORECASE)
     subpart_re = re.compile(r'^\(([a-z]|[ivx]+)\)\s+(.*)$', re.IGNORECASE)
 
-    type_line_re = re.compile(r'^(?:TYPE|QUESTION_TYPE)\s*:\s*([a-zA-Z_\s/&-]+)$', re.IGNORECASE)
-    marks_line_re = re.compile(r'^(?:MARKS|POINTS|SCORE)\s*:\s*(\d+(?:\.\d+)?)', re.IGNORECASE)
-    formula_line_re = re.compile(r'^(?:FORMULA|GIVEN|PARAMETERS|\[Formula\s*/\s*Reference\])\s*:\s*(.*)$', re.IGNORECASE)
-    image_line_re = re.compile(r'^(?:IMAGE|DIAGRAM|FIGURE|IMAGE_DATA)\s*:\s*(.*)$', re.IGNORECASE)
-    caption_line_re = re.compile(r'^(?:IMAGE_CAPTION|CAPTION|FIGURE_CAPTION)\s*:\s*(.*)$', re.IGNORECASE)
-    table_title_re = re.compile(r'^(?:TABLE_TITLE|TABLE)\s*:\s*(.*)$', re.IGNORECASE)
-    guidelines_re = re.compile(r'^(?:MARKING\s+GUIDE|MARKING\s+SCHEME|GUIDELINES|RUBRIC|EXPECTED\s+ANSWER)\s*:\s*(.*)$', re.IGNORECASE)
-    allow_calc_re = re.compile(r'^ALLOW_STUDENT_CALCULATION\s*:\s*(YES|TRUE|1|NO|FALSE|0)$', re.IGNORECASE)
-    allow_table_re = re.compile(r'^ALLOW_STUDENT_TABLE\s*:\s*(YES|TRUE|1|NO|FALSE|0)$', re.IGNORECASE)
+    type_line_re = re.compile(r'^(?:\[\s*)?(?:TYPE|QUESTION_TYPE)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    marks_line_re = re.compile(r'^(?:\[\s*)?(?:MARKS|POINTS|SCORE)\s*:\s*(\d+(?:\.\d+)?)(?:\s*(?:Marks?|Pts?|Points?))?(?:\s*\])?$', re.IGNORECASE)
+    formula_line_re = re.compile(r'^(?:\[\s*)?(?:FORMULA|GIVEN|PARAMETERS|Formula\s*/\s*Reference)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    image_line_re = re.compile(r'^(?:\[\s*)?(?:IMAGE|DIAGRAM|FIGURE|IMAGE_DATA)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    caption_line_re = re.compile(r'^(?:\[\s*)?(?:IMAGE_CAPTION|CAPTION|FIGURE_CAPTION)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    table_title_re = re.compile(r'^(?:\[\s*)?(?:TABLE_TITLE|TABLE)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    guidelines_re = re.compile(r'^(?:\[\s*)?(?:MARKING\s+GUIDE|MARKING\s+SCHEME|GUIDELINES|RUBRIC|EXPECTED\s+ANSWER)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
+    allow_calc_re = re.compile(r'^(?:\[\s*)?ALLOW_STUDENT_CALCULATION\s*:\s*(YES|TRUE|1|NO|FALSE|0)(?:\s*\])?$', re.IGNORECASE)
+    allow_table_re = re.compile(r'^(?:\[\s*)?ALLOW_STUDENT_TABLE\s*:\s*(YES|TRUE|1|NO|FALSE|0)(?:\s*\])?$', re.IGNORECASE)
 
     def normalize_q_type(raw_t):
         t = (raw_t or '').strip().lower()
@@ -3721,6 +3721,35 @@ def parse_rich_exam_txt(raw_text, image_map=None):
             q_dict['points_explicit'] = True
             cleaned = (cleaned[:m_marks.start()] + cleaned[m_marks.end():]).strip()
 
+        # Extract [IMAGE: xxx]
+        m_img = re.search(r'\[\s*(?:IMAGE|DIAGRAM|FIGURE)\s*:\s*([^\]]+)\]', cleaned, re.IGNORECASE)
+        if m_img:
+            q_dict['image_data'] = m_img.group(1).strip()
+            cleaned = (cleaned[:m_img.start()] + cleaned[m_img.end():]).strip()
+
+        # Extract [IMAGE_CAPTION: xxx]
+        m_cap = re.search(r'\[\s*(?:IMAGE_CAPTION|CAPTION)\s*:\s*([^\]]+)\]', cleaned, re.IGNORECASE)
+        if m_cap:
+            q_dict['image_caption'] = m_cap.group(1).strip()
+            cleaned = (cleaned[:m_cap.start()] + cleaned[m_cap.end():]).strip()
+
+        # Extract [FORMULA: xxx]
+        m_form = re.search(r'\[\s*(?:FORMULA|GIVEN)\s*:\s*([^\]]+)\]', cleaned, re.IGNORECASE)
+        if m_form:
+            f_val = m_form.group(1).strip()
+            q_dict['formula_data'] = (q_dict['formula_data'] + '\n' + f_val).strip() if q_dict['formula_data'] else f_val
+            cleaned = (cleaned[:m_form.start()] + cleaned[m_form.end():]).strip()
+
+        # Extract [TABLE_TITLE: xxx]
+        m_tbl = re.search(r'\[\s*(?:TABLE_TITLE|TABLE)\s*:\s*([^\]]+)\]', cleaned, re.IGNORECASE)
+        if m_tbl:
+            t_title = m_tbl.group(1).strip()
+            if not q_dict.get('table_data'):
+                q_dict['table_data'] = {'title': t_title, 'headers': [], 'rows': []}
+            else:
+                q_dict['table_data']['title'] = t_title
+            cleaned = (cleaned[:m_tbl.start()] + cleaned[m_tbl.end():]).strip()
+
         # Extract trailing (Calculation & Formula): or (Structured / Essay): from export_txt format
         m_export_type = re.search(r'\((Multiple Choice|Structured[^)]*|Calculation[^)]*|Tabular[^)]*|Fill[^)]*)\)\s*:?\s*$', cleaned, re.IGNORECASE)
         if m_export_type:
@@ -3752,9 +3781,12 @@ def parse_rich_exam_txt(raw_text, image_map=None):
     def flush_current_question():
         nonlocal curr_q, state
         if not curr_q['question_text'].strip():
-            curr_q = make_empty_q(current_section)
-            state = 'text'
-            return
+            if curr_q['table_data'] or curr_q['sub_parts'] or curr_q['formula_data'] or curr_q['image_data']:
+                curr_q['question_text'] = (curr_q['table_data'].get('title') if curr_q['table_data'] and curr_q['table_data'].get('title') else '') or "Refer to the accompanying table, diagram, and sub-parts to answer the question:"
+            else:
+                curr_q = make_empty_q(current_section)
+                state = 'text'
+                return
 
         has_mcq_opts = bool(curr_q['option_a'].strip() and curr_q['option_b'].strip())
         if not curr_q['question_type']:
@@ -4693,14 +4725,21 @@ class ExamViewSet(viewsets.ModelViewSet):
                 except Exception:
                     pass
         if hasattr(request, 'FILES'):
-            for f in request.FILES.getlist('images'):
-                try:
-                    mime, _ = mimetypes.guess_type(f.name)
-                    mime = mime or getattr(f, 'content_type', None) or 'image/png'
-                    b64 = base64.b64encode(f.read()).decode('ascii')
-                    image_map[f.name] = f"data:{mime};base64,{b64}"
-                except Exception:
-                    pass
+            for key in request.FILES:
+                for f in request.FILES.getlist(key):
+                    fname = f.name or ''
+                    if fname.lower().endswith('.txt'):
+                        continue
+                    try:
+                        mime, _ = mimetypes.guess_type(fname)
+                        mime = mime or getattr(f, 'content_type', None) or 'image/png'
+                        b64 = base64.b64encode(f.read()).decode('ascii')
+                        data_uri = f"data:{mime};base64,{b64}"
+                        image_map[fname] = data_uri
+                        base = fname.split('/')[-1].split('\\')[-1]
+                        image_map[base] = data_uri
+                    except Exception:
+                        pass
         return image_map
 
     @action(detail=False, methods=['get'], permission_classes=[permissions.AllowAny])
