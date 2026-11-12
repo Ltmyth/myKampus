@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, Fragment } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { api, getApiBaseUrl, formatUgandanTime } from '@/lib/api';
 import Link from 'next/link';
@@ -1451,7 +1451,7 @@ export default function ReportsDashboardPage() {
                         .map(c => {
                           const isExpanded = Boolean(expandedCourses[c.course_id]);
                           return (
-                            <div key={`frag-${c.course_id}`} style={{ display: 'contents' }}>
+                            <Fragment key={`frag-${c.course_id}`}>
                               <tr className="hover:bg-slate-50 transition-all">
                                 <td className="px-4 py-3.5 font-bold text-slate-900">
                                   <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-50 text-emerald-800 border border-emerald-200 mr-2">
@@ -1533,7 +1533,7 @@ export default function ReportsDashboardPage() {
                                   </td>
                                 </tr>
                               )}
-                            </div>
+                            </Fragment>
                           );
                         })}
                     </tbody>
@@ -2147,7 +2147,7 @@ export default function ReportsDashboardPage() {
                           const courseBreakdown = lec.course_breakdown || lec.course_performance || [];
                           const overallRate = lec.overall_pass_rate ?? 0;
                           return (
-                            <React.Fragment key={lec.id}>
+                            <Fragment key={lec.id}>
                               <tr className={`hover:bg-slate-50/80 transition ${isExpanded ? 'bg-slate-50/50' : ''}`}>
                                 <td className="py-3 px-4 font-bold text-slate-900">
                                   <span className="block">{lec.name}</span>
@@ -2367,7 +2367,7 @@ export default function ReportsDashboardPage() {
                                   </td>
                                 </tr>
                               )}
-                            </React.Fragment>
+                            </Fragment>
                           );
                         })
                       )}
