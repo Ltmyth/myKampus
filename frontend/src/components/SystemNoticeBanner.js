@@ -128,7 +128,7 @@ export default function SystemNoticeBanner({ variant = 'login' }) {
             </p>
 
             {notice.updated_at && (
-              <p className="text-[10px] text-white/50 mt-2 font-mono">
+              <p className="text-[10px] text-white/50 mt-2 font-mono" suppressHydrationWarning>
                 Notice updated: {new Date(notice.updated_at).toLocaleString('en-UG', { timeZone: 'Africa/Kampala' })} EAT
               </p>
             )}

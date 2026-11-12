@@ -11,6 +11,7 @@ export default function SystemTimeSyncPage() {
   const { success: showToastSuccess, warning: showToastWarning, error: showToastError } = useToast();
 
   // Clocks state
+  const [mounted, setMounted] = useState(false);
   const [localDate, setLocalDate] = useState(new Date());
   const [serverDate, setServerDate] = useState(null);
   const [clockSkewMs, setClockSkewMs] = useState(0); // clientNow + clockSkewMs = serverNow
@@ -24,6 +25,11 @@ export default function SystemTimeSyncPage() {
   // Assessment time conflict simulator state
   const [simExamTimeEAT, setSimExamTimeEAT] = useState('09:00');
   const [simExamDurationMins, setSimExamDurationMins] = useState(180);
+
+  // Mount safety
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Auto-detect user OS on client
   useEffect(() => {
@@ -291,14 +297,14 @@ export default function SystemTimeSyncPage() {
           </div>
 
           <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-900 tracking-tight">
-              {formatTimeDigits(localDate)}
+            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-900 tracking-tight" suppressHydrationWarning>
+              {mounted ? formatTimeDigits(localDate) : '--:--:--'}
             </div>
-            <p className="text-xs font-bold text-slate-600 truncate" title={localTz}>
-              📍 {localTz}
+            <p className="text-xs font-bold text-slate-600 truncate" title={localTz} suppressHydrationWarning>
+              📍 {mounted ? localTz : 'Detecting...'}
             </p>
-            <p className="text-[11px] text-slate-400 font-medium">
-              {formatDateString(localDate)}
+            <p className="text-[11px] text-slate-400 font-medium" suppressHydrationWarning>
+              {mounted ? formatDateString(localDate) : '------'}
             </p>
           </div>
 
@@ -315,20 +321,20 @@ export default function SystemTimeSyncPage() {
               <span>🖥️</span>
               <span>2. Server Time (Backend Host)</span>
             </span>
-            <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded border border-emerald-200">
+            <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded border border-emerald-200" suppressHydrationWarning>
               {serverData?.server_host_offset || '+03:00'}
             </span>
           </div>
 
           <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-850 tracking-tight">
-              {serverDate ? formatTimeDigits(serverDate) : formatTimeDigits(localDate)}
+            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-850 tracking-tight" suppressHydrationWarning>
+              {mounted ? (serverDate ? formatTimeDigits(serverDate) : formatTimeDigits(localDate)) : '--:--:--'}
             </div>
-            <p className="text-xs font-bold text-slate-600 truncate" title={serverData?.server_host_timezone || 'CIU Server Host'}>
+            <p className="text-xs font-bold text-slate-600 truncate" title={serverData?.server_host_timezone || 'CIU Server Host'} suppressHydrationWarning>
               ⚙️ {serverData?.server_host_timezone || 'CIU Cloud Backend (Ubuntu / Host)'}
             </p>
-            <p className="text-[11px] text-slate-400 font-medium">
-              {serverDate ? formatDateString(serverDate) : formatDateString(localDate)}
+            <p className="text-[11px] text-slate-400 font-medium" suppressHydrationWarning>
+              {mounted ? (serverDate ? formatDateString(serverDate) : formatDateString(localDate)) : '------'}
             </p>
           </div>
 
@@ -356,14 +362,14 @@ export default function SystemTimeSyncPage() {
           </div>
 
           <div className="space-y-1 relative z-10">
-            <div className="text-3xl sm:text-4xl font-mono font-black text-emerald-300 tracking-tight">
-              {serverDate ? formatTimeDigits(serverDate, 'Africa/Kampala') : formatTimeDigits(localDate, 'Africa/Kampala')}
+            <div className="text-3xl sm:text-4xl font-mono font-black text-emerald-300 tracking-tight" suppressHydrationWarning>
+              {mounted ? (serverDate ? formatTimeDigits(serverDate, 'Africa/Kampala') : formatTimeDigits(localDate, 'Africa/Kampala')) : '--:--:--'}
             </div>
             <p className="text-xs font-bold text-emerald-100/90 truncate">
               🏛️ Kampala, Uganda (East Africa Time)
             </p>
-            <p className="text-[11px] text-emerald-200/70 font-medium">
-              {serverDate ? formatDateString(serverDate, 'Africa/Kampala') : formatDateString(localDate, 'Africa/Kampala')}
+            <p className="text-[11px] text-emerald-200/70 font-medium" suppressHydrationWarning>
+              {mounted ? (serverDate ? formatDateString(serverDate, 'Africa/Kampala') : formatDateString(localDate, 'Africa/Kampala')) : '------'}
             </p>
           </div>
 

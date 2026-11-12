@@ -19,6 +19,7 @@ export default function TestPortalPage() {
   const [attempts, setAttempts] = useState([]);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
   const [loading, setLoading] = useState(true);
+  const [mounted, setMounted] = useState(false);
   const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
 
   // Universal Confirmation Modal State
@@ -297,6 +298,7 @@ export default function TestPortalPage() {
   const canBuildTest = ['lecturer', 'admin', 'platform_coordinator'].includes(user?.role) && !['faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
 
   useEffect(() => {
+    setMounted(true);
     loadPortalData();
   }, []);
 
@@ -1817,11 +1819,11 @@ ANSWER: C`;
                               </td>
                               <td className="px-3 py-3 text-[11px]">
                                 <div className="space-y-1">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300" suppressHydrationWarning>
                                     🟢 Start: {formatUgandanTime(testItem.scheduled_start)}
                                   </span>
                                   {testItem.due_date && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-red-50 text-red-800 border border-red-300">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-red-50 text-red-800 border border-red-300" suppressHydrationWarning>
                                       🔴 Stop: {formatUgandanTime(testItem.due_date)}
                                     </span>
                                   )}
@@ -2326,11 +2328,11 @@ ANSWER: C`;
                               </td>
                               <td className="px-3 py-3 text-[11px]">
                                 <div className="space-y-1">
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300" suppressHydrationWarning>
                                     🟢 Start: {formatUgandanTime(testItem.scheduled_start)}
                                   </span>
                                   {testItem.due_date && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-red-50 text-red-800 border border-red-300">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[10px] bg-red-50 text-red-800 border border-red-300" suppressHydrationWarning>
                                       🔴 Stop: {formatUgandanTime(testItem.due_date)}
                                     </span>
                                   )}
@@ -2913,10 +2915,11 @@ ANSWER: C`;
                     </label>
                     <input
                       type="datetime-local"
-                      min={getUgandanNowDatetimeLocal()}
+                      min={mounted ? getUgandanNowDatetimeLocal() : undefined}
                       value={scheduledStart}
                       onChange={(e) => setScheduledStart(e.target.value)}
                       className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
+                      suppressHydrationWarning
                     />
                   </div>
                   <div className="p-2 rounded-xl border-2 border-red-400 bg-red-50/30">
@@ -2926,10 +2929,11 @@ ANSWER: C`;
                     </label>
                     <input
                       type="datetime-local"
-                      min={scheduledStart || getUgandanNowDatetimeLocal()}
+                      min={mounted ? (scheduledStart || getUgandanNowDatetimeLocal()) : undefined}
                       value={dueDate}
                       onChange={(e) => setDueDate(e.target.value)}
                       className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
+                      suppressHydrationWarning
                     />
                   </div>
                 </div>
@@ -3545,12 +3549,12 @@ ANSWER: C`;
                                 </span>
                               </td>
                               <td className="px-3 py-3 text-slate-600 font-medium text-[11px] whitespace-nowrap">
-                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px]">
+                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px]" suppressHydrationWarning>
                                   🟢 {formatUgandanTime(att.started_at || att.start_time)}
                                 </span>
                               </td>
                               <td className="px-3 py-3 text-slate-600 font-medium text-[11px] whitespace-nowrap">
-                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px]">
+                                <span className="inline-flex items-center gap-1 font-mono text-[10.5px]" suppressHydrationWarning>
                                   🔴 {att.completed_at || att.submission_time ? formatUgandanTime(att.completed_at || att.submission_time) : <span className="text-amber-600 font-bold">In Progress</span>}
                                 </span>
                               </td>
@@ -3726,10 +3730,11 @@ ANSWER: C`;
                   </label>
                   <input
                     type="datetime-local"
-                    min={getUgandanNowDatetimeLocal()}
+                    min={mounted ? getUgandanNowDatetimeLocal() : undefined}
                     value={editScheduledStart}
                     onChange={(e) => setEditScheduledStart(e.target.value)}
                     className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
+                    suppressHydrationWarning
                   />
                 </div>
                 <div className="p-2 rounded-xl border-2 border-red-400 bg-red-50/30">
@@ -3739,10 +3744,11 @@ ANSWER: C`;
                   </label>
                   <input
                     type="datetime-local"
-                    min={editScheduledStart || getUgandanNowDatetimeLocal()}
+                    min={mounted ? (editScheduledStart || getUgandanNowDatetimeLocal()) : undefined}
                     value={editDueDate}
                     onChange={(e) => setEditDueDate(e.target.value)}
                     className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
+                    suppressHydrationWarning
                   />
                 </div>
               </div>
@@ -4666,13 +4672,13 @@ ANSWER: C`;
                                 {std.status}
                               </span>
                             </td>
-                            <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700">
+                            <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
                               {std.started_at ? formatUgandanTime(std.started_at) : '—'}
                             </td>
-                            <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700">
+                            <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
                               {std.completed_at ? (
                                 <div>
-                                  <span>{formatUgandanTime(std.completed_at)}</span>
+                                  <span suppressHydrationWarning>{formatUgandanTime(std.completed_at)}</span>
                                   <div className="mt-0.5">
                                     {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason, std.completed_at)}
                                   </div>

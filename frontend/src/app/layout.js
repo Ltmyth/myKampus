@@ -13,8 +13,8 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className="h-full antialiased">
-      <body className="min-h-full bg-slate-50 text-slate-900 custom-scrollbar selection:bg-brand-emerald/30 selection:text-brand-dark flex flex-col">
+    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
+      <body className="min-h-full bg-slate-50 text-slate-900 custom-scrollbar selection:bg-brand-emerald/30 selection:text-brand-dark flex flex-col" suppressHydrationWarning>
         <AuthProvider>
           <ToastProvider>
             <NetworkStatusNotifier />

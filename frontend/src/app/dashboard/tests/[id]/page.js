@@ -38,7 +38,7 @@ export default function TestRunnerPage({ params }) {
   const [showSkewWarning, setShowSkewWarning] = useState(false);
 
   // Network & Draft Resilience
-  const [isOffline, setIsOffline] = useState(typeof window !== 'undefined' ? !navigator.onLine : false);
+  const [isOffline, setIsOffline] = useState(false);
   const [submissionFailed, setSubmissionFailed] = useState(false);
 
   const [showConfirmModal, setShowConfirmModal] = useState(false);
@@ -99,6 +99,21 @@ export default function TestRunnerPage({ params }) {
     const interval = setInterval(updateEAT, 1000);
     return () => clearInterval(interval);
   }, [clockSkewMs]);
+
+  // Offline / Online Connectivity Listener
+  useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      setIsOffline(!navigator.onLine);
+    }
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // LocalStorage Auto-Sync Backup on each answer update
   useEffect(() => {

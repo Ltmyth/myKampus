@@ -204,7 +204,7 @@ export default function LoginPage() {
               </button>
             </div>
 
-            <form onSubmit={handleRegisterSubmit} className="space-y-3">
+            <form onSubmit={handleRegisterSubmit} className="space-y-3" suppressHydrationWarning>
               <div>
                 <label className="block text-slate-700 text-xs font-bold uppercase tracking-wider mb-1">Invitation Code</label>
                 <div className="flex space-x-2">

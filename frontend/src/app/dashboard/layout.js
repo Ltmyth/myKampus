@@ -389,7 +389,7 @@ export default function DashboardLayout({ children }) {
               title="Ugandan Standard Time (UTC+3, EAT) - Click to test system time & clock synchronization"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse group-hover:scale-125 transition-transform"></span>
-              <span>🇺🇬 {ugandanTimeStr || 'Kampala EAT'}</span>
+              <span suppressHydrationWarning>🇺🇬 {ugandanTimeStr || 'Kampala EAT'}</span>
             </Link>
 
             <div className="hidden sm:flex items-center space-x-2 text-xs text-slate-500 font-medium bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-100">

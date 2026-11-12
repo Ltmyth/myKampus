@@ -75,7 +75,7 @@ export default function StudentLoginPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} className="space-y-4" suppressHydrationWarning>
               <div>
                 <label className="block text-slate-700 text-xs font-bold uppercase tracking-wider mb-1">
                   Registration Number
@@ -87,6 +87,7 @@ export default function StudentLoginPage() {
                   placeholder="e.g. 2026SOBAT-A001" 
                   className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-brand-light/30 focus:border-brand-light transition-all"
                   required
+                  suppressHydrationWarning
                 />
               </div>
 
@@ -102,6 +103,7 @@ export default function StudentLoginPage() {
                     placeholder="••••••••" 
                     className="w-full px-4 py-2.5 pr-11 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-brand-light/30 focus:border-brand-light transition-all"
                     required
+                    suppressHydrationWarning
                   />
                   <button
                     type="button"

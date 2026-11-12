@@ -42,7 +42,7 @@ export default function TakeExamPage() {
   const [showSkewWarning, setShowSkewWarning] = useState(false);
 
   // Network & Draft Resilience
-  const [isOffline, setIsOffline] = useState(typeof window !== 'undefined' ? !navigator.onLine : false);
+  const [isOffline, setIsOffline] = useState(false);
   const [submissionFailed, setSubmissionFailed] = useState(false);
 
   // Security log warnings
@@ -115,6 +115,9 @@ export default function TakeExamPage() {
 
   // Offline / Online Connectivity Listener
   useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      setIsOffline(!navigator.onLine);
+    }
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
     window.addEventListener('online', handleOnline);
