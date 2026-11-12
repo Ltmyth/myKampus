@@ -364,7 +364,7 @@ def test_all():
     assert tt_exam.is_approved_by_dean is True and tt_exam.approved_by == dean_fst
     print("✓ Author published exam and respective Faculty Dean approved it.")
 
-    # 13. Rich .TXT Question Paper Template Download & Upload (Sections A, B, C, Calc, Images, Tabular Data)
+    # 13. Rich .TXT Question Paper Template Download & Upload (Sections A, B, C, Simplified, No Tables, Clinical MCQs)
     print("\n--- 13. Testing Rich .TXT Question Paper Template & Studio .TXT Upload ---")
     sample_tpl_view = ExamViewSet.as_view({'get': 'sample_txt_template'})
     req_tpl = factory.get('/exams/sample_txt_template/')
@@ -373,7 +373,9 @@ def test_all():
     assert resp_tpl.status_code == 200
     tpl_text = resp_tpl.content.decode('utf-8')
     assert "SECTION A:" in tpl_text and "SECTION B:" in tpl_text and "SECTION C:" in tpl_text
-    assert "FORMULA:" in tpl_text and "TABLE_TITLE:" in tpl_text and "IMAGE:" in tpl_text
+    assert "FORMULA:" in tpl_text and "MARKING GUIDE:" in tpl_text
+    # Verify tables have been simplified and removed from sample template
+    assert "TABLE_TITLE:" not in tpl_text and "| Year |" not in tpl_text
 
     txt_create_view = ExamViewSet.as_view({'post': 'create_from_txt'})
     req_txt_create = factory.post('/exams/create_from_txt/', {
@@ -394,12 +396,35 @@ def test_all():
     sec_b_qs = [q for q in imported_qs if q.section == 'B']
     sec_c_qs = [q for q in imported_qs if q.section == 'C']
     assert len(sec_a_qs) == 3 and all(q.question_type == 'mcq' for q in sec_a_qs)
+    assert ("orient" in sec_a_qs[0].question_text.lower() or "orient" in sec_a_qs[0].option_a.lower() or "patient" in sec_a_qs[0].question_text.lower())
+    assert "consciousness" in sec_a_qs[1].question_text.lower()
+    assert "diplopia" in sec_a_qs[2].question_text.lower()
     assert len(sec_b_qs) == 2 and all(q.question_type == 'calculation' for q in sec_b_qs)
-    assert sec_b_qs[0].formula_data.startswith("NPV =") and sec_b_qs[0].table_data['title'] == "Projected Cash Flow Schedule (2025 - 2027)"
-    assert len(sec_b_qs[0].sub_parts) == 3
-    assert sec_b_qs[1].image_data.startswith("data:image/svg+xml") and sec_b_qs[1].image_caption.startswith("Fig 1.1")
-    assert len(sec_c_qs) == 2 and sec_c_qs[0].question_type == 'tabular' and sec_c_qs[1].question_type == 'structured'
-    print("✓ Rich .TXT Question Paper Template downloaded & imported 7 questions across Sections A, B, C with Calculations, Images, Tables, and Sub-parts.")
+    assert "GCS" in sec_b_qs[0].formula_data or "Glasgow" in sec_b_qs[0].formula_data
+    assert len(sec_b_qs[0].sub_parts) == 2
+    assert len(sec_c_qs) == 2 and all(q.question_type == 'structured' for q in sec_c_qs)
+
+    # Test editing uploaded question to attach table and image
+    q_edit_view = QuestionViewSet.as_view({'patch': 'partial_update'})
+    first_q = sec_b_qs[0]
+    sample_table = {
+        'title': 'Glasgow Coma Scale Sub-Scores',
+        'headers': ['Parameter', 'Assessment', 'Score'],
+        'rows': [['Eye Opening', 'Spontaneous', '4'], ['Verbal', 'Confused', '4'], ['Motor', 'Localizes to Pain', '5']]
+    }
+    req_edit = factory.patch(f'/questions/{first_q.id}/', {
+        'table_data': sample_table,
+        'image_data': 'data:image/svg+xml;utf8,<svg><text>Clinical Diagram</text></svg>',
+        'image_caption': 'Fig 1: Clinical Observation'
+    }, format='json')
+    force_authenticate(req_edit, user=lecturer)
+    resp_edit = q_edit_view(req_edit, pk=first_q.id)
+    assert resp_edit.status_code == 200
+    first_q.refresh_from_db()
+    assert first_q.table_data['title'] == 'Glasgow Coma Scale Sub-Scores'
+    assert first_q.image_caption == 'Fig 1: Clinical Observation'
+    print("✓ Rich .TXT Question Paper Template downloaded & imported 7 questions across Sections A, B, C.")
+    print("✓ Uploaded questions can be edited to attach custom tables and diagrams/images.")
 
     # 14. Testing Setting & Viewing Exams Without Timetabling or Approval (Restricted to Admins & Platform Coordinators)
     print("\n--- 14. Testing Setting & Viewing Exams Without Timetabling or Approval (Admin & Coordinator Exclusive) ---")

@@ -671,18 +671,31 @@ class DashboardOverviewView(APIView):
         recent_class_tt = ClassTimetableSerializer(class_tt_qs.order_by('-id')[:3], many=True).data
         recent_exam_tt = ExamTimetableSerializer(exam_tt_qs.order_by('-id')[:3], many=True).data
 
+        stats_payload = {
+            'courses': courses_count,
+            'courseUnits': course_units_count,
+            'exams': exams_count,
+            'tests': tests_count,
+            'classTimetables': class_tt_count,
+            'examTimetables': exam_tt_count,
+            'users': users_count,
+            'invites': invites_count,
+            'sessions': sessions_count,
+            'enrolled_courses_count': courses_count,
+            'enrolled_course_units_count': course_units_count,
+        }
+        if user.role == 'student':
+            completed_ex = ExamAttempt.objects.filter(student=user, completed_at__isnull=False).count()
+            completed_ts = TestAttempt.objects.filter(student=user, completed_at__isnull=False).count()
+            stats_payload.update({
+                'completed_exams_count': completed_ex,
+                'pending_exams_count': max(0, exams_count - completed_ex),
+                'completed_tests_count': completed_ts,
+                'pending_tests_count': max(0, tests_count - completed_ts),
+            })
+
         return Response({
-            'stats': {
-                'courses': courses_count,
-                'courseUnits': course_units_count,
-                'exams': exams_count,
-                'tests': tests_count,
-                'classTimetables': class_tt_count,
-                'examTimetables': exam_tt_count,
-                'users': users_count,
-                'invites': invites_count,
-                'sessions': sessions_count
-            },
+            'stats': stats_payload,
             'assigned_faculties': user_facs,
             'faculty_stats': faculty_stats,
             'recent_exams': recent_exams,
@@ -3672,7 +3685,7 @@ OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
 INSTRUCTIONS:
 1. Attempt ALL questions in Section A and Section B.
 2. Answer ANY TWO (2) questions from Section C.
-3. Show all mathematical formulas, statistical workings, and schedules clearly.
+3. Show all clinical calculations, formulas, and workings clearly.
 ================================================================================
 
 ================================================================================
@@ -3680,83 +3693,60 @@ SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)
 SECTION INSTRUCTIONS: Attempt ALL questions in this section. Each question carries 2 marks.
 ================================================================================
 
-Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or current date. How should this clinical finding be documented?
+Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or date. How should this be documented?
 A. Alert and oriented ×3
-B. Oriented to person only
-C. Comatose and unresponsive
-D. Delirious with focal deficit
+B. Alert and oriented ×2
+C. Disoriented
+D. Confused
 ANSWER: B
 
-Q2. [TYPE: mcq] [MARKS: 2] In capital budgeting, which decision rule accepts an investment project when its Net Present Value (NPV) is evaluated at the cost of capital?
-A. Accept when NPV is strictly less than zero (NPV < 0)
-B. Accept when NPV is equal to or greater than zero (NPV >= 0)
-C. Accept only when Internal Rate of Return is zero (IRR = 0)
-D. Reject whenever cash inflows exceed initial outlay
-ANSWER: B
+Q2. [TYPE: mcq] [MARKS: 2] A patient opens eyes only when painful stimuli is applied. This level of consciousness is:
+A. Lethargic
+B. Obtunded
+C. Stuporous
+D. Comatose
+ANSWER: C
 
-Q3. [TYPE: mcq] [MARKS: 2] Which epidemiological measure is calculated as (New cases during a specified period ÷ Population at risk at start of period) × 1,000?
-A. Point Prevalence Rate
-B. Cumulative Incidence Rate
-C. Case Fatality Ratio
-D. Crude Mortality Rate
-ANSWER: B
+Q3. [TYPE: mcq] [MARKS: 2] Double vision (diplopia) indicates dysfunction of:
+A. CN I
+B. CN II
+C. CN III, IV, or VI
+D. CN VIII
+ANSWER: C
 
 ================================================================================
-SECTION B: CALCULATIONS, DIAGRAMS & TABULAR DATA (40 MARKS)
-SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas, tables, and intermediate workings.
+SECTION B: CLINICAL CALCULATIONS & SHORT SCENARIOS (40 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas and intermediate calculation workings.
 ================================================================================
 
-Q4. [TYPE: calculation] [MARKS: 20] Kampala Medical Diagnostics Ltd is evaluating the acquisition of an automated hematology analyzer costing UGX 80,000,000. The projected cash flows over 3 years are presented in the schedule below:
-FORMULA: NPV = ∑ [CF_t / (1 + r)^t] - C_0  |  Discount Rate (r) = 10%  |  Profitability Index (PI) = PV of Inflows ÷ Initial Outlay
-TABLE_TITLE: Projected Cash Flow Schedule (2025 - 2027)
-| Year | Cash Inflow (UGX) | Operating Outflow (UGX) | Net Cash Flow (UGX) |
-| 2025 | 55,000,000 | 15,000,000 | ? |
-| 2026 | 65,000,000 | 20,000,000 | ? |
-| 2027 | 70,000,000 | 20,000,000 | ? |
-(a) Complete the schedule to determine the annual Net Cash Flows for 2025, 2026, and 2027. [6 marks]
-(b) Calculate the Net Present Value (NPV) of the equipment at a 10% discount rate. [10 marks]
-(c) Compute the Profitability Index (PI) and advise management on whether to procure the analyzer. [4 marks]
+Q4. [TYPE: calculation] [MARKS: 20] A patient admitted to the trauma unit presents with spontaneous eye opening (Score 4), confused verbal response (Score 4), and localizes to painful stimuli (Score 5).
+FORMULA: Glasgow Coma Scale (GCS) = Eye Opening (E) + Verbal Response (V) + Motor Response (M) | Head Injury Classification: Mild (13-15), Moderate (9-12), Severe (3-8)
+(a) Calculate the total Glasgow Coma Scale (GCS) score for this patient showing the sub-score summation. [10 marks]
+(b) Based on the calculated GCS, classify the severity of head injury and recommend initial monitoring frequency. [10 marks]
 ALLOW_STUDENT_CALCULATION: YES
-ALLOW_STUDENT_TABLE: YES
-MARKING GUIDE: Award 2 marks per year for net cash flows (40M, 45M, 50M); 10 marks for discounted PV and NPV working; 4 marks for PI calculation and decision rule.
+MARKING GUIDE: Award 5 marks for formula; 5 marks for total score (4+4+5 = 13); 5 marks for classification (Mild Traumatic Brain Injury); 5 marks for monitoring protocol (neurological observations every 30 minutes).
 
-Q5. [TYPE: calculation] [MARKS: 20] A district biostatistician conducted a cross-sectional screening study on hypertension and smoking status among 400 adults. Refer to the diagram and contingency table below:
-FORMULA: Odds Ratio (OR) = (a × d) ÷ (b × c)  |  chi^2 = ∑ [(O - E)^2 ÷ E]
-IMAGE: data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180"><rect width="520" height="180" rx="12" fill="%23f8fafc" stroke="%23cbd5e1" stroke-width="2"/><text x="260" y="28" font-family="Arial" font-size="13" font-weight="bold" text-anchor="middle" fill="%230f172a">Fig 1.1: Epidemiological 2x2 Exposure-Outcome Study Design</text><rect x="30" y="55" width="130" height="45" rx="8" fill="%23dbeafe" stroke="%232563eb"/><text x="95" y="82" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%231e3a8a">Population (N = 400)</text><line x1="160" y1="77" x2="210" y2="55" stroke="%23475569" stroke-width="2"/><line x1="160" y1="77" x2="210" y2="125" stroke="%23475569" stroke-width="2"/><rect x="210" y="35" width="135" height="40" rx="8" fill="%23fef3c7" stroke="%23d97706"/><text x="277" y="59" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%2392400e">Smokers (n = 150)</text><rect x="210" y="105" width="135" height="40" rx="8" fill="%23dcfce7" stroke="%2316a34a"/><text x="277" y="129" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%23166534">Non-Smokers (n = 250)</text><rect x="375" y="35" width="120" height="40" rx="8" fill="%23fee2e2" stroke="%23dc2626"/><text x="435" y="59" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23991b1b">Hypertensive: a=60</text><rect x="375" y="105" width="120" height="40" rx="8" fill="%23f1f5f9" stroke="%2364748b"/><text x="435" y="129" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23334155">Hypertensive: c=50</text></svg>
-IMAGE_CAPTION: Fig 1.1: Cohort Distribution of Smoking Exposure and Hypertension Status (N = 400)
-TABLE_TITLE: 2x2 Epidemiological Contingency Table
-| Exposure Status | Hypertensive (Cases) | Normotensive (Controls) | Total |
-| Smokers (Exposed) | a = 60 | b = 90 | 150 |
-| Non-Smokers (Unexposed) | c = 50 | d = 200 | 250 |
-| Total | 110 | 290 | 400 |
-(a) Calculate the prevalence of hypertension among smokers and non-smokers respectively. [6 marks]
-(b) Compute the Odds Ratio (OR) of hypertension associated with smoking. [8 marks]
-(c) Interpret your findings for the District Health Officer. [6 marks]
+Q5. [TYPE: calculation] [MARKS: 20] In a pediatric emergency room, a 4-year-old child weighing 16 kg requires intravenous Ceftriaxone for severe pneumonia. The recommended dose is 75 mg/kg/day administered in two divided doses.
+FORMULA: Daily Dose (mg) = Patient Weight (kg) × Dosage Rate (mg/kg/day) | Single Dose (mg) = Daily Dose ÷ Number of Doses per Day
+(a) Calculate the total daily dosage of Ceftriaxone in milligrams (mg) for this patient. [10 marks]
+(b) Compute the exact dose to be administered every 12 hours. [10 marks]
 ALLOW_STUDENT_CALCULATION: YES
-MARKING GUIDE: Prevalence in smokers = 60/150 (40%), non-smokers = 50/250 (20%). OR = (60*200)/(90*50) = 12000/4500 = 2.67.
+MARKING GUIDE: Award 10 marks for daily dose: 16 kg × 75 mg/kg = 1,200 mg/day; 10 marks for single dose: 1,200 mg ÷ 2 = 600 mg IV every 12 hours.
 
 ================================================================================
-SECTION C: STRUCTURED CASE SCENARIOS & ESSAY QUESTIONS (40 MARKS)
+SECTION C: STRUCTURED CASE SCENARIOS & CLINICAL ESSAYS (40 MARKS)
 SECTION INSTRUCTIONS: Answer ANY TWO (2) questions from this section. Each question carries 20 marks.
 ================================================================================
 
-Q6. [TYPE: tabular] [MARKS: 20] Reconcile the following trial balance extract and prepare the adjusted schedule of Current Assets and Current Liabilities as at 31st December 2026:
-TABLE_TITLE: Trial Balance Extract as at 31st December 2026
-| Account Code | Account Description | Debit (UGX '000) | Credit (UGX '000) |
-| 1010 | Cash and Bank Balances | 42,500 | - |
-| 1020 | Accounts Receivable | 28,000 | - |
-| 2010 | Accounts Payable | - | 19,500 |
-| 2020 | Accrued Utilities | - | 4,500 |
-(a) Construct the classified Statement of Working Capital schedule showing Net Current Assets. [12 marks]
-(b) Calculate the Current Ratio and Quick Acid-Test Ratio, commenting on liquidity. [8 marks]
-ALLOW_STUDENT_TABLE: YES
-ALLOW_STUDENT_CALCULATION: YES
-MARKING GUIDE: Current Assets = 70,500; Current Liabilities = 24,000; Net Working Capital = 46,500; Current Ratio = 2.94 : 1.
+Q6. [TYPE: structured] [MARKS: 20] Describe the systematic Primary Trauma Survey (ABCDE approach) applied during the golden hour of major polytrauma management.
+(a) Explain the key clinical priorities and immediate life-saving interventions for Airway, Breathing, and Circulation. [10 marks]
+(b) Outline the evaluation of Disability (neurological status) and Exposure/Environmental control. [10 marks]
+MARKING GUIDE: Award 3.5 marks each for Airway/C-spine, Breathing/Ventilation, and Circulation/Hemorrhage control (10 marks); 5 marks for Disability assessment using AVPU/GCS and 5 marks for hypothermia prevention/exposure (10 marks).
 
-Q7. [TYPE: structured] [MARKS: 20] Discuss the institutional governance, cybersecurity, and clinical data privacy frameworks required when deploying an Electronic Medical Record (EMR) system across a multi-campus teaching hospital.
-(a) Explain four (4) role-based access control (RBAC) safeguards for protecting patient records. [10 marks]
-(b) Evaluate the disaster recovery and audit logging protocols mandated by national health data regulations. [10 marks]
-MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks) and 5 marks each for disaster recovery and immutable audit trail architecture (10 marks).
+Q7. [TYPE: structured] [MARKS: 20] Discuss institutional clinical governance, infection prevention, and patient consent frameworks required when managing acute healthcare transitions.
+(a) Explain four (4) core principles of informed patient consent in emergency and elective care. [10 marks]
+(b) Evaluate universal standard infection control precautions and personal protective equipment (PPE) protocols in preventing nosocomial transmission. [10 marks]
+MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, disclosure, understanding, and voluntariness (10 marks); 5 marks for 5 moments of hand hygiene and 5 marks for PPE selection and disposal (10 marks).
 """
 
 
@@ -4214,15 +4204,17 @@ class ExamViewSet(viewsets.ModelViewSet):
         without_approval_param = self.request.query_params.get('without_approval') or self.request.query_params.get('unapproved')
 
         is_admin_or_coord = user.role in ['admin', 'platform_coordinator']
+        is_dean = user.role == 'dean'
 
-        # Enforce: ONLY admins and platform coordinators can query or filter exams without timetabling or approval
+        # Enforce: ONLY admins and platform coordinators can query or filter exams without timetabling
         if without_timetabling_param in ['true', '1', 'True'] and not is_admin_or_coord:
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied("Permission Denied: Only System Administrators and Platform Coordinators can view exams without timetabling.")
 
-        if without_approval_param in ['true', '1', 'True'] and not is_admin_or_coord:
+        # ONLY admins, platform coordinators, and faculty deans can query exams without/pending approval
+        if without_approval_param in ['true', '1', 'True'] and not (is_admin_or_coord or is_dean):
             from rest_framework.exceptions import PermissionDenied
-            raise PermissionDenied("Permission Denied: Only System Administrators and Platform Coordinators can view exams without approval.")
+            raise PermissionDenied("Permission Denied: Only System Administrators, Platform Coordinators, and Faculty Deans can view exams without approval.")
 
         if is_admin_or_coord:
             qs = Exam.objects.all().order_by('-created_at')
@@ -4238,6 +4230,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(additional_courses__faculty__in=assigned_facs) |
                 models.Q(additional_course_units__course__faculty__in=assigned_facs)
             ).distinct().order_by('-created_at')
+            if is_dean and without_approval_param in ['true', '1', 'True']:
+                qs = qs.filter(is_published=True, is_approved_by_dean=False)
         elif user.role == 'student':
             student_courses = get_user_scoped_courses(user)
             student_year = getattr(user, 'year_of_study', 1) or 1
@@ -4319,6 +4313,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(due_date__lt=now)
             elif s_clean in ['scheduled', 'upcoming']:
                 qs = qs.filter(scheduled_start__gt=now)
+            elif s_clean in ['pending_approval', 'pending approval', 'pending_dean', 'pending dean', 'pending']:
+                qs = qs.filter(is_published=True, is_approved_by_dean=False)
 
         course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
         if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
@@ -5889,6 +5885,8 @@ class TestViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(due_date__lt=now)
             elif s_clean in ['scheduled', 'upcoming']:
                 qs = qs.filter(scheduled_start__gt=now)
+            elif s_clean in ['pending_approval', 'pending approval', 'pending_dean', 'pending dean', 'pending']:
+                qs = qs.filter(is_published=True, is_approved_by_dean=False)
 
         course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
         if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
@@ -6974,8 +6972,141 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
 import collections
 
+def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_param=None, semester_param=None):
+    """
+    Computes which lecturers have set vs not set tests or exams for their assigned faculties/course units.
+    Accessible to admins, platform coordinators, executives (VC, DVC, Registrar), and Deans.
+    """
+    if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        assigned_facs = get_user_assigned_faculties(user)
+        lecturers = User.objects.filter(role='lecturer').filter(
+            models.Q(faculty__in=assigned_facs) |
+            models.Q(assigned_courses__faculty__in=assigned_facs) |
+            models.Q(assigned_course_units__course__faculty__in=assigned_facs)
+        ).distinct()
+    elif user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc']:
+        lecturers = User.objects.filter(role='lecturer').distinct()
+    elif user.role == 'lecturer':
+        lecturers = User.objects.filter(id=user.id)
+    else:
+        lecturers = User.objects.none()
+
+    if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        f_clean = str(faculty_param).strip()
+        if f_clean.isdigit():
+            lecturers = lecturers.filter(
+                models.Q(faculty_id=int(f_clean)) |
+                models.Q(assigned_courses__faculty_id=int(f_clean)) |
+                models.Q(assigned_course_units__course__faculty_id=int(f_clean))
+            ).distinct()
+        else:
+            lecturers = lecturers.filter(
+                models.Q(faculty__code__iexact=f_clean) |
+                models.Q(assigned_courses__faculty__code__iexact=f_clean) |
+                models.Q(assigned_course_units__course__faculty__code__iexact=f_clean)
+            ).distinct()
+
+    lecturer_data = []
+    both_set_count = 0
+    exam_set_count = 0
+    test_set_count = 0
+    neither_set_count = 0
+
+    for lec in lecturers.select_related('faculty').prefetch_related('assigned_courses', 'assigned_course_units', 'assigned_course_units__course'):
+        lec_fac = lec.faculty.name if lec.faculty else 'Clarke International University'
+        lec_fac_code = lec.faculty.code if lec.faculty else 'CIU'
+        
+        assigned_units = list(lec.assigned_course_units.all())
+        assigned_courses = list(lec.assigned_courses.all())
+        
+        # Exams and tests created by this lecturer
+        exams_qs = Exam.objects.filter(lecturer=lec)
+        tests_qs = Test.objects.filter(lecturer=lec)
+        
+        if academic_year_param and str(academic_year_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            exams_qs = exams_qs.filter(models.Q(academic_year__iexact=academic_year_param) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+            tests_qs = tests_qs.filter(models.Q(academic_year__iexact=academic_year_param) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+        if semester_param and str(semester_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            if str(semester_param).strip().isdigit() and int(semester_param) > 0:
+                s_int = int(semester_param)
+                exams_qs = exams_qs.filter(models.Q(semester=s_int) | models.Q(semester=0))
+                tests_qs = tests_qs.filter(models.Q(semester=s_int) | models.Q(semester=0))
+
+        ex_count = exams_qs.count()
+        ts_count = tests_qs.count()
+        has_exams = ex_count > 0
+        has_tests = ts_count > 0
+        has_both = has_exams and has_tests
+        has_neither = not has_exams and not has_tests
+
+        if has_both:
+            both_set_count += 1
+            status_val = 'BOTH_SET'
+            status_display = 'Compliant (Set Both Exams & Tests)'
+        elif has_exams and not has_tests:
+            exam_set_count += 1
+            status_val = 'EXAM_ONLY'
+            status_display = 'Exams Set Only (Missing Tests)'
+        elif has_tests and not has_exams:
+            test_set_count += 1
+            status_val = 'TEST_ONLY'
+            status_display = 'Tests Set Only (Missing Exams)'
+        else:
+            neither_set_count += 1
+            status_val = 'NEITHER_SET'
+            status_display = 'Pending Setting (Neither Exam Nor Test Set)'
+
+        # Find unit-level gaps
+        exam_unit_ids = set(exams_qs.filter(course_unit__isnull=False).values_list('course_unit_id', flat=True))
+        test_unit_ids = set(tests_qs.filter(course_unit__isnull=False).values_list('course_unit_id', flat=True))
+
+        pending_exam_units = [u.code for u in assigned_units if u.id not in exam_unit_ids]
+        pending_test_units = [u.code for u in assigned_units if u.id not in test_unit_ids]
+
+        lecturer_data.append({
+            'id': lec.id,
+            'name': lec.get_full_name() or lec.username,
+            'username': lec.username,
+            'email': lec.email or 'N/A',
+            'faculty_name': lec_fac,
+            'faculty_code': lec_fac_code,
+            'assigned_courses_count': len(assigned_courses),
+            'assigned_course_units_count': len(assigned_units),
+            'assigned_course_units': [{'id': u.id, 'code': u.code, 'name': u.name, 'course_code': u.course.code if u.course else ''} for u in assigned_units],
+            'exams_set_count': ex_count,
+            'tests_set_count': ts_count,
+            'total_assessments_set': ex_count + ts_count,
+            'has_set_exams': has_exams,
+            'has_set_tests': has_tests,
+            'has_set_both': has_both,
+            'has_set_neither': has_neither,
+            'compliance_status': status_val,
+            'compliance_status_display': status_display,
+            'pending_exam_units': pending_exam_units,
+            'pending_test_units': pending_test_units,
+        })
+
+    total_lecturers = len(lecturers)
+    exam_missing_count = total_lecturers - (both_set_count + exam_set_count)
+    test_missing_count = total_lecturers - (both_set_count + test_set_count)
+    compliance_rate = round((both_set_count / total_lecturers * 100), 1) if total_lecturers > 0 else 0.0
+
+    return {
+        'summary': {
+            'total_lecturers': total_lecturers,
+            'both_set_count': both_set_count,
+            'exam_set_count': both_set_count + exam_set_count,
+            'exam_missing_count': max(0, exam_missing_count),
+            'test_set_count': both_set_count + test_set_count,
+            'test_missing_count': max(0, test_missing_count),
+            'neither_set_count': neither_set_count,
+            'compliance_rate_pct': compliance_rate
+        },
+        'lecturers': lecturer_data
+    }
+
 # Helper function to compute comprehensive academic analytics per course, course unit, and faculty
-def compute_academic_reports_analytics(user, faculty_param=None, course_param=None, semester_param=None, acad_param=None, course_unit_param=None, clearance_param=None, preloaded_exams_data=None, preloaded_tests_data=None):
+def compute_academic_reports_analytics(user, faculty_param=None, course_param=None, semester_param=None, acad_param=None, course_unit_param=None, clearance_param=None, preloaded_exams_data=None, preloaded_tests_data=None, assessment_type_param=None):
     """
     Computes comprehensive academic performance, test analytics, clearance status,
     cleared non-attempting students, and submissions hierarchy.
@@ -7393,109 +7524,114 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     course_meta = {}
     unit_meta = {}
 
-    for att in exam_attempts_qs:
-        ex = att.exam
-        if not ex:
-            continue
-        c = ex.course
-        u = ex.course_unit
-        fac = c.faculty if c else None
-        fid = fac.id if fac else 0
-        cid = c.id if c else 0
-        uid = u.id if u else 0
+    include_exams = assessment_type_param != 'tests'
+    include_tests = assessment_type_param != 'exams'
 
-        if fac:
-            fac_meta[fid] = {'id': fid, 'name': fac.name, 'code': fac.code}
-        if c:
-            course_meta[cid] = {'id': cid, 'name': c.name, 'code': c.code, 'faculty_id': fid}
-        if u:
-            unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
+    if include_exams:
+        for att in exam_attempts_qs:
+            ex = att.exam
+            if not ex:
+                continue
+            c = ex.course
+            u = ex.course_unit
+            fac = c.faculty if c else None
+            fid = fac.id if fac else 0
+            cid = c.id if c else 0
+            uid = u.id if u else 0
 
-        st = att.student
-        st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
-        st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
-        st_email = st.email if st else ''
-        sc = float(att.score or 0.0)
+            if fac:
+                fac_meta[fid] = {'id': fid, 'name': fac.name, 'code': fac.code}
+            if c:
+                course_meta[cid] = {'id': cid, 'name': c.name, 'code': c.code, 'faculty_id': fid}
+            if u:
+                unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
 
-        fac_map[fid][cid][uid].append({
-            'id': att.id,
-            'attempt_id': att.id,
-            'type': 'exam',
-            'paper_id': ex.id,
-            'paper_title': ex.title,
-            'student_id': att.student_id or 0,
-            'student_name': st_name,
-            'student_reg_number': st_reg,
-            'student_email': st_email,
-            'score': sc,
-            'passed': sc >= 50.0,
-            'completed_at': att.completed_at.isoformat() if att.completed_at else None,
-            'submission_type': getattr(att, 'submission_type', 'manual'),
-            'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
-            'tab_switches_count': getattr(att, 'tab_switches_count', 0),
-            'course_id': cid,
-            'course_code': c.code if c else '',
-            'course_name': c.name if c else '',
-            'course_unit_id': uid,
-            'course_unit_code': u.code if u else 'GENERAL',
-            'course_unit_name': u.name if u else 'Final Exam Assessment',
-            'faculty_id': fid,
-            'faculty_code': fac.code if fac else 'CIU',
-            'faculty_name': fac.name if fac else 'Clarke International University'
-        })
+            st = att.student
+            st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
+            st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
+            st_email = st.email if st else ''
+            sc = float(att.score or 0.0)
 
-    for att in test_attempts_qs.filter(completed_at__isnull=False).select_related(
-        'student', 'test', 'test__course', 'test__course_unit', 'test__course__faculty'
-    ).order_by('-completed_at'):
-        ts = att.test
-        if not ts:
-            continue
-        c = ts.course
-        u = ts.course_unit
-        fac = c.faculty if c else None
-        fid = fac.id if fac else 0
-        cid = c.id if c else 0
-        uid = u.id if u else 0
+            fac_map[fid][cid][uid].append({
+                'id': att.id,
+                'attempt_id': att.id,
+                'type': 'exam',
+                'paper_id': ex.id,
+                'paper_title': ex.title,
+                'student_id': att.student_id or 0,
+                'student_name': st_name,
+                'student_reg_number': st_reg,
+                'student_email': st_email,
+                'score': sc,
+                'passed': sc >= 50.0,
+                'completed_at': att.completed_at.isoformat() if att.completed_at else None,
+                'submission_type': getattr(att, 'submission_type', 'manual'),
+                'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
+                'tab_switches_count': getattr(att, 'tab_switches_count', 0),
+                'course_id': cid,
+                'course_code': c.code if c else '',
+                'course_name': c.name if c else '',
+                'course_unit_id': uid,
+                'course_unit_code': u.code if u else 'GENERAL',
+                'course_unit_name': u.name if u else 'Final Exam Assessment',
+                'faculty_id': fid,
+                'faculty_code': fac.code if fac else 'CIU',
+                'faculty_name': fac.name if fac else 'Clarke International University'
+            })
 
-        if fac:
-            fac_meta[fid] = {'id': fid, 'name': fac.name, 'code': fac.code}
-        if c:
-            course_meta[cid] = {'id': cid, 'name': c.name, 'code': c.code, 'faculty_id': fid}
-        if u:
-            unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
+    if include_tests:
+        for att in test_attempts_qs.filter(completed_at__isnull=False).select_related(
+            'student', 'test', 'test__course', 'test__course_unit', 'test__course__faculty'
+        ).order_by('-completed_at'):
+            ts = att.test
+            if not ts:
+                continue
+            c = ts.course
+            u = ts.course_unit
+            fac = c.faculty if c else None
+            fid = fac.id if fac else 0
+            cid = c.id if c else 0
+            uid = u.id if u else 0
 
-        st = att.student
-        st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
-        st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
-        st_email = st.email if st else ''
-        sc = float(att.score or 0.0)
+            if fac:
+                fac_meta[fid] = {'id': fid, 'name': fac.name, 'code': fac.code}
+            if c:
+                course_meta[cid] = {'id': cid, 'name': c.name, 'code': c.code, 'faculty_id': fid}
+            if u:
+                unit_meta[uid] = {'id': uid, 'name': u.name, 'code': u.code, 'course_id': cid}
 
-        fac_map[fid][cid][uid].append({
-            'id': att.id,
-            'attempt_id': att.id,
-            'type': 'test',
-            'paper_id': ts.id,
-            'paper_title': ts.title,
-            'student_id': att.student_id or 0,
-            'student_name': st_name,
-            'student_reg_number': st_reg,
-            'student_email': st_email,
-            'score': sc,
-            'passed': bool(att.passed or sc >= 50.0),
-            'completed_at': att.completed_at.isoformat() if att.completed_at else None,
-            'submission_type': getattr(att, 'submission_type', 'manual'),
-            'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
-            'tab_switches_count': getattr(att, 'tab_switches_count', 0),
-            'course_id': cid,
-            'course_code': c.code if c else '',
-            'course_name': c.name if c else '',
-            'course_unit_id': uid,
-            'course_unit_code': u.code if u else 'GENERAL',
-            'course_unit_name': u.name if u else 'Continuous Test Assessment',
-            'faculty_id': fid,
-            'faculty_code': fac.code if fac else 'CIU',
-            'faculty_name': fac.name if fac else 'Clarke International University'
-        })
+            st = att.student
+            st_name = (st.get_full_name() or st.username) if st else 'Unknown Student'
+            st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
+            st_email = st.email if st else ''
+            sc = float(att.score or 0.0)
+
+            fac_map[fid][cid][uid].append({
+                'id': att.id,
+                'attempt_id': att.id,
+                'type': 'test',
+                'paper_id': ts.id,
+                'paper_title': ts.title,
+                'student_id': att.student_id or 0,
+                'student_name': st_name,
+                'student_reg_number': st_reg,
+                'student_email': st_email,
+                'score': sc,
+                'passed': bool(att.passed or sc >= 50.0),
+                'completed_at': att.completed_at.isoformat() if att.completed_at else None,
+                'submission_type': getattr(att, 'submission_type', 'manual'),
+                'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
+                'tab_switches_count': getattr(att, 'tab_switches_count', 0),
+                'course_id': cid,
+                'course_code': c.code if c else '',
+                'course_name': c.name if c else '',
+                'course_unit_id': uid,
+                'course_unit_code': u.code if u else 'GENERAL',
+                'course_unit_name': u.name if u else 'Continuous Test Assessment',
+                'faculty_id': fid,
+                'faculty_code': fac.code if fac else 'CIU',
+                'faculty_name': fac.name if fac else 'Clarke International University'
+            })
 
     submissions_hierarchy = []
     for fid, courses_dict in fac_map.items():
@@ -7535,7 +7671,35 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         })
 
     # Performance and Clearance Graphs Data
-    total_graded = sum(grade_counts.values()) or 1
+    exam_grade_counts = {'distinction': 0, 'credit': 0, 'pass': 0, 'fail': 0}
+    for att in exam_attempts_qs:
+        if att.completed_at and att.score is not None:
+            sc = float(att.score or 0.0)
+            if sc >= 80.0: exam_grade_counts['distinction'] += 1
+            elif sc >= 65.0: exam_grade_counts['credit'] += 1
+            elif sc >= 50.0: exam_grade_counts['pass'] += 1
+            else: exam_grade_counts['fail'] += 1
+
+    test_grade_counts = {'distinction': 0, 'credit': 0, 'pass': 0, 'fail': 0}
+    for att in test_attempts_qs:
+        if att.completed_at and att.score is not None:
+            sc = float(att.score or 0.0)
+            if sc >= 80.0: test_grade_counts['distinction'] += 1
+            elif sc >= 65.0: test_grade_counts['credit'] += 1
+            elif sc >= 50.0: test_grade_counts['pass'] += 1
+            else: test_grade_counts['fail'] += 1
+
+    if assessment_type_param == 'exams':
+        active_grade_counts = exam_grade_counts
+    elif assessment_type_param == 'tests':
+        active_grade_counts = test_grade_counts
+    else:
+        active_grade_counts = { k: exam_grade_counts[k] + test_grade_counts[k] for k in exam_grade_counts }
+
+    total_graded = sum(active_grade_counts.values()) or 1
+    total_exam_graded = sum(exam_grade_counts.values()) or 1
+    total_test_graded = sum(test_grade_counts.values()) or 1
+
     total_students_count = student_qs.count()
     all_attempted_students = set()
     for c in courses_qs:
@@ -7546,12 +7710,14 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     cleared_not_attempted_count = len(cleared_students_set - all_attempted_students)
 
     all_completed_attempts = []
-    for att in test_attempts_qs:
-        if att.completed_at and att.score is not None:
-            all_completed_attempts.append(('test', att.completed_at, float(att.score)))
-    for att in exam_attempts_qs:
-        if att.completed_at and att.score is not None:
-            all_completed_attempts.append(('exam', att.completed_at, float(att.score)))
+    if include_tests:
+        for att in test_attempts_qs:
+            if att.completed_at and att.score is not None:
+                all_completed_attempts.append(('test', att.completed_at, float(att.score)))
+    if include_exams:
+        for att in exam_attempts_qs:
+            if att.completed_at and att.score is not None:
+                all_completed_attempts.append(('exam', att.completed_at, float(att.score)))
 
     all_completed_attempts.sort(key=lambda x: x[1])
 
@@ -7608,16 +7774,39 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             'total_students': total_students_count,
         },
         'grade_distribution': {
-            'distinction': grade_counts['distinction'],
-            'distinction_pct': round((grade_counts['distinction'] / total_graded) * 100, 1),
-            'credit': grade_counts['credit'],
-            'credit_pct': round((grade_counts['credit'] / total_graded) * 100, 1),
-            'pass': grade_counts['pass'],
-            'pass_pct': round((grade_counts['pass'] / total_graded) * 100, 1),
-            'fail': grade_counts['fail'],
-            'fail_pct': round((grade_counts['fail'] / total_graded) * 100, 1),
+            'distinction': active_grade_counts['distinction'],
+            'distinction_pct': round((active_grade_counts['distinction'] / total_graded) * 100, 1),
+            'credit': active_grade_counts['credit'],
+            'credit_pct': round((active_grade_counts['credit'] / total_graded) * 100, 1),
+            'pass': active_grade_counts['pass'],
+            'pass_pct': round((active_grade_counts['pass'] / total_graded) * 100, 1),
+            'fail': active_grade_counts['fail'],
+            'fail_pct': round((active_grade_counts['fail'] / total_graded) * 100, 1),
             'total_graded': total_graded,
         },
+        'exam_grade_distribution': {
+            'distinction': exam_grade_counts['distinction'],
+            'distinction_pct': round((exam_grade_counts['distinction'] / total_exam_graded) * 100, 1),
+            'credit': exam_grade_counts['credit'],
+            'credit_pct': round((exam_grade_counts['credit'] / total_exam_graded) * 100, 1),
+            'pass': exam_grade_counts['pass'],
+            'pass_pct': round((exam_grade_counts['pass'] / total_exam_graded) * 100, 1),
+            'fail': exam_grade_counts['fail'],
+            'fail_pct': round((exam_grade_counts['fail'] / total_exam_graded) * 100, 1),
+            'total_graded': total_exam_graded,
+        },
+        'test_grade_distribution': {
+            'distinction': test_grade_counts['distinction'],
+            'distinction_pct': round((test_grade_counts['distinction'] / total_test_graded) * 100, 1),
+            'credit': test_grade_counts['credit'],
+            'credit_pct': round((test_grade_counts['credit'] / total_test_graded) * 100, 1),
+            'pass': test_grade_counts['pass'],
+            'pass_pct': round((test_grade_counts['pass'] / total_test_graded) * 100, 1),
+            'fail': test_grade_counts['fail'],
+            'fail_pct': round((test_grade_counts['fail'] / total_test_graded) * 100, 1),
+            'total_graded': total_test_graded,
+        },
+        'active_assessment_type': assessment_type_param or 'all',
         'performance_trends': performance_trends,
         'clearance_decision': clearance_decision,
         'faculty_comparison': [
@@ -7744,6 +7933,7 @@ class ReportsViewSet(viewsets.ViewSet):
         academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
         course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
         clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
+        assessment_type_param = (request.query_params.get('assessment_type') or request.query_params.get('type') or 'all').strip().lower()
 
         exam_attempts = ExamAttempt.objects.filter(completed_at__isnull=False)
         test_attempts = TestAttempt.objects.filter(completed_at__isnull=False)
@@ -7812,6 +8002,19 @@ class ReportsViewSet(viewsets.ViewSet):
         test_total = test_agg['total'] or 0
         avg_test_score = round(float(test_agg['avg'] or 0.0), 1)
         test_pass_rate = round(((test_agg['passed'] or 0) / test_total) * 100, 1) if test_total > 0 else 0.0
+
+        if assessment_type_param in ['exams', 'exam']:
+            active_submissions = exam_total
+            active_avg_score = avg_exam_score
+            active_pass_rate = exam_pass_rate
+        elif assessment_type_param in ['tests', 'test']:
+            active_submissions = test_total
+            active_avg_score = avg_test_score
+            active_pass_rate = test_pass_rate
+        else:
+            active_submissions = exam_total + test_total
+            active_avg_score = round((avg_exam_score + avg_test_score) / 2, 1) if (exam_total and test_total) else (avg_exam_score or avg_test_score)
+            active_pass_rate = round(((exam_agg['passed'] or 0) + (test_agg['passed'] or 0)) / ((exam_total + test_total) or 1) * 100, 1) if (exam_total + test_total) > 0 else 0.0
 
         # Optimized single-pass clearance computation with preloaded lookup sets
         acad_effective = academic_year_param if (academic_year_param and str(academic_year_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '2026/2027'
@@ -7899,6 +8102,35 @@ class ReportsViewSet(viewsets.ViewSet):
             'total_test_submissions': test_total,
             'total_exam_attempts': exam_total,
             'total_test_attempts': test_total,
+            # Active and separated assessment metrics
+            'assessment_type': assessment_type_param,
+            'total_submissions': active_submissions,
+            'active_avg_score': active_avg_score,
+            'active_pass_rate': active_pass_rate,
+            'exam_metrics': {
+                'total_submissions': exam_total,
+                'avg_score': avg_exam_score,
+                'pass_rate': exam_pass_rate,
+                'passed_count': exam_agg['passed'] or 0,
+                'failed_count': max(0, exam_total - (exam_agg['passed'] or 0)),
+                'total_papers': total_exams,
+                'approved_papers': approved_exams,
+            },
+            'test_metrics': {
+                'total_submissions': test_total,
+                'avg_score': avg_test_score,
+                'pass_rate': test_pass_rate,
+                'passed_count': test_agg['passed'] or 0,
+                'failed_count': max(0, test_total - (test_agg['passed'] or 0)),
+                'total_papers': total_tests,
+                'published_papers': published_tests,
+            },
+            'combined_metrics': {
+                'total_submissions': exam_total + test_total,
+                'avg_score': active_avg_score,
+                'pass_rate': active_pass_rate,
+                'total_papers': total_exams + total_tests,
+            },
             # Financial Clearance stats consuming CIU Cleared Students API
             'students_100_tuition': s_100,
             'students_50_tuition': s_50,
@@ -7977,6 +8209,14 @@ class ReportsViewSet(viewsets.ViewSet):
             res_data['average_exam_score'] = round(float(ex_st_agg['avg'] or 0.0), 1)
             res_data['average_test_score'] = round(float(ts_st_agg['avg'] or 0.0), 1)
             res_data['attendance_count'] = AttendanceRecord.objects.filter(student=user).count()
+            res_data['enrolled_courses_count'] = total_courses
+            res_data['enrolled_course_units_count'] = total_course_units
+            res_data['total_exams_count'] = total_exams
+            res_data['completed_exams_count'] = res_data.get('exams_done', 0)
+            res_data['pending_exams_count'] = max(0, total_exams - res_data.get('exams_done', 0))
+            res_data['total_tests_count'] = total_tests
+            res_data['completed_tests_count'] = res_data.get('tests_done', 0)
+            res_data['pending_tests_count'] = max(0, total_tests - res_data.get('tests_done', 0))
 
             # Pre-index student attempts by unit and course for O(1) matching
             exam_by_unit = {}
@@ -8038,7 +8278,8 @@ class ReportsViewSet(viewsets.ViewSet):
                     course_unit_param=course_unit_param,
                     clearance_param=clearance_param,
                     preloaded_exams_data=exams_data,
-                    preloaded_tests_data=tests_data
+                    preloaded_tests_data=tests_data,
+                    assessment_type_param=assessment_type_param
                 )
                 res_data.update(analytics)
             except Exception as e:
@@ -8058,6 +8299,17 @@ class ReportsViewSet(viewsets.ViewSet):
                         'assessment_funnel': {'enrolled': total_students, 'cleared': 0, 'attempted': 0, 'completed': 0, 'passed': 0}
                     }
                 })
+
+            if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc', 'dean', 'faculty_admin']:
+                try:
+                    res_data['lecturer_assessment_status'] = get_lecturer_assessment_compliance(
+                        user,
+                        faculty_param=faculty_param,
+                        academic_year_param=academic_year_param,
+                        semester_param=semester_param
+                    )
+                except Exception as e:
+                    logger.exception("Error computing lecturer assessment compliance: %s", e)
 
             if user.role == 'lecturer':
                 lecturer_exams = Exam.objects.filter(lecturer=user)
@@ -8086,6 +8338,24 @@ class ReportsViewSet(viewsets.ViewSet):
         return Response(res_data)
 
     @action(detail=False, methods=['get'])
+    def lecturer_assessment_status(self, request):
+        user = request.user
+        faculty_param = request.query_params.get('faculty')
+        semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        try:
+            data = get_lecturer_assessment_compliance(
+                user,
+                faculty_param=faculty_param,
+                academic_year_param=academic_year_param,
+                semester_param=semester_param
+            )
+            return Response(data, status=status.HTTP_200_OK)
+        except Exception as e:
+            logger.exception("Error in ReportsViewSet.lecturer_assessment_status: %s", e)
+            return Response({'summary': {}, 'lecturers': []}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'])
     def test_analytics(self, request):
         user = request.user
         faculty_param = request.query_params.get('faculty')
@@ -8094,6 +8364,7 @@ class ReportsViewSet(viewsets.ViewSet):
         academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
         course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
         clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
+        assessment_type_param = request.query_params.get('assessment_type') or request.query_params.get('type')
         try:
             analytics = compute_academic_reports_analytics(
                 user,
@@ -8102,7 +8373,8 @@ class ReportsViewSet(viewsets.ViewSet):
                 semester_param=semester_param,
                 acad_param=academic_year_param,
                 course_unit_param=course_unit_param,
-                clearance_param=clearance_param
+                clearance_param=clearance_param,
+                assessment_type_param=assessment_type_param
             )
             return Response({
                 'course_test_analytics': analytics.get('course_test_analytics', []),
@@ -8121,6 +8393,7 @@ class ReportsViewSet(viewsets.ViewSet):
         academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
         course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
         clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
+        assessment_type_param = request.query_params.get('assessment_type') or request.query_params.get('type')
         try:
             analytics = compute_academic_reports_analytics(
                 user,
@@ -8129,7 +8402,8 @@ class ReportsViewSet(viewsets.ViewSet):
                 semester_param=semester_param,
                 acad_param=academic_year_param,
                 course_unit_param=course_unit_param,
-                clearance_param=clearance_param
+                clearance_param=clearance_param,
+                assessment_type_param=assessment_type_param
             )
             cleared = analytics.get('cleared_non_attempting_students', [])
             return Response({
@@ -8146,6 +8420,29 @@ class ReportsViewSet(viewsets.ViewSet):
         faculty_param = request.query_params.get('faculty')
         course_param = request.query_params.get('course')
         semester_param = request.query_params.get('semester') or request.query_params.get('sem')
+        academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
+        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
+        clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
+        assessment_type_param = request.query_params.get('assessment_type') or request.query_params.get('type')
+        try:
+            analytics = compute_academic_reports_analytics(
+                user,
+                faculty_param=faculty_param,
+                course_param=course_param,
+                semester_param=semester_param,
+                acad_param=academic_year_param,
+                course_unit_param=course_unit_param,
+                clearance_param=clearance_param,
+                assessment_type_param=assessment_type_param
+            )
+            hierarchy = analytics.get('submissions_hierarchy', [])
+            return Response({
+                'submissions_hierarchy': hierarchy,
+                'total_faculties': len(hierarchy),
+            })
+        except Exception as e:
+            logger.exception("Error in ReportsViewSet.submissions_hierarchy: %s", e)
+            return Response({'submissions_hierarchy': [], 'total_faculties': 0})
         academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
         course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
         clearance_param = request.query_params.get('clearance') or request.query_params.get('clearance_status')
@@ -8450,13 +8747,13 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), IsAdmin()]
+        return [permissions.IsAuthenticated(), (IsAdmin | IsPlatformCoordinator)()]
 
     def list(self, request, *args, **kwargs):
         setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True})
         return Response(ProctoringSettingSerializer(setting).data)
 
-    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator])
     def toggle(self, request):
         setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True})
         new_val = request.data.get('is_proctoring_enabled')
@@ -8473,7 +8770,7 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
             'auto_submit_on_tab_switch': setting.auto_submit_on_tab_switch
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator])
     def toggle_autosubmit(self, request):
         setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True})
         new_val = request.data.get('auto_submit_on_tab_switch')

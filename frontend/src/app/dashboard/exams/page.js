@@ -80,6 +80,7 @@ export default function ExamsPage() {
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
   const [selectedTimetablingFilter, setSelectedTimetablingFilter] = useState('All'); // 'All' | 'Timetabled' | 'Untimetabled'
   const [selectedApprovalFilter, setSelectedApprovalFilter] = useState('All'); // 'All' | 'Approved' | 'Pending'
+  const [examViewMode, setExamViewMode] = useState('flat'); // 'flat' | 'grouped'
   const [adminDirectApproval, setAdminDirectApproval] = useState(false);
   const [adminDirectPublish, setAdminDirectPublish] = useState(false);
 
@@ -775,6 +776,45 @@ export default function ExamsPage() {
     }
   };
 
+  const handleToggleTabSwitchAutoSubmit = async () => {
+    if (isExecutiveReadOnly) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-settings/toggle_tab_switch_auto_submit/');
+      setSuccessMsg(res.detail || 'Tab switch auto-submit rule updated successfully.');
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to toggle tab switch auto-submit.');
+    }
+  };
+
+  const handleOpenQuestionInStudio = async (examObj, questionObj) => {
+    await handlePreviewExamScorecard(examObj);
+    setEditingExamQId(questionObj.id);
+    setShowExamAddQ(false);
+    setExamQEditForm({
+      section: questionObj.section || 'A',
+      question_number: questionObj.question_number || '',
+      question_type: questionObj.question_type || 'mcq',
+      question_text: questionObj.question_text || questionObj.text || '',
+      points: questionObj.points || 1.0,
+      guidelines: questionObj.guidelines || '',
+      option_a: questionObj.option_a || '',
+      option_b: questionObj.option_b || '',
+      option_c: questionObj.option_c || '',
+      option_d: questionObj.option_d || '',
+      correct_option: questionObj.correct_option || 'A',
+      sub_parts: Array.isArray(questionObj.sub_parts) ? questionObj.sub_parts : [],
+      table_data: questionObj.table_data || null,
+      image_data: questionObj.image_data || '',
+      image_caption: questionObj.image_caption || '',
+      formula_data: questionObj.formula_data || '',
+      allow_student_table: Boolean(questionObj.allow_student_table),
+      allow_student_calculation: Boolean(questionObj.allow_student_calculation)
+    });
+  };
+
   const handleDeleteExam = (examItem) => {
     if (isExecutiveReadOnly) return;
     if (isLecturer && examItem.lecturer !== user?.id && examItem.lecturer_name !== user?.username) {
@@ -1367,7 +1407,7 @@ OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
 INSTRUCTIONS:
 1. Attempt ALL questions in Section A and Section B.
 2. Answer ANY TWO (2) questions from Section C.
-3. Show all mathematical formulas, statistical workings, and schedules clearly.
+3. Show all clinical calculations, formulas, and workings clearly.
 ================================================================================
 
 ================================================================================
@@ -1375,83 +1415,60 @@ SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)
 SECTION INSTRUCTIONS: Attempt ALL questions in this section. Each question carries 2 marks.
 ================================================================================
 
-Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or current date. How should this clinical finding be documented?
+Q1. [TYPE: mcq] [MARKS: 2] A patient correctly states their name but cannot identify the hospital or date. How should this be documented?
 A. Alert and oriented ×3
-B. Oriented to person only
-C. Comatose and unresponsive
-D. Delirious with focal deficit
+B. Alert and oriented ×2
+C. Disoriented
+D. Confused
 ANSWER: B
 
-Q2. [TYPE: mcq] [MARKS: 2] In capital budgeting, which decision rule accepts an investment project when its Net Present Value (NPV) is evaluated at the cost of capital?
-A. Accept when NPV is strictly less than zero (NPV < 0)
-B. Accept when NPV is equal to or greater than zero (NPV >= 0)
-C. Accept only when Internal Rate of Return is zero (IRR = 0)
-D. Reject whenever cash inflows exceed initial outlay
-ANSWER: B
+Q2. [TYPE: mcq] [MARKS: 2] A patient opens eyes only when painful stimuli is applied. This level of consciousness is:
+A. Lethargic
+B. Obtunded
+C. Stuporous
+D. Comatose
+ANSWER: C
 
-Q3. [TYPE: mcq] [MARKS: 2] Which epidemiological measure is calculated as (New cases during a specified period ÷ Population at risk at start of period) × 1,000?
-A. Point Prevalence Rate
-B. Cumulative Incidence Rate
-C. Case Fatality Ratio
-D. Crude Mortality Rate
-ANSWER: B
+Q3. [TYPE: mcq] [MARKS: 2] Double vision (diplopia) indicates dysfunction of:
+A. CN I
+B. CN II
+C. CN III, IV, or VI
+D. CN VIII
+ANSWER: C
 
 ================================================================================
-SECTION B: CALCULATIONS, DIAGRAMS & TABULAR DATA (40 MARKS)
-SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas, tables, and intermediate workings.
+SECTION B: CLINICAL CALCULATIONS & SHORT SCENARIOS (40 MARKS)
+SECTION INSTRUCTIONS: Attempt ALL questions in this section. Show all formulas and intermediate calculation workings.
 ================================================================================
 
-Q4. [TYPE: calculation] [MARKS: 20] Kampala Medical Diagnostics Ltd is evaluating the acquisition of an automated hematology analyzer costing UGX 80,000,000. The projected cash flows over 3 years are presented in the schedule below:
-FORMULA: NPV = ∑ [CF_t / (1 + r)^t] - C_0  |  Discount Rate (r) = 10%  |  Profitability Index (PI) = PV of Inflows ÷ Initial Outlay
-TABLE_TITLE: Projected Cash Flow Schedule (2025 - 2027)
-| Year | Cash Inflow (UGX) | Operating Outflow (UGX) | Net Cash Flow (UGX) |
-| 2025 | 55,000,000 | 15,000,000 | ? |
-| 2026 | 65,000,000 | 20,000,000 | ? |
-| 2027 | 70,000,000 | 20,000,000 | ? |
-(a) Complete the schedule to determine the annual Net Cash Flows for 2025, 2026, and 2027. [6 marks]
-(b) Calculate the Net Present Value (NPV) of the equipment at a 10% discount rate. [10 marks]
-(c) Compute the Profitability Index (PI) and advise management on whether to procure the analyzer. [4 marks]
+Q4. [TYPE: calculation] [MARKS: 20] A patient admitted to the trauma unit presents with spontaneous eye opening (Score 4), confused verbal response (Score 4), and localizes to painful stimuli (Score 5).
+FORMULA: Glasgow Coma Scale (GCS) = Eye Opening (E) + Verbal Response (V) + Motor Response (M) | Head Injury Classification: Mild (13-15), Moderate (9-12), Severe (3-8)
+(a) Calculate the total Glasgow Coma Scale (GCS) score for this patient showing the sub-score summation. [10 marks]
+(b) Based on the calculated GCS, classify the severity of head injury and recommend initial monitoring frequency. [10 marks]
 ALLOW_STUDENT_CALCULATION: YES
-ALLOW_STUDENT_TABLE: YES
-MARKING GUIDE: Award 2 marks per year for net cash flows (40M, 45M, 50M); 10 marks for discounted PV and NPV working; 4 marks for PI calculation and decision rule.
+MARKING GUIDE: Award 5 marks for formula; 5 marks for total score (4+4+5 = 13); 5 marks for classification (Mild Traumatic Brain Injury); 5 marks for monitoring protocol (neurological observations every 30 minutes).
 
-Q5. [TYPE: calculation] [MARKS: 20] A district biostatistician conducted a cross-sectional screening study on hypertension and smoking status among 400 adults. Refer to the diagram and contingency table below:
-FORMULA: Odds Ratio (OR) = (a × d) ÷ (b × c)  |  chi^2 = ∑ [(O - E)^2 ÷ E]
-IMAGE: data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="520" height="180" viewBox="0 0 520 180"><rect width="520" height="180" rx="12" fill="%23f8fafc" stroke="%23cbd5e1" stroke-width="2"/><text x="260" y="28" font-family="Arial" font-size="13" font-weight="bold" text-anchor="middle" fill="%230f172a">Fig 1.1: Epidemiological 2x2 Exposure-Outcome Study Design</text><rect x="30" y="55" width="130" height="45" rx="8" fill="%23dbeafe" stroke="%232563eb"/><text x="95" y="82" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%231e3a8a">Population (N = 400)</text><line x1="160" y1="77" x2="210" y2="55" stroke="%23475569" stroke-width="2"/><line x1="160" y1="77" x2="210" y2="125" stroke="%23475569" stroke-width="2"/><rect x="210" y="35" width="135" height="40" rx="8" fill="%23fef3c7" stroke="%23d97706"/><text x="277" y="59" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%2392400e">Smokers (n = 150)</text><rect x="210" y="105" width="135" height="40" rx="8" fill="%23dcfce7" stroke="%2316a34a"/><text x="277" y="129" font-family="Arial" font-size="11" font-weight="bold" text-anchor="middle" fill="%23166534">Non-Smokers (n = 250)</text><rect x="375" y="35" width="120" height="40" rx="8" fill="%23fee2e2" stroke="%23dc2626"/><text x="435" y="59" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23991b1b">Hypertensive: a=60</text><rect x="375" y="105" width="120" height="40" rx="8" fill="%23f1f5f9" stroke="%2364748b"/><text x="435" y="129" font-family="Arial" font-size="10" font-weight="bold" text-anchor="middle" fill="%23334155">Hypertensive: c=50</text></svg>
-IMAGE_CAPTION: Fig 1.1: Cohort Distribution of Smoking Exposure and Hypertension Status (N = 400)
-TABLE_TITLE: 2x2 Epidemiological Contingency Table
-| Exposure Status | Hypertensive (Cases) | Normotensive (Controls) | Total |
-| Smokers (Exposed) | a = 60 | b = 90 | 150 |
-| Non-Smokers (Unexposed) | c = 50 | d = 200 | 250 |
-| Total | 110 | 290 | 400 |
-(a) Calculate the prevalence of hypertension among smokers and non-smokers respectively. [6 marks]
-(b) Compute the Odds Ratio (OR) of hypertension associated with smoking. [8 marks]
-(c) Interpret your findings for the District Health Officer. [6 marks]
+Q5. [TYPE: calculation] [MARKS: 20] In a pediatric emergency room, a 4-year-old child weighing 16 kg requires intravenous Ceftriaxone for severe pneumonia. The recommended dose is 75 mg/kg/day administered in two divided doses.
+FORMULA: Daily Dose (mg) = Patient Weight (kg) × Dosage Rate (mg/kg/day) | Single Dose (mg) = Daily Dose ÷ Number of Doses per Day
+(a) Calculate the total daily dosage of Ceftriaxone in milligrams (mg) for this patient. [10 marks]
+(b) Compute the exact dose to be administered every 12 hours. [10 marks]
 ALLOW_STUDENT_CALCULATION: YES
-MARKING GUIDE: Prevalence in smokers = 60/150 (40%), non-smokers = 50/250 (20%). OR = (60*200)/(90*50) = 12000/4500 = 2.67.
+MARKING GUIDE: Award 10 marks for daily dose: 16 kg × 75 mg/kg = 1,200 mg/day; 10 marks for single dose: 1,200 mg ÷ 2 = 600 mg IV every 12 hours.
 
 ================================================================================
-SECTION C: STRUCTURED CASE SCENARIOS & ESSAY QUESTIONS (40 MARKS)
+SECTION C: STRUCTURED CASE SCENARIOS & CLINICAL ESSAYS (40 MARKS)
 SECTION INSTRUCTIONS: Answer ANY TWO (2) questions from this section. Each question carries 20 marks.
 ================================================================================
 
-Q6. [TYPE: tabular] [MARKS: 20] Reconcile the following trial balance extract and prepare the adjusted schedule of Current Assets and Current Liabilities as at 31st December 2026:
-TABLE_TITLE: Trial Balance Extract as at 31st December 2026
-| Account Code | Account Description | Debit (UGX '000) | Credit (UGX '000) |
-| 1010 | Cash and Bank Balances | 42,500 | - |
-| 1020 | Accounts Receivable | 28,000 | - |
-| 2010 | Accounts Payable | - | 19,500 |
-| 2020 | Accrued Utilities | - | 4,500 |
-(a) Construct the classified Statement of Working Capital schedule showing Net Current Assets. [12 marks]
-(b) Calculate the Current Ratio and Quick Acid-Test Ratio, commenting on liquidity. [8 marks]
-ALLOW_STUDENT_TABLE: YES
-ALLOW_STUDENT_CALCULATION: YES
-MARKING GUIDE: Current Assets = 70,500; Current Liabilities = 24,000; Net Working Capital = 46,500; Current Ratio = 2.94 : 1.
+Q6. [TYPE: structured] [MARKS: 20] Describe the systematic Primary Trauma Survey (ABCDE approach) applied during the golden hour of major polytrauma management.
+(a) Explain the key clinical priorities and immediate life-saving interventions for Airway, Breathing, and Circulation. [10 marks]
+(b) Outline the evaluation of Disability (neurological status) and Exposure/Environmental control. [10 marks]
+MARKING GUIDE: Award 3.5 marks each for Airway/C-spine, Breathing/Ventilation, and Circulation/Hemorrhage control (10 marks); 5 marks for Disability assessment using AVPU/GCS and 5 marks for hypothermia prevention/exposure (10 marks).
 
-Q7. [TYPE: structured] [MARKS: 20] Discuss the institutional governance, cybersecurity, and clinical data privacy frameworks required when deploying an Electronic Medical Record (EMR) system across a multi-campus teaching hospital.
-(a) Explain four (4) role-based access control (RBAC) safeguards for protecting patient records. [10 marks]
-(b) Evaluate the disaster recovery and audit logging protocols mandated by national health data regulations. [10 marks]
-MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks) and 5 marks each for disaster recovery and immutable audit trail architecture (10 marks).`;
+Q7. [TYPE: structured] [MARKS: 20] Discuss institutional clinical governance, infection prevention, and patient consent frameworks required when managing acute healthcare transitions.
+(a) Explain four (4) core principles of informed patient consent in emergency and elective care. [10 marks]
+(b) Evaluate universal standard infection control precautions and personal protective equipment (PPE) protocols in preventing nosocomial transmission. [10 marks]
+MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, disclosure, understanding, and voluntariness (10 marks); 5 marks for 5 moments of hand hygiene and 5 marks for PPE selection and disposal (10 marks).`;
 
   const downloadSampleAikenExam = () => {
     const blob = new Blob([SAMPLE_STUDIO_QUESTION_PAPER_TXT], { type: 'text/plain;charset=utf-8' });
@@ -1776,7 +1793,16 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
   const activeFacultiesList = isLecturer || user?.role === 'student' ? scopedFaculties : faculties;
   
   const examsFiltered = exams.filter(e => {
-    // Only admins and platform coordinators can view exams without timetabling or approval
+    // Admins and Deans can filter by approval status
+    if (isAdmin || isDean) {
+      if (selectedApprovalFilter === 'Approved' && !e.is_approved_by_dean && !e.is_approved) {
+        return false;
+      }
+      if (selectedApprovalFilter === 'Pending' && (e.is_approved_by_dean || e.is_approved)) {
+        return false;
+      }
+    }
+
     if (isAdmin) {
       if (selectedTimetablingFilter === 'Timetabled' && (e.is_without_timetabling || (!e.timetable_id && !e.has_timetable))) {
         return false;
@@ -1784,20 +1810,20 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
       if (selectedTimetablingFilter === 'Untimetabled' && !(e.is_without_timetabling || (!e.timetable_id && !e.has_timetable))) {
         return false;
       }
-      if (selectedApprovalFilter === 'Approved' && !e.is_approved_by_dean && !e.is_approved) {
-        return false;
-      }
-      if (selectedApprovalFilter === 'Pending' && (e.is_approved_by_dean || e.is_approved)) {
-        return false;
+    } else if (isDean) {
+      // Deans can view approved exams as well as published exams awaiting Dean approval in their assigned faculty
+      if (!e.is_approved_by_dean && !e.is_approved && !e.is_published) {
+        const isAuthor = isLecturer && (e.lecturer === user?.id || e.lecturer_name === user?.username);
+        if (!isAuthor) return false;
       }
     } else {
-      // Non-admins cannot view untimetabled exams (unless special exam for student or own exam)
+      // Non-admins, non-deans cannot view untimetabled exams (unless special exam for student or own exam)
       const hasTimetable = e.has_timetable || !!e.timetable_id;
       if (!hasTimetable && !e.is_special) {
         const isAuthor = isLecturer && (e.lecturer === user?.id || e.lecturer_name === user?.username);
         if (!isAuthor) return false;
       }
-      // Non-admins cannot view unapproved exams (unless authoring lecturer)
+      // Non-admins, non-deans cannot view unapproved exams (unless authoring lecturer)
       if (!e.is_approved_by_dean && !e.is_approved) {
         const isAuthor = isLecturer && (e.lecturer === user?.id || e.lecturer_name === user?.username);
         if (!isAuthor) return false;
@@ -1898,6 +1924,29 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
     return !activeFacultiesList.some(f => f.code === fCode);
   });
 
+  const facultyCourseTree = useMemo(() => {
+    return activeFacultiesList.map(fac => {
+      const facCourses = courses.filter(c => c.faculty === fac.id || c.faculty_code === fac.code);
+      const courseGroups = facCourses.map(course => {
+        const courseExams = examsFiltered.filter(e => {
+          return e.course === course.id || e.course_code === course.code || (e.additional_courses && e.additional_courses.includes(course.id));
+        });
+        return { course, exams: courseExams };
+      }).filter(cg => cg.exams.length > 0 || !examSearchQuery);
+
+      const directFacExams = examsFiltered.filter(e => {
+        const fCode = e.faculty_code || (courses.find(c => c.id === e.course)?.faculty_code);
+        return fCode === fac.code;
+      });
+
+      return {
+        faculty: fac,
+        courses: courseGroups,
+        totalExams: directFacExams.length
+      };
+    }).filter(fg => fg.totalExams > 0 || !examSearchQuery);
+  }, [activeFacultiesList, courses, examsFiltered, examSearchQuery]);
+
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentExamCleared = Boolean(user?.is_exam_cleared) || (studentTuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
@@ -1912,7 +1961,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <h2 className="text-xl font-bold text-slate-800">CIU Final Examination & Proctoring Center</h2>
+          <h2 className="text-xl font-bold text-slate-800">CIU Final Examination &amp; Proctoring Center</h2>
           <p className="text-slate-500 text-xs font-medium">Academic Registrar timetables, faculty exam papers, live anti-cheat proctoring, and fee gates.</p>
         </div>
 
@@ -1925,13 +1974,52 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
             </span>
             {isAdmin && !isExecutiveReadOnly && (
               <button
+                type="button"
                 onClick={handleToggleProctoring}
-                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium"
+                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium cursor-pointer"
               >
                 Toggle
               </button>
             )}
           </div>
+
+          {/* 3-Tab Violation Auto-Submission Switch */}
+          <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+            <span className={`w-2.5 h-2.5 rounded-full ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-600' : 'bg-slate-400'}`}></span>
+            <span className="text-xs font-extrabold uppercase">
+              3-Tab Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
+            </span>
+            {isAdmin && !isExecutiveReadOnly && (
+              <button
+                type="button"
+                onClick={handleToggleTabSwitchAutoSubmit}
+                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium cursor-pointer"
+                title="Toggle whether 3 tab switches automatically submit the candidate paper"
+              >
+                Toggle
+              </button>
+            )}
+          </div>
+
+          {/* View Mode Toggle: Flat Catalog vs Grouped by Faculty & Course */}
+          {user?.role !== 'student' && (
+            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={() => setExamViewMode('flat')}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                📋 Flat Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setExamViewMode('grouped')}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examViewMode === 'grouped' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                🏢 Grouped by Faculty &amp; Course
+              </button>
+            </div>
+          )}
 
           {canBuildExam && !isExecutiveReadOnly && (
             <button
@@ -2163,35 +2251,34 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
             </div>
 
             {isAdmin && (
-              <>
-                {/* Admin Exclusive: Timetabling Filter */}
-                <div className="flex items-center space-x-1.5 bg-indigo-50/80 px-2 py-0.5 rounded-lg border border-indigo-200">
-                  <span className="text-[11px] font-extrabold text-indigo-900 uppercase">⚡ Timetabling:</span>
-                  <select
-                    value={selectedTimetablingFilter}
-                    onChange={(e) => setSelectedTimetablingFilter(e.target.value)}
-                    className="bg-white border border-indigo-200 text-indigo-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer"
-                  >
-                    <option value="All">All Timetabling</option>
-                    <option value="Timetabled">📅 Timetabled</option>
-                    <option value="Untimetabled">⚡ Untimetabled (Admin Only)</option>
-                  </select>
-                </div>
+              <div className="flex items-center space-x-1.5 bg-indigo-50/80 px-2 py-0.5 rounded-lg border border-indigo-200">
+                <span className="text-[11px] font-extrabold text-indigo-900 uppercase">⚡ Timetabling:</span>
+                <select
+                  value={selectedTimetablingFilter}
+                  onChange={(e) => setSelectedTimetablingFilter(e.target.value)}
+                  className="bg-white border border-indigo-200 text-indigo-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-indigo-400 cursor-pointer"
+                >
+                  <option value="All">All Timetabling</option>
+                  <option value="Timetabled">📅 Timetabled</option>
+                  <option value="Untimetabled">⚡ Untimetabled (Admin Only)</option>
+                </select>
+              </div>
+            )}
 
-                {/* Admin Exclusive: Dean Approval Filter */}
-                <div className="flex items-center space-x-1.5 bg-emerald-50/80 px-2 py-0.5 rounded-lg border border-emerald-200">
-                  <span className="text-[11px] font-extrabold text-emerald-900 uppercase">🛡️ Approval:</span>
-                  <select
-                    value={selectedApprovalFilter}
-                    onChange={(e) => setSelectedApprovalFilter(e.target.value)}
-                    className="bg-white border border-emerald-200 text-emerald-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-emerald-400 cursor-pointer"
-                  >
-                    <option value="All">All Approvals</option>
-                    <option value="Approved">✅ Approved</option>
-                    <option value="Pending">⏳ Pending Approval (Admin Only)</option>
-                  </select>
-                </div>
-              </>
+            {/* Approval Filter (Admins & Deans) */}
+            {(isAdmin || isDean) && (
+              <div className="flex items-center space-x-1.5 bg-emerald-50/80 px-2 py-0.5 rounded-lg border border-emerald-200">
+                <span className="text-[11px] font-extrabold text-emerald-900 uppercase">🛡️ Approval:</span>
+                <select
+                  value={selectedApprovalFilter}
+                  onChange={(e) => setSelectedApprovalFilter(e.target.value)}
+                  className="bg-white border border-emerald-200 text-emerald-950 text-xs font-bold rounded-md px-2 py-0.5 focus:outline-none focus:ring-1 focus:ring-emerald-400 cursor-pointer"
+                >
+                  <option value="All">All Approvals</option>
+                  <option value="Approved">✅ Approved</option>
+                  <option value="Pending">⏳ Pending Dean Approval</option>
+                </select>
+              </div>
             )}
           </div>
         )}
@@ -2698,7 +2785,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                   </div>
                 </div>
 
-                {/* High-Density Exams List Table */}
+                {/* High-Density Exams List Table or Grouped by Faculty & Course */}
                 {loading ? (
                   <TableSkeleton rows={8} cols={!isExecutiveReadOnly ? 9 : 8} />
                 ) : examsFiltered.length === 0 ? (
@@ -2706,6 +2793,91 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                     <span className="text-3xl block">📋</span>
                     <p className="text-slate-700 font-bold text-sm">No examinations match your active filter criteria</p>
                     <p className="text-slate-500 text-xs">Try selecting a different faculty or course filter.</p>
+                  </div>
+                ) : examViewMode === 'grouped' ? (
+                  <div className="space-y-4">
+                    {facultyCourseTree.length === 0 ? (
+                      <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
+                        <span className="text-3xl block">📋</span>
+                        <p className="text-slate-700 font-bold text-sm">No examinations found under assigned faculties &amp; courses</p>
+                      </div>
+                    ) : (
+                      facultyCourseTree.map(fGroup => (
+                        <details key={fGroup.faculty.id} open className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden group">
+                          <summary className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between cursor-pointer font-bold text-slate-900 text-xs select-none">
+                            <div className="flex items-center gap-2">
+                              <span className="text-base">🏢</span>
+                              <span>{fGroup.faculty.name} ({fGroup.faculty.code})</span>
+                            </div>
+                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                              {fGroup.totalExams} Exam{fGroup.totalExams === 1 ? '' : 's'}
+                            </span>
+                          </summary>
+                          <div className="p-4 space-y-3.5">
+                            {fGroup.courses.length === 0 ? (
+                              <p className="text-slate-400 text-xs italic py-2">No course-specific exams scheduled in this faculty.</p>
+                            ) : (
+                              fGroup.courses.map(cGroup => (
+                                <div key={cGroup.course.id} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2.5">
+                                  <div className="flex items-center justify-between">
+                                    <h4 className="font-extrabold text-xs text-slate-800 flex items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded bg-brand-light/10 text-brand-dark font-mono text-[10px]">
+                                        {cGroup.course.code}
+                                      </span>
+                                      <span>{cGroup.course.name}</span>
+                                    </h4>
+                                    <span className="text-[10px] font-bold text-slate-500">
+                                      {cGroup.exams.length} Exam{cGroup.exams.length === 1 ? '' : 's'}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {cGroup.exams.map(e => (
+                                      <div key={e.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
+                                        <div className="flex items-start justify-between gap-1.5">
+                                          <span className="font-bold text-slate-900 block truncate" title={e.title}>{e.title}</span>
+                                          <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${e.is_approved_by_dean ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                            {e.is_approved_by_dean ? 'Approved' : 'Pending Dean'}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-500">
+                                          Unit: <strong className="text-slate-700">{e.course_unit_name || 'N/A'}</strong> · Lecturer: {e.lecturer_name || 'N/A'}
+                                        </p>
+                                        <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10.5px]">
+                                          <span className="text-slate-400">Duration: {e.duration_minutes}m</span>
+                                          <div className="flex items-center gap-1.5">
+                                            {canEditExamStudio && (
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSelectedExam(e);
+                                                  handlePreviewExamScorecard(e);
+                                                }}
+                                                className="px-2 py-0.5 bg-purple-50 text-purple-700 hover:bg-purple-100 rounded font-bold cursor-pointer"
+                                              >
+                                                Studio
+                                              </button>
+                                            )}
+                                            {canApproveExam && !e.is_approved_by_dean && e.is_published && (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleToggleDeanApproval(e)}
+                                                className="px-2 py-0.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-bold cursor-pointer"
+                                              >
+                                                Approve
+                                              </button>
+                                            )}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </details>
+                      ))
+                    )}
                   </div>
                 ) : (
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -3733,8 +3905,8 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                   ) : (
                     questions.map((q, idx) => (
                       <div key={q.id} className="p-3.5 bg-white rounded-xl border border-emerald-200/80 shadow-sm text-xs space-y-2">
-                        <div className="flex justify-between items-start border-b border-slate-100 pb-1.5">
-                          <div className="space-y-0.5">
+                        <div className="flex justify-between items-start border-b border-slate-100 pb-1.5 gap-2">
+                          <div className="space-y-0.5 flex-1">
                             <div className="flex items-center gap-1.5">
                               <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-extrabold text-[10px]">
                                 Section {q.section || 'A'}
@@ -3745,6 +3917,16 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                             </div>
                             <span className="font-bold text-slate-850 block">Q{q.question_number || idx + 1}: {q.question_text || q.text}</span>
                           </div>
+                          {(!selectedExam.is_approved_by_dean || isAdmin) && !isExecutiveReadOnly && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenQuestionInStudio(selectedExam, q)}
+                              className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 font-extrabold rounded-lg text-[10px] border border-amber-300 cursor-pointer shrink-0"
+                              title="Edit question in Studio to attach tables, formulas, and images"
+                            >
+                              ✏️ Edit &amp; Attach Tables/Images
+                            </button>
+                          )}
                         </div>
                         {(q.question_type || 'mcq') === 'mcq' && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
@@ -6204,7 +6386,7 @@ MARKING GUIDE: Award 2.5 marks for each well-explained RBAC safeguard (10 marks)
                                       }}
                                       className="px-2.5 py-1 bg-amber-100 text-amber-900 hover:bg-amber-200 text-[10px] font-extrabold rounded-lg border border-amber-300 cursor-pointer shrink-0"
                                     >
-                                      ✏️ Edit Question
+                                      ✏️ Edit Question &amp; Attach Tables/Images
                                     </button>
                                   )}
                                 </div>

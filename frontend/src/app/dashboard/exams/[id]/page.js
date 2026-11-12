@@ -20,6 +20,9 @@ export default function TakeExamPage() {
   const [questions, setQuestions] = useState([]);
   const [attempt, setAttempt] = useState(null);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
+  const [mediaPermissionsGranted, setMediaPermissionsGranted] = useState(false);
+  const [requestingMedia, setRequestingMedia] = useState(false);
+  const [mediaError, setMediaError] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [lightboxImage, setLightboxImage] = useState(null);
@@ -174,7 +177,9 @@ export default function TakeExamPage() {
           }
 
           // Check if admin has enabled auto-submission on 3 tab switches
-          if (updated >= 3 && proctoringSettingRef.current?.auto_submit_on_tab_switch !== false) {
+          const isAutoSubmitOn = proctoringSettingRef.current?.auto_submit_on_tab_switch === true;
+          const isProctoringOn = proctoringSettingRef.current?.is_proctoring_enabled !== false;
+          if (updated >= 3 && isAutoSubmitOn && isProctoringOn) {
             autoSubmitExam(attemptRef.current?.id, null, updated, 'Security Lockdown: Exceeded maximum allowed tab switches (3/3).', 'security logs');
           }
           return updated;
@@ -308,6 +313,9 @@ export default function TakeExamPage() {
       const safeProc = procData || { is_proctoring_enabled: true, auto_submit_on_tab_switch: true };
       setProctoringSetting(safeProc);
       proctoringSettingRef.current = safeProc;
+      if (!safeProc.is_proctoring_enabled) {
+        setMediaPermissionsGranted(true);
+      }
 
       if (attemptData.completed_at) {
         router.push(`/dashboard/exams/${examId}/results`);
@@ -536,6 +544,24 @@ export default function TakeExamPage() {
     );
   }
 
+  const handleRequestMediaPermissions = async () => {
+    setRequestingMedia(true);
+    setMediaError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: true });
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
+      setCameraActive(true);
+      setMediaPermissionsGranted(true);
+    } catch (err) {
+      console.warn('Camera/microphone access denied or unavailable:', err);
+      setMediaError('Camera & Microphone Access Required: Live proctoring is enabled for this final examination. Please click the camera or lock icon in your browser address bar to allow camera and microphone access, then click Allow & Launch again.');
+    } finally {
+      setRequestingMedia(false);
+    }
+  };
+
   if (questions.length === 0) {
     return (
       <div className="p-6 bg-white rounded-xl border border-slate-100 text-center text-slate-500 text-sm font-medium">
@@ -549,6 +575,48 @@ export default function TakeExamPage() {
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto animate-fade-in relative">
+
+      {/* Pre-Launch Proctoring & Media Permissions Modal */}
+      {proctoringSetting.is_proctoring_enabled && !mediaPermissionsGranted && (
+        <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-5 shadow-2xl border border-slate-200 animate-slide-up text-center">
+            <div className="w-16 h-16 bg-red-100 rounded-2xl flex items-center justify-center mx-auto text-red-600 text-3xl font-black shadow-inner">
+              📷
+            </div>
+            <div className="space-y-2">
+              <span className="px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-100 text-red-800 border border-red-200">
+                Live Proctoring Required
+              </span>
+              <h3 className="text-lg font-black text-slate-900">
+                Grant Camera &amp; Microphone Access
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Clarke International University examination regulations require active continuous webcam and audio monitoring during this final examination. Please allow access to proceed.
+              </p>
+            </div>
+
+            {mediaError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-left text-xs text-red-800 font-medium">
+                {mediaError}
+              </div>
+            )}
+
+            <div className="pt-2 space-y-3">
+              <button
+                type="button"
+                onClick={handleRequestMediaPermissions}
+                disabled={requestingMedia}
+                className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer disabled:opacity-50"
+              >
+                {requestingMedia ? 'Verifying Devices...' : '📷 🎙️ Allow Camera & Microphone Access'}
+              </button>
+              <p className="text-[10px] text-slate-400">
+                Your video stream is encrypted and transmitted directly to the institutional proctoring server.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
       
       {/* Live Proctoring Banner */}
       {proctoringSetting.is_proctoring_enabled && (

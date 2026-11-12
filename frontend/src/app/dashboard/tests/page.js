@@ -71,6 +71,7 @@ export default function TestPortalPage() {
   const [selectedSemesterFilter, setSelectedSemesterFilter] = useState('All');
   const [selectedAcademicYearFilter, setSelectedAcademicYearFilter] = useState('All');
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
+  const [testViewMode, setTestViewMode] = useState('flat'); // 'flat' | 'grouped'
   // Bulk Actions & Expansion State for Tests
   const [selectedTestIds, setSelectedTestIds] = useState([]);
   const [expandedTestIds, setExpandedTestIds] = useState([]);
@@ -926,6 +927,19 @@ ANSWER: C`;
     }
   };
 
+  const handleToggleTabSwitchAutoSubmit = async () => {
+    if (isExecutiveReadOnly) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-settings/toggle_tab_switch_auto_submit/');
+      setSuccessMsg(res.detail || 'Tab switch auto-submit rule updated successfully.');
+      loadPortalData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to toggle tab switch auto-submit.');
+    }
+  };
+
   const handleSelectTestForQuestions = async (testItem) => {
     setSelectedTest(testItem);
     setActiveTab('builder');
@@ -1208,6 +1222,29 @@ ANSWER: C`;
     return !activeFacultiesList.some(f => f.code === fCode);
   });
 
+  const testFacultyCourseTree = useMemo(() => {
+    return activeFacultiesList.map(fac => {
+      const facCourses = courses.filter(c => c.faculty === fac.id || c.faculty_code === fac.code);
+      const courseGroups = facCourses.map(course => {
+        const courseTests = filteredTests.filter(t => {
+          return t.course === course.id || t.course_code === course.code || (t.additional_courses && t.additional_courses.includes(course.id));
+        });
+        return { course, tests: courseTests };
+      }).filter(cg => cg.tests.length > 0 || !testSearchQuery);
+
+      const directFacTests = filteredTests.filter(t => {
+        const fCode = t.faculty_code || (courses.find(c => c.id === t.course)?.faculty_code);
+        return fCode === fac.code;
+      });
+
+      return {
+        faculty: fac,
+        courses: courseGroups,
+        totalTests: directFacTests.length
+      };
+    }).filter(fg => fg.totalTests > 0 || !testSearchQuery);
+  }, [activeFacultiesList, courses, filteredTests, testSearchQuery]);
+
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentTestCleared = Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
@@ -1222,7 +1259,7 @@ ANSWER: C`;
       {/* Header & Metrics */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <h2 className="text-xl font-bold text-slate-850">CIU Continuous Assessment & Test Portal</h2>
+          <h2 className="text-xl font-bold text-slate-850">CIU Continuous Assessment &amp; Test Portal</h2>
           <p className="text-slate-500 text-xs font-medium mt-0.5">Timed tests, automatic score release controls, live proctoring, and question banks.</p>
         </div>
 
@@ -1236,13 +1273,52 @@ ANSWER: C`;
             </span>
             {isAdmin && !isExecutiveReadOnly && (
               <button
+                type="button"
                 onClick={handleToggleProctoring}
-                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium"
+                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium cursor-pointer"
               >
                 Toggle
               </button>
             )}
           </div>
+
+          {/* 3-Tab Violation Auto-Submission Switch */}
+          <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+            <span className={`w-2.5 h-2.5 rounded-full ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-600' : 'bg-slate-400'}`}></span>
+            <span className="text-xs font-extrabold uppercase">
+              3-Tab Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
+            </span>
+            {isAdmin && !isExecutiveReadOnly && (
+              <button
+                type="button"
+                onClick={handleToggleTabSwitchAutoSubmit}
+                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium cursor-pointer"
+                title="Toggle whether 3 tab switches automatically submit the candidate test paper"
+              >
+                Toggle
+              </button>
+            )}
+          </div>
+
+          {/* View Mode Toggle: Flat Catalog vs Grouped by Faculty & Course */}
+          {user?.role !== 'student' && (
+            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={() => setTestViewMode('flat')}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                📋 Flat Table
+              </button>
+              <button
+                type="button"
+                onClick={() => setTestViewMode('grouped')}
+                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'grouped' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                🏢 Grouped by Faculty &amp; Course
+              </button>
+            </div>
+          )}
 
           <div className="green-card px-3.5 py-1.5 rounded-xl text-center">
             <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Active Tests</span>
@@ -2026,7 +2102,7 @@ ANSWER: C`;
               </div>
             </div>
 
-            {/* High-Density Tests List Table */}
+            {/* High-Density Tests List Table or Grouped by Faculty & Course */}
             {loading ? (
               <TableSkeleton rows={8} cols={9} />
             ) : filteredTests.length === 0 ? (
@@ -2034,6 +2110,79 @@ ANSWER: C`;
                 <span className="text-3xl block">📝</span>
                 <p className="text-slate-700 font-bold text-sm">No tests match your active filter criteria</p>
                 <p className="text-slate-500 text-xs">Try selecting a different faculty or clearing your search term.</p>
+              </div>
+            ) : testViewMode === 'grouped' ? (
+              <div className="space-y-4">
+                {testFacultyCourseTree.length === 0 ? (
+                  <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
+                    <span className="text-3xl block">📝</span>
+                    <p className="text-slate-700 font-bold text-sm">No tests found under assigned faculties &amp; courses</p>
+                  </div>
+                ) : (
+                  testFacultyCourseTree.map(fGroup => (
+                    <details key={fGroup.faculty.id} open className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden group">
+                      <summary className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between cursor-pointer font-bold text-slate-900 text-xs select-none">
+                        <div className="flex items-center gap-2">
+                          <span className="text-base">🏢</span>
+                          <span>{fGroup.faculty.name} ({fGroup.faculty.code})</span>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                          {fGroup.totalTests} Test{fGroup.totalTests === 1 ? '' : 's'}
+                        </span>
+                      </summary>
+                      <div className="p-4 space-y-3.5">
+                        {fGroup.courses.length === 0 ? (
+                          <p className="text-slate-400 text-xs italic py-2">No course-specific tests scheduled in this faculty.</p>
+                        ) : (
+                          fGroup.courses.map(cGroup => (
+                            <div key={cGroup.course.id} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2.5">
+                              <div className="flex items-center justify-between">
+                                <h4 className="font-extrabold text-xs text-slate-800 flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-brand-light/10 text-brand-dark font-mono text-[10px]">
+                                    {cGroup.course.code}
+                                  </span>
+                                  <span>{cGroup.course.name}</span>
+                                </h4>
+                                <span className="text-[10px] font-bold text-slate-500">
+                                  {cGroup.tests.length} Test{cGroup.tests.length === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {cGroup.tests.map(t => (
+                                  <div key={t.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
+                                    <div className="flex items-start justify-between gap-1.5">
+                                      <span className="font-bold text-slate-900 block truncate" title={t.title}>{t.title}</span>
+                                      <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${t.is_published ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                        {t.is_published ? 'Published' : 'Draft'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">
+                                      Unit: <strong className="text-slate-700">{t.course_unit_name || 'N/A'}</strong> · Lecturer: {t.lecturer_name || 'N/A'}
+                                    </p>
+                                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10.5px]">
+                                      <span className="text-slate-400">Duration: {t.duration_minutes}m · Pass: {t.pass_percentage}%</span>
+                                      <div className="flex items-center gap-1.5">
+                                        {canCreateTest && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleSelectTestForQuestions(t)}
+                                            className="px-2 py-0.5 bg-brand-light/10 text-brand-dark hover:bg-brand-light/20 rounded font-bold cursor-pointer"
+                                          >
+                                            Builder
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </details>
+                  ))
+                )}
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">

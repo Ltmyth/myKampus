@@ -433,9 +433,41 @@ export default function ExamResultsPage() {
                         Candidate Submitted Answer / Workings:
                       </span>
                       <p className="text-slate-850 font-medium whitespace-pre-wrap leading-relaxed text-xs">
-                        {studentAns ? String(studentAns) : <span className="italic text-slate-400">(No written answer provided)</span>}
+                        {studentAns ? (typeof studentAns === 'object' ? JSON.stringify(studentAns, null, 2) : String(studentAns)) : <span className="italic text-slate-400">(No written answer provided)</span>}
                       </p>
                     </div>
+
+                    {/* Candidate Submitted Table (if structured table or markdown pipe schedule) */}
+                    {typeof studentAns === 'object' && studentAns?.headers ? (
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Candidate Submitted Table Schedule:</span>
+                        <QuestionTableViewer tableData={studentAns} title="Candidate Table Submission" />
+                      </div>
+                    ) : typeof studentAns === 'string' && studentAns.includes('|') ? (
+                      <div className="space-y-1">
+                        <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Candidate Submitted Schedule / Table:</span>
+                        <QuestionTableViewer rawText={studentAns} title="Candidate Table Submission" />
+                      </div>
+                    ) : null}
+
+                    {/* Examiner Structured Grading & Marks Awarded */}
+                    {attempt.structured_grades && attempt.structured_grades[q.id] && (
+                      <div className="p-3 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-extrabold uppercase text-emerald-900 tracking-wider">
+                            👨‍🏫 Examiner Awarded Score:
+                          </span>
+                          <span className="font-black text-xs text-emerald-950 bg-emerald-100 px-2.5 py-0.5 rounded-lg border border-emerald-300">
+                            {attempt.structured_grades[q.id].marks_awarded ?? attempt.structured_grades[q.id].score ?? 0} / {q.points || 1} Marks
+                          </span>
+                        </div>
+                        {attempt.structured_grades[q.id].feedback && (
+                          <p className="text-xs text-emerald-950 font-medium italic mt-1">
+                            <strong>Examiner Comment:</strong> &quot;{attempt.structured_grades[q.id].feedback}&quot;
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     {q.guidelines && (
                       <div className="p-3 bg-purple-50/70 border border-purple-200 rounded-xl text-purple-950 text-xs">

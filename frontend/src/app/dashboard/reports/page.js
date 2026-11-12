@@ -29,7 +29,10 @@ export default function ReportsDashboardPage() {
   const [selectedCourseUnit, setSelectedCourseUnit] = useState('ALL');
 
   // Navigation tab for authorized staff
-  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'test_analytics' | 'cleared_non_attempting' | 'submissions_hierarchy'
+  const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'test_analytics' | 'cleared_non_attempting' | 'submissions_hierarchy' | 'lecturer_status'
+  const [assessmentType, setAssessmentType] = useState('all'); // 'all' | 'exams' | 'tests'
+  const [lecturerComplianceFilter, setLecturerComplianceFilter] = useState('ALL'); // 'ALL' | 'COMPLIANT' | 'MISSING_EXAM' | 'MISSING_TEST' | 'NEITHER'
+  const [lecturerSearch, setLecturerSearch] = useState('');
 
   // Search & filter state
   const [analyticsSearch, setAnalyticsSearch] = useState('');
@@ -93,6 +96,9 @@ export default function ReportsDashboardPage() {
       if (clearedFilter && !['ALL', 'undefined', 'null', ''].includes(String(clearedFilter).trim())) {
         queryParams.push(`clearance=${encodeURIComponent(String(clearedFilter).trim())}`);
       }
+      if (assessmentType && assessmentType !== 'all') {
+        queryParams.push(`assessment_type=${encodeURIComponent(assessmentType)}`);
+      }
       const queryString = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
 
       const res = await api.get(`/reports/summary/${queryString}`);
@@ -119,7 +125,7 @@ export default function ReportsDashboardPage() {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [selectedFaculty, selectedCourse, selectedSemester, selectedAcademicYear, selectedCourseUnit, clearedFilter]);
+  }, [selectedFaculty, selectedCourse, selectedSemester, selectedAcademicYear, selectedCourseUnit, clearedFilter, assessmentType]);
 
   useEffect(() => {
     fetchReportSummary();
@@ -206,6 +212,58 @@ export default function ReportsDashboardPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  // Filtered Lecturer Assessment Compliance List
+  const filteredLecturers = useMemo(() => {
+    const list = report?.lecturer_assessment_status?.lecturers || [];
+    return list.filter(lec => {
+      if (lecturerComplianceFilter === 'COMPLIANT' && !lec.is_compliant) return false;
+      if (lecturerComplianceFilter === 'MISSING_EXAM' && (lec.has_set_exam || !lec.has_set_test)) return false;
+      if (lecturerComplianceFilter === 'MISSING_TEST' && (lec.has_set_test || !lec.has_set_exam)) return false;
+      if (lecturerComplianceFilter === 'NEITHER' && (lec.has_set_exam || lec.has_set_test)) return false;
+
+      if (!lecturerSearch) return true;
+      const q = lecturerSearch.toLowerCase().trim();
+      return (
+        (lec.name || '').toLowerCase().includes(q) ||
+        (lec.username || '').toLowerCase().includes(q) ||
+        (lec.email || '').toLowerCase().includes(q) ||
+        (lec.faculties || []).some(f => f.toLowerCase().includes(q)) ||
+        (lec.courses || []).some(c => c.toLowerCase().includes(q)) ||
+        (lec.course_units || []).some(u => u.toLowerCase().includes(q))
+      );
+    });
+  }, [report, lecturerComplianceFilter, lecturerSearch]);
+
+  const downloadLecturerComplianceCSV = () => {
+    const rows = filteredLecturers;
+    if (!rows || rows.length === 0) return;
+    const headers = ['Lecturer Name', 'Staff ID / Username', 'Email', 'Assigned Faculties', 'Assigned Courses', 'Course Units', 'Exams Set', 'Tests Set', 'Compliance Status', 'Missing Assessments'];
+    const csvRows = [
+      headers.map(h => `"${h}"`).join(','),
+      ...rows.map(r => [
+        `"${r.name || ''}"`,
+        `"${r.username || ''}"`,
+        `"${r.email || ''}"`,
+        `"${(r.faculties || []).join('; ')}"`,
+        `"${(r.courses || []).join('; ')}"`,
+        `"${(r.course_units || []).join('; ')}"`,
+        r.exam_count || 0,
+        r.test_count || 0,
+        `"${r.compliance_status || (r.is_compliant ? 'COMPLIANT' : 'NON_COMPLIANT')}"`,
+        `"${(r.missing || []).join('; ')}"`
+      ].join(','))
+    ];
+    const blob = new Blob([csvRows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `CIU_Lecturer_Assessment_Compliance_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Modern Shimmer Skeleton Loader for Reports Dashboard
@@ -426,6 +484,48 @@ export default function ReportsDashboardPage() {
       {user?.role !== 'student' && report && (
         <div className="space-y-6">
 
+          {/* Assessment Separation Filter (All vs Exams vs Continuous Tests) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">🎯 Assessment Data:</span>
+              <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('all')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'all' ? 'bg-brand-dark text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  📊 All Combined
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('exams')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'exams' ? 'bg-purple-800 text-white shadow-2xs' : 'text-slate-600 hover:text-purple-800'
+                  }`}
+                >
+                  📝 Examinations Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('tests')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'tests' ? 'bg-emerald-700 text-white shadow-2xs' : 'text-slate-600 hover:text-emerald-700'
+                  }`}
+                >
+                  🧪 Continuous Tests Only
+                </button>
+              </div>
+            </div>
+
+            {assessmentType !== 'all' && (
+              <span className="text-[11px] font-extrabold text-purple-900 bg-purple-50 border border-purple-200 px-2.5 py-1 rounded-lg">
+                Showing data for: {assessmentType === 'exams' ? 'Official Final Examinations' : 'Continuous Assessment Tests'}
+              </span>
+            )}
+          </div>
+
           {/* Interactive Modern Navigation Tab Bar */}
           <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
             <button
@@ -449,7 +549,7 @@ export default function ReportsDashboardPage() {
               }`}
             >
               <span>🧪</span>
-              <span>Course &amp; Faculty Test Analytics</span>
+              <span>Course &amp; Faculty Analytics</span>
               {report?.course_test_analytics && (
                 <span className={`px-2 py-0.2 rounded-full text-[10px] font-extrabold ${activeTab === 'test_analytics' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
                   {report.course_test_analytics.length} Courses
@@ -490,6 +590,26 @@ export default function ReportsDashboardPage() {
                 </span>
               )}
             </button>
+
+            {/* Lecturer Assessment Setting Status Tab */}
+            {isExecutiveUser && (
+              <button
+                onClick={() => setActiveTab('lecturer_status')}
+                className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center space-x-2 cursor-pointer ${
+                  activeTab === 'lecturer_status'
+                    ? 'bg-brand-dark text-white shadow-sm'
+                    : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-200/80'
+                }`}
+              >
+                <span>👨‍🏫</span>
+                <span>Lecturer Setting Status</span>
+                {report?.lecturer_assessment_status && (
+                  <span className={`px-2 py-0.2 rounded-full text-[10px] font-extrabold ${activeTab === 'lecturer_status' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
+                    {report.lecturer_assessment_status.compliance_rate_pct}% Compliant
+                  </span>
+                )}
+              </button>
+            )}
           </div>
 
           {/* =====================================================================
@@ -1841,51 +1961,354 @@ export default function ReportsDashboardPage() {
             </div>
           )}
 
+          {/* =====================================================================
+              TAB 5: LECTURER ASSESSMENT COMPLIANCE STATUS
+          ===================================================================== */}
+          {activeTab === 'lecturer_status' && (
+            <div className="space-y-6 animate-fade-in">
+              {/* Header & KPI Cards */}
+              <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-2xs space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-base font-black text-slate-850 flex items-center gap-2">
+                      <span>👨‍🏫</span>
+                      <span>Lecturer Assessment Setting &amp; Compliance Audit</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">
+                      Executive oversight detailing lecturers who have set examinations and continuous tests vs. those with pending or missing papers across faculties and courses.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={downloadLecturerComplianceCSV}
+                    disabled={filteredLecturers.length === 0}
+                    className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <span>📥</span>
+                    <span>Export Compliance CSV</span>
+                  </button>
+                </div>
+
+                {/* 5-KPI High-Level Cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 text-center space-y-1">
+                    <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Total Lecturers</span>
+                    <span className="text-2xl font-black text-slate-900">{report.lecturer_assessment_status?.total_lecturers ?? 0}</span>
+                    <span className="text-[9.5px] text-slate-500 block">Assigned academic staff</span>
+                  </div>
+                  <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200 text-center space-y-1">
+                    <span className="text-[10px] text-emerald-800 font-bold uppercase tracking-wider block">Both Exam &amp; Test Set</span>
+                    <span className="text-2xl font-black text-emerald-700">{report.lecturer_assessment_status?.both_set_count ?? 0}</span>
+                    <span className="text-[9.5px] text-emerald-600 block">Fully Compliant</span>
+                  </div>
+                  <div className="bg-purple-50/70 p-3.5 rounded-2xl border border-purple-200 text-center space-y-1">
+                    <span className="text-[10px] text-purple-800 font-bold uppercase tracking-wider block">Exam Set</span>
+                    <span className="text-2xl font-black text-purple-700">{report.lecturer_assessment_status?.exam_set_count ?? 0}</span>
+                    <span className="text-[9.5px] text-purple-600 block">Final Papers Prepared</span>
+                  </div>
+                  <div className="bg-blue-50/70 p-3.5 rounded-2xl border border-blue-200 text-center space-y-1">
+                    <span className="text-[10px] text-blue-800 font-bold uppercase tracking-wider block">Test Set</span>
+                    <span className="text-2xl font-black text-blue-700">{report.lecturer_assessment_status?.test_set_count ?? 0}</span>
+                    <span className="text-[9.5px] text-blue-600 block">Continuous Tests Ready</span>
+                  </div>
+                  <div className="bg-rose-50/70 p-3.5 rounded-2xl border border-rose-200 text-center space-y-1">
+                    <span className="text-[10px] text-rose-800 font-bold uppercase tracking-wider block">Neither Set</span>
+                    <span className="text-2xl font-black text-rose-700">{report.lecturer_assessment_status?.neither_set_count ?? 0}</span>
+                    <span className="text-[9.5px] text-rose-600 font-bold block">🚨 Non-Compliant</span>
+                  </div>
+                </div>
+
+                {/* Filter pills & Search Bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'ALL', label: `All (${report.lecturer_assessment_status?.total_lecturers ?? 0})` },
+                      { id: 'COMPLIANT', label: `✅ Fully Compliant (${report.lecturer_assessment_status?.both_set_count ?? 0})` },
+                      { id: 'MISSING_EXAM', label: `⚠️ Missing Exam` },
+                      { id: 'MISSING_TEST', label: `⚠️ Missing Test` },
+                      { id: 'NEITHER', label: `🚨 Neither Set (${report.lecturer_assessment_status?.neither_set_count ?? 0})` },
+                    ].map(f => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setLecturerComplianceFilter(f.id)}
+                        className={`px-3 py-1 rounded-xl text-xs font-bold transition cursor-pointer border ${
+                          lecturerComplianceFilter === f.id
+                            ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <input
+                      type="text"
+                      placeholder="Search lecturer, faculty, course..."
+                      value={lecturerSearch}
+                      onChange={(e) => setLecturerSearch(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-400"
+                    />
+                    {lecturerSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setLecturerSearch('')}
+                        className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Table of Lecturers */}
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-2xs overflow-hidden">
+                <div className="overflow-x-auto custom-scrollbar">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                        <th className="py-3 px-4">Lecturer Information</th>
+                        <th className="py-3 px-3">Assigned Faculty &amp; Courses</th>
+                        <th className="py-3 px-3">Assigned Course Units</th>
+                        <th className="py-3 px-3 text-center">Exam Setting</th>
+                        <th className="py-3 px-3 text-center">Test Setting</th>
+                        <th className="py-3 px-3 text-center">Compliance Status</th>
+                        <th className="py-3 px-4">Missing Requirements</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-700">
+                      {filteredLecturers.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-12 text-center text-slate-400 italic">
+                            No lecturers match the selected compliance or search criteria.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredLecturers.map(lec => (
+                          <tr key={lec.id} className="hover:bg-slate-50/80 transition">
+                            <td className="py-3 px-4 font-bold text-slate-900">
+                              <span className="block">{lec.name}</span>
+                              <span className="text-[10px] text-slate-400 font-mono font-medium block">
+                                {lec.username} · {lec.email || 'No email registered'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-slate-600">
+                              <div className="space-y-0.5 max-w-[220px]">
+                                {(lec.faculties || []).map((f, i) => (
+                                  <span key={i} className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[9.5px] block truncate">
+                                    🏢 {f}
+                                  </span>
+                                ))}
+                                {(lec.courses || []).map((c, i) => (
+                                  <span key={i} className="text-[10.5px] text-slate-500 block truncate" title={c}>
+                                    📚 {c}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-slate-600">
+                              <div className="space-y-0.5 max-w-[200px]">
+                                {(lec.course_units || []).length === 0 ? (
+                                  <span className="text-[10px] text-slate-400 italic">No assigned units</span>
+                                ) : (
+                                  (lec.course_units || []).map((u, i) => (
+                                    <span key={i} className="text-[10px] font-mono font-medium text-slate-700 block truncate" title={u}>
+                                      • {u}
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className={`px-2 py-0.5 rounded text-[10.5px] font-black uppercase ${
+                                lec.has_set_exam
+                                  ? 'bg-purple-100 text-purple-900 border border-purple-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}>
+                                {lec.has_set_exam ? `✅ ${lec.exam_count} Set` : '❌ Not Set'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className={`px-2 py-0.5 rounded text-[10.5px] font-black uppercase ${
+                                lec.has_set_test
+                                  ? 'bg-blue-100 text-blue-900 border border-blue-200'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                              }`}>
+                                {lec.has_set_test ? `✅ ${lec.test_count} Set` : '❌ Not Set'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-3 text-center">
+                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                lec.is_compliant
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : (lec.has_set_exam || lec.has_set_test)
+                                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                  : 'bg-rose-100 text-rose-800 border border-rose-300'
+                              }`}>
+                                {lec.is_compliant
+                                  ? '✓ Fully Compliant'
+                                  : (lec.has_set_exam ? '⚠️ Missing Test' : (lec.has_set_test ? '⚠️ Missing Exam' : '🚨 Missing Both'))}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              {(lec.missing || []).length === 0 ? (
+                                <span className="text-[10px] font-bold text-emerald-700">None · All Assessments Set</span>
+                              ) : (
+                                <ul className="space-y-0.5 text-[10.5px] text-rose-700 font-medium">
+                                  {lec.missing.map((m, idx) => (
+                                    <li key={idx} className="flex items-center gap-1">
+                                      <span>⚠️</span>
+                                      <span>{m}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
         </div>
       )}
 
       {/* =========================================================================
-          STUDENT REPORT VIEW (Preserved and Elevated)
+          STUDENT REPORT VIEW (Preserved and Elevated with Customized Counts)
       ========================================================================= */}
       {user?.role === 'student' && report && (
         <div className="space-y-8 animate-fade-in">
-          {/* Key Metrics Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+
+          {/* Assessment Separation Filter for Student */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">🎯 Filter Report:</span>
+              <div className="flex items-center bg-white p-1 rounded-xl border border-slate-200 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('all')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'all' ? 'bg-brand-dark text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  📊 All Academic Data
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('exams')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'exams' ? 'bg-purple-800 text-white shadow-2xs' : 'text-slate-600 hover:text-purple-800'
+                  }`}
+                >
+                  📝 Final Exams Only
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssessmentType('tests')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    assessmentType === 'tests' ? 'bg-emerald-700 text-white shadow-2xs' : 'text-slate-600 hover:text-emerald-700'
+                  }`}
+                >
+                  🧪 Continuous Tests Only
+                </button>
+              </div>
+            </div>
+
+            <span className="text-[11px] font-bold text-slate-600 bg-white border border-slate-200 px-3 py-1 rounded-xl shadow-2xs">
+              Academic Year: <strong>{selectedAcademicYear || '2026/2027'}</strong>
+            </span>
+          </div>
+
+          {/* Customized Enrolled Course, Course Unit, Test, and Exam Counts Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             
-            {/* Exam Performance Card */}
-            <div className="green-card rounded-2xl p-6 space-y-3">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Official Examinations</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-slate-850">{report.exams_done ?? 0}</span>
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  {report.exams_passed ?? 0} Passed
-                </span>
+            {/* 1. Academic Enrolled Courses & Registered Course Units */}
+            <div className="green-card rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Academic Enrollment</span>
+                <span className="text-xs">📚</span>
               </div>
-              <p className="text-xs text-slate-500 font-medium">Failed: <span className="font-bold text-red-600">{report.exams_failed ?? 0}</span></p>
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-black text-slate-850">
+                    {report.enrolled_courses_count ?? (user?.assigned_courses?.length || 1)}
+                  </span>
+                  <span className="text-[11px] font-bold text-brand-dark bg-brand-light/10 px-2 py-0.5 rounded border border-brand-light/20">
+                    Enrolled Courses
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between pt-1 border-t border-slate-100 text-xs text-slate-600 font-medium">
+                  <span>Registered Units:</span>
+                  <strong className="text-slate-900 font-bold">{report.enrolled_course_units_count ?? (report.course_reports?.length || 0)} Units</strong>
+                </div>
+              </div>
             </div>
 
-            {/* Test Performance Card */}
-            <div className="green-card rounded-2xl p-6 space-y-3">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Continuous Tests &amp; Quizzes</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-slate-850">{report.tests_done ?? 0}</span>
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  {report.tests_passed ?? 0} Passed
-                </span>
+            {/* 2. Official Examinations Performance & Counts */}
+            <div className="green-card rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Final Examinations</span>
+                <span className="text-xs">📝</span>
               </div>
-              <p className="text-xs text-slate-500 font-medium">Avg. Score: <span className="font-bold text-brand-dark">{report.average_test_score ?? 0}%</span></p>
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-black text-slate-850">{report.exams_done ?? 0}</span>
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                    {report.exams_passed ?? 0} Passed
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between pt-1 border-t border-slate-100 text-xs text-slate-600 font-medium">
+                  <span>Pending Exams:</span>
+                  <span className="font-bold text-amber-700">{report.pending_exams_count ?? 0} Pending</span>
+                </div>
+              </div>
             </div>
 
-            {/* Class Attendance Card */}
-            <div className="green-card rounded-2xl p-6 space-y-3">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Class Attendance</span>
-              <div className="flex items-baseline justify-between">
-                <span className="text-3xl font-black text-brand-dark">{report.attendance_count ?? 0}</span>
-                <span className="text-xs font-bold text-brand-medium bg-brand-light/10 px-2 py-0.5 rounded border border-brand-light/20">
-                  Verified Check-ins
-                </span>
+            {/* 3. Continuous Assessment Tests & Quizzes */}
+            <div className="green-card rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Continuous Tests</span>
+                <span className="text-xs">🧪</span>
               </div>
-              <p className="text-xs text-slate-500 font-medium">Status: <span className="font-bold text-emerald-600">Active Enrolled Student</span></p>
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-black text-slate-850">{report.tests_done ?? 0}</span>
+                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                    {report.tests_passed ?? 0} Passed
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between pt-1 border-t border-slate-100 text-xs text-slate-600 font-medium">
+                  <span>Avg Test Score:</span>
+                  <strong className="text-brand-dark font-bold">{report.average_test_score ?? 0}%</strong>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. Verified Class Attendance & Tuition Gate */}
+            <div className="green-card rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Attendance &amp; Status</span>
+                <span className="text-xs">✅</span>
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-2xl font-black text-brand-dark">{report.attendance_count ?? 0}</span>
+                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                    Check-ins
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between pt-1 border-t border-slate-100 text-xs text-slate-600 font-medium">
+                  <span>Tuition Clearance:</span>
+                  <strong className="text-emerald-700 font-bold">{user?.tuition_paid_percentage ?? 100}% Cleared</strong>
+                </div>
+              </div>
             </div>
 
           </div>
