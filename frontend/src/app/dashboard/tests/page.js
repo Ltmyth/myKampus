@@ -1249,7 +1249,7 @@ ANSWER: C`;
           return t.course === course.id || t.course_code === course.code || (t.additional_courses && t.additional_courses.includes(course.id));
         });
         return { course, tests: courseTests };
-      }).filter(cg => cg.tests.length > 0 || !testSearchQuery);
+      }).filter(cg => cg.tests.length > 0 || !searchQuery);
 
       const directFacTests = filteredTests.filter(t => {
         const fCode = t.faculty_code || (courses.find(c => c.id === t.course)?.faculty_code);
@@ -1261,8 +1261,8 @@ ANSWER: C`;
         courses: courseGroups,
         totalTests: directFacTests.length
       };
-    }).filter(fg => fg.totalTests > 0 || !testSearchQuery);
-  }, [activeFacultiesList, courses, filteredTests, testSearchQuery]);
+    }).filter(fg => fg.totalTests > 0 || !searchQuery);
+  }, [activeFacultiesList, courses, filteredTests, searchQuery]);
 
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentTestCleared = Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
