@@ -291,6 +291,9 @@ export default function TestPortalPage() {
   const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
   const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
   const isLecturer = user?.role === 'lecturer';
+  const isDean = user?.role === 'dean';
+  const isFacultyAdmin = user?.role === 'faculty_admin';
+  const isFacultySecretary = user?.role === 'faculty_secretary';
   const canBuildTest = ['lecturer', 'admin', 'platform_coordinator'].includes(user?.role) && !['faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
 
   useEffect(() => {
@@ -336,6 +339,13 @@ export default function TestPortalPage() {
       )
     : user?.role === 'student'
     ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? courses.filter(c =>
+        (user?.assigned_faculties || []).includes(c.faculty) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === c.faculty || fd.code === c.faculty_code) ||
+        (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty))) ||
+        (user?.faculty_code && c.faculty_code === user.faculty_code)
+      )
     : courses;
 
   const studentYear = user?.year_of_study || 1;
@@ -384,6 +394,13 @@ export default function TestPortalPage() {
         (user?.assigned_faculties || []).includes(f.id) ||
         (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
         (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code)
+      )
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code)
       )
     : faculties;
 
@@ -1207,7 +1224,7 @@ ANSWER: C`;
   const passRate = attempts.length > 0 ? ((attempts.filter(a => a.passed).length / attempts.length) * 100).toFixed(1) : '0';
 
   // Group Tests under Faculties for Staff
-  const activeFacultiesList = isLecturer || user?.role === 'student' ? scopedFaculties : faculties;
+  const activeFacultiesList = (isLecturer || user?.role === 'student' || isDean || isFacultyAdmin || isFacultySecretary) ? scopedFaculties : faculties;
   
   const testFacultyGroups = activeFacultiesList.map(fac => {
     const facTests = filteredTests.filter(t => {

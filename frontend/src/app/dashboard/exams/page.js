@@ -376,6 +376,7 @@ export default function ExamsPage() {
   const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
   const isFacultyAdmin = user?.role === 'faculty_admin';
   const isDean = user?.role === 'dean';
+  const isFacultySecretary = user?.role === 'faculty_secretary';
   const isRegistrarOrStaff = ['registrar', 'admin', 'platform_coordinator'].includes(user?.role);
   const canCreateTimetable = ['faculty_admin', 'registrar', 'admin', 'platform_coordinator'].includes(user?.role);
   const canApproveExam = ['dean', 'admin', 'platform_coordinator', 'faculty_admin'].includes(user?.role);
@@ -551,6 +552,13 @@ export default function ExamsPage() {
       )
     : user?.role === 'student'
     ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? courses.filter(c =>
+        (user?.assigned_faculties || []).includes(c.faculty) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === c.faculty || fd.code === c.faculty_code) ||
+        (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty))) ||
+        (user?.faculty_code && c.faculty_code === user.faculty_code)
+      )
     : courses;
 
   const studentYear = user?.year_of_study || 1;
@@ -599,6 +607,13 @@ export default function ExamsPage() {
         (user?.assigned_faculties || []).includes(f.id) ||
         (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
         (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code)
+      )
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code)
       )
     : faculties;
 
@@ -1790,7 +1805,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
   };
 
   // Group Exams under Scoped Faculties for Staff & Students
-  const activeFacultiesList = isLecturer || user?.role === 'student' ? scopedFaculties : faculties;
+  const activeFacultiesList = (isLecturer || user?.role === 'student' || isDean || isFacultyAdmin || isFacultySecretary) ? scopedFaculties : faculties;
   
   const examsFiltered = exams.filter(e => {
     // Admins and Deans can filter by approval status

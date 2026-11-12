@@ -12,7 +12,7 @@ from datetime import timedelta
 from rest_framework.test import APIRequestFactory, force_authenticate
 from ciu_portal.models import User, Faculty, Course, CourseUnit, Exam, Test, ExamAttempt, TestAttempt, ProctorSnapshot, SystemLog, ExamTimetable, Question
 from ciu_portal.views import (
-    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet, ExamTimetableViewSet, QuestionViewSet, ReportsViewSet
+    AdminUserViewSet, ExamViewSet, TestViewSet, VerifyPasswordView, ProctoringMonitorViewSet, ExamTimetableViewSet, QuestionViewSet, ReportsViewSet, CourseViewSet
 )
 
 def test_all():
@@ -894,8 +894,86 @@ TABLE_TITLE: Cohort Summary
     assert 'Timezone Offset Notice' in diag_tz['status_title']
     print("✓ Foreign timezone offset (UTC+0 vs EAT UTC+3) detected with 3-hour difference notice.")
 
+    # 18. Testing Lecturer Assessment & Student Performance Review by Faculty & Course (Dean & Authorized Users)
+    print("\n--- 18. Testing Lecturer Performance Review by Faculty & Assigned Course ---")
+    from ciu_portal.views import get_lecturer_assessment_compliance
+
+    # Create attempts for lecturer's exam and test to verify student performance metrics
+    st_perf_1, _ = User.objects.get_or_create(username='st_perf_01', defaults={'role': 'student', 'faculty': fac_sci})
+    st_perf_2, _ = User.objects.get_or_create(username='st_perf_02', defaults={'role': 'student', 'faculty': fac_sci})
+    
+    # Lecturer's exam attempt (exam #338 or any created exam for lecturer)
+    test_lec_exam = Exam.objects.filter(lecturer=lecturer).first()
+    if test_lec_exam:
+        ExamAttempt.objects.create(student=st_perf_1, exam=test_lec_exam, score=85.0, completed_at=timezone.now())
+        ExamAttempt.objects.create(student=st_perf_2, exam=test_lec_exam, score=45.0, completed_at=timezone.now())
+
+    # Lecturer's test attempt
+    test_lec_test = Test.objects.filter(lecturer=lecturer).first()
+    if test_lec_test:
+        TestAttempt.objects.create(student=st_perf_1, test=test_lec_test, score=90.0, passed=True, completed_at=timezone.now())
+        TestAttempt.objects.create(student=st_perf_2, test=test_lec_test, score=60.0, passed=True, completed_at=timezone.now())
+
+    # Call get_lecturer_assessment_compliance as Dean of FST
+    comp_result = get_lecturer_assessment_compliance(dean_fst, faculty_param=fac_sci.code)
+    assert 'summary' in comp_result
+    assert 'lecturers' in comp_result
+    assert comp_result['summary']['total_lecturers'] >= 1
+    
+    lec_entry = next((l for l in comp_result['lecturers'] if l['id'] == lecturer.id), None)
+    assert lec_entry is not None, "Dean of FST must see Lecturer CIU006 in compliance report"
+    assert lec_entry['exams_set_count'] >= 1
+    assert lec_entry['tests_set_count'] >= 1
+    assert lec_entry['exam_student_submissions'] >= 2, f"Expected >= 2 exam submissions, got {lec_entry['exam_student_submissions']}"
+    assert lec_entry['test_student_submissions'] >= 2, f"Expected >= 2 test submissions, got {lec_entry['test_student_submissions']}"
+    assert lec_entry['total_student_submissions'] >= 4, f"Expected >= 4 total submissions, got {lec_entry['total_student_submissions']}"
+    assert lec_entry['exam_avg_score'] > 0
+    assert lec_entry['test_avg_score'] > 0
+    assert lec_entry['overall_avg_score'] > 0
+    assert lec_entry['overall_pass_rate'] > 0
+    assert 'course_breakdown' in lec_entry
+    assert len(lec_entry['course_breakdown']) >= 1
+    assert 'exams_set' in lec_entry['course_breakdown'][0]
+    assert 'tests_set' in lec_entry['course_breakdown'][0]
+    print("✓ Dean successfully reviews lecturer exam/test performance including candidate scores, pass rates, and course breakdowns.")
+
+    # 18b. Scoped Action Endpoint & Foreign Faculty Leaks Prevention
+    reports_view_action = ReportsViewSet.as_view({'get': 'lecturer_assessment_status'})
+    req_dean_status = factory.get(f'/reports/lecturer_assessment_status/?faculty={fac_sci.code}&course={course_cs.code}')
+    force_authenticate(req_dean_status, user=dean_fst)
+    resp_dean_status = reports_view_action(req_dean_status)
+    assert resp_dean_status.status_code == 200
+    assert any(l['id'] == lecturer.id for l in resp_dean_status.data['lecturers'])
+
+    # Dean querying foreign faculty (FOMS) must return 0 lecturers (strict scoping)
+    req_dean_foreign = factory.get(f'/reports/lecturer_assessment_status/?faculty={fac_med.code}')
+    force_authenticate(req_dean_foreign, user=dean_fst)
+    resp_dean_foreign = reports_view_action(req_dean_foreign)
+    assert resp_dean_foreign.status_code == 200
+    assert len(resp_dean_foreign.data['lecturers']) == 0, f"Dean must receive 0 lecturers for foreign faculty, got {resp_dean_foreign.data['lecturers']}"
+    print("✓ Dean querying foreign faculty strictly receives 0 results without data leakage.")
+
+    # 18c. Course and ExamTimetable Scoping for Dean
+    view_course = CourseViewSet.as_view({'get': 'list'})
+    req_c_dean = factory.get('/courses/')
+    force_authenticate(req_c_dean, user=dean_fst)
+    resp_c_dean = view_course(req_c_dean)
+    assert resp_c_dean.status_code == 200
+    c_ids_dean = [c['id'] for c in resp_c_dean.data]
+    assert course_cs.id in c_ids_dean, "Dean must see FST course BCS"
+    assert course_med.id not in c_ids_dean, "Dean must NOT see FOMS course MBChB"
+
+    view_tt_dean = ExamTimetableViewSet.as_view({'get': 'list'})
+    req_tt_dean = factory.get('/exam-timetables/')
+    force_authenticate(req_tt_dean, user=dean_fst)
+    resp_tt_dean = view_tt_dean(req_tt_dean)
+    assert resp_tt_dean.status_code == 200
+    tt_ids_dean = [t['id'] for t in resp_tt_dean.data]
+    assert tt_shared.id in tt_ids_dean, "Dean must see FST timetable slot"
+    print("✓ Authorised users can only see courses, tests, exams, and exam timetables organised by respective assigned faculty.")
+
     print("\n==================================================")
-    print("✅ ALL 17 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 18 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":

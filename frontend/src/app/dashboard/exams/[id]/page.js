@@ -44,7 +44,7 @@ export default function TakeExamPage() {
   // Network & Draft Resilience
   const [isOffline, setIsOffline] = useState(typeof window !== 'undefined' ? !navigator.onLine : false);
   const [submissionFailed, setSubmissionFailed] = useState(false);
-  
+
   // Security log warnings
   const [tabSwitches, setTabSwitches] = useState(0);
   const [showSecurityWarning, setShowSecurityWarning] = useState(false);
@@ -131,7 +131,7 @@ export default function TakeExamPage() {
     try {
       const draftKey = `ciu_exam_draft_${examId}_${user.id}`;
       localStorage.setItem(draftKey, JSON.stringify(answers));
-    } catch (_) {}
+    } catch (_) { }
   }, [answers, examId, user]);
 
   // Real-time debounced progress sync to backend database (non-blocking)
@@ -142,7 +142,7 @@ export default function TakeExamPage() {
       api.post(`/attempts/${finalAttId}/save-progress/`, {
         answers,
         tab_switches: tabSwitchesRef.current || tabSwitches
-      }).catch(() => {});
+      }).catch(() => { });
     }, 2000);
     return () => clearTimeout(saveTimer);
   }, [answers, attempt?.id]);
@@ -186,7 +186,7 @@ export default function TakeExamPage() {
         });
       }
     };
-    
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -225,7 +225,7 @@ export default function TakeExamPage() {
               exam_id: parseInt(examId),
               tab_switches: tabSwitchesRef.current || tabSwitches,
               is_camera_active: true
-            }).catch(() => {});
+            }).catch(() => { });
           }
         }, 10000);
       } catch (err) {
@@ -335,7 +335,7 @@ export default function TakeExamPage() {
             loadedAnswers = { ...loadedAnswers, ...parsed };
           }
         }
-      } catch (_) {}
+      } catch (_) { }
       setAnswers(loadedAnswers);
 
       // Check for late start (> 1/3 of set duration)
@@ -409,7 +409,7 @@ export default function TakeExamPage() {
         const parsed = JSON.parse(draftStr);
         if (parsed && typeof parsed === 'object') mergedAnswers = { ...parsed };
       }
-    } catch (_) {}
+    } catch (_) { }
     if (answersRef.current && typeof answersRef.current === 'object') {
       mergedAnswers = { ...mergedAnswers, ...answersRef.current };
     }
@@ -436,7 +436,7 @@ export default function TakeExamPage() {
         const parsed = JSON.parse(draftStr);
         if (parsed && typeof parsed === 'object') mergedAnswers = { ...parsed };
       }
-    } catch (_) {}
+    } catch (_) { }
     if (answersRef.current && typeof answersRef.current === 'object') {
       mergedAnswers = { ...mergedAnswers, ...answersRef.current };
     }
@@ -450,7 +450,7 @@ export default function TakeExamPage() {
     try {
       const draftKey = `ciu_exam_draft_${examId}_${user?.id}`;
       localStorage.setItem(draftKey, JSON.stringify(mergedAnswers));
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       setLoading(true);
@@ -485,7 +485,7 @@ export default function TakeExamPage() {
 
       try {
         localStorage.removeItem(`ciu_exam_draft_${examId}_${user?.id}`);
-      } catch (_) {}
+      } catch (_) { }
 
       showToastSuccess('Exam paper submitted successfully! Redirecting to results...', 'Submission Complete');
       setTimeout(() => {
@@ -617,7 +617,7 @@ export default function TakeExamPage() {
           </div>
         </div>
       )}
-      
+
       {/* Live Proctoring Banner */}
       {proctoringSetting.is_proctoring_enabled && (
         <div className="bg-red-950 text-white p-3 rounded-2xl border border-red-800 shadow-md flex items-center justify-between text-xs animate-pulse">
@@ -661,7 +661,7 @@ export default function TakeExamPage() {
           <div className="flex items-center space-x-2">
             <span className="text-base">⏰</span>
             <span>
-              DEVICE CLOCK DRIFT: Your computer clock differs from Ugandan Official Time (Kampala EAT UTC+3) by ~{Math.round(Math.abs(clockSkewMs)/60000)} min. Assessment timing is locked to official university server time.
+              DEVICE CLOCK DRIFT: Your computer clock differs from Ugandan Official Time (Kampala EAT UTC+3) by ~{Math.round(Math.abs(clockSkewMs) / 60000)} min. Assessment timing is locked to official university server time.
             </span>
           </div>
           <button onClick={() => setShowSkewWarning(false)} className="px-2 py-0.5 bg-black/20 hover:bg-black/30 rounded text-[11px] cursor-pointer">
@@ -837,11 +837,10 @@ export default function TakeExamPage() {
                     key={secCode}
                     type="button"
                     onClick={() => setCurrentIdx(firstIdx)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${
-                      isActiveSec
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase transition cursor-pointer ${isActiveSec
                         ? 'bg-emerald-500 text-slate-950 shadow-xs'
                         : 'bg-white/10 text-white hover:bg-white/20'
-                    }`}
+                      }`}
                   >
                     Sec {secCode}
                   </button>
@@ -854,11 +853,11 @@ export default function TakeExamPage() {
 
       {/* Main wizard grid */}
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-        
+
         {/* Left Side: Active Question Panel */}
         <div className="lg:col-span-3 space-y-6">
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 min-h-[300px] flex flex-col justify-between">
-            
+
             {/* Question Text & Rich Attachments */}
             <div className="space-y-4">
               <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-slate-400 font-semibold border-b border-slate-100 pb-3">
@@ -1143,8 +1142,8 @@ export default function TakeExamPage() {
                       currentQ.question_type === 'calculation'
                         ? 'Show all your step-by-step mathematical workings, formulas used, substitutions, and final answer with units...'
                         : currentQ.question_type === 'tabular'
-                        ? 'Complete your tabular schedule or type your structured explanation below...'
-                        : 'Type your comprehensive structured answer here as required by the lecturer...'
+                          ? 'Complete your tabular schedule or type your structured explanation below...'
+                          : 'Type your comprehensive structured answer here as required by the lecturer...'
                     }
                     rows={9}
                     className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-mono sm:font-sans font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
@@ -1213,7 +1212,7 @@ export default function TakeExamPage() {
         <div className="space-y-6">
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100 space-y-4">
             <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Assessment Map</h3>
-            
+
             {/* Answered indicator block */}
             <div className="grid grid-cols-2 gap-2 text-[10px] border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-1.5 font-medium text-slate-500">
@@ -1391,11 +1390,11 @@ export default function TakeExamPage() {
                 </span>
               </div>
             </div>
-            
+
             <p className="text-xs text-slate-700 leading-relaxed">
               You are starting this assessment after more than <strong>one-third (1/3)</strong> of the scheduled duration has passed.
             </p>
-            
+
             <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 text-xs text-amber-900 space-y-1.5 font-medium">
               <p>⏱️ <strong>Strict Duration Policy:</strong> The assessment timer is enforced strictly to the dot.</p>
               <p>⚡ <strong>Automatic Submission:</strong> All answered and in-progress questions will be automatically finalized and submitted as soon as the countdown timer reaches zero (00:00:00).</p>

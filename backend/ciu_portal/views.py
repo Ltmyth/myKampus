@@ -2,6 +2,9 @@ import uuid
 import csv
 import re
 import random
+import logging
+
+logger = logging.getLogger(__name__)
 from django.db import models
 from django.utils import timezone
 from django.http import HttpResponse
@@ -4319,16 +4322,40 @@ class ExamViewSet(viewsets.ModelViewSet):
         course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
         if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
             if str(course_param).strip().isdigit():
-                qs = qs.filter(course_id=int(course_param.strip()))
+                c_id = int(course_param.strip())
+                qs = qs.filter(
+                    models.Q(course_id=c_id) |
+                    models.Q(course_unit__course_id=c_id) |
+                    models.Q(additional_courses__id=c_id) |
+                    models.Q(additional_course_units__course_id=c_id)
+                )
             else:
-                qs = qs.filter(course__code__iexact=str(course_param).strip())
+                c_code = str(course_param).strip()
+                qs = qs.filter(
+                    models.Q(course__code__iexact=c_code) |
+                    models.Q(course_unit__course__code__iexact=c_code) |
+                    models.Q(additional_courses__code__iexact=c_code) |
+                    models.Q(additional_course_units__course__code__iexact=c_code)
+                )
 
         faculty_param = self.request.query_params.get('faculty')
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
             if str(faculty_param).strip().isdigit():
-                qs = qs.filter(course__faculty_id=int(faculty_param.strip()))
+                f_id = int(faculty_param.strip())
+                qs = qs.filter(
+                    models.Q(course__faculty_id=f_id) |
+                    models.Q(course_unit__course__faculty_id=f_id) |
+                    models.Q(additional_courses__faculty_id=f_id) |
+                    models.Q(additional_course_units__course__faculty_id=f_id)
+                )
             else:
-                qs = qs.filter(course__faculty__code__iexact=str(faculty_param).strip())
+                f_code = str(faculty_param).strip()
+                qs = qs.filter(
+                    models.Q(course__faculty__code__iexact=f_code) |
+                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
+                    models.Q(additional_courses__faculty__code__iexact=f_code) |
+                    models.Q(additional_course_units__course__faculty__code__iexact=f_code)
+                )
 
         lecturer_param = self.request.query_params.get('lecturer') or self.request.query_params.get('lecturer_id')
         if lecturer_param and str(lecturer_param).strip() and str(lecturer_param).strip() != 'All':
@@ -5891,16 +5918,40 @@ class TestViewSet(viewsets.ModelViewSet):
         course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
         if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
             if str(course_param).strip().isdigit():
-                qs = qs.filter(course_id=int(course_param.strip()))
+                c_id = int(course_param.strip())
+                qs = qs.filter(
+                    models.Q(course_id=c_id) |
+                    models.Q(course_unit__course_id=c_id) |
+                    models.Q(additional_courses__id=c_id) |
+                    models.Q(additional_course_units__course_id=c_id)
+                )
             else:
-                qs = qs.filter(course__code__iexact=str(course_param).strip())
+                c_code = str(course_param).strip()
+                qs = qs.filter(
+                    models.Q(course__code__iexact=c_code) |
+                    models.Q(course_unit__course__code__iexact=c_code) |
+                    models.Q(additional_courses__code__iexact=c_code) |
+                    models.Q(additional_course_units__course__code__iexact=c_code)
+                )
 
         faculty_param = self.request.query_params.get('faculty')
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
             if str(faculty_param).strip().isdigit():
-                qs = qs.filter(course__faculty_id=int(faculty_param.strip()))
+                f_id = int(faculty_param.strip())
+                qs = qs.filter(
+                    models.Q(course__faculty_id=f_id) |
+                    models.Q(course_unit__course__faculty_id=f_id) |
+                    models.Q(additional_courses__faculty_id=f_id) |
+                    models.Q(additional_course_units__course__faculty_id=f_id)
+                )
             else:
-                qs = qs.filter(course__faculty__code__iexact=str(faculty_param).strip())
+                f_code = str(faculty_param).strip()
+                qs = qs.filter(
+                    models.Q(course__faculty__code__iexact=f_code) |
+                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
+                    models.Q(additional_courses__faculty__code__iexact=f_code) |
+                    models.Q(additional_course_units__course__faculty__code__iexact=f_code)
+                )
 
         category_param = self.request.query_params.get('category')
         if category_param and str(category_param).strip() and str(category_param).strip() != 'All':
@@ -6972,10 +7023,12 @@ class AttendanceSessionViewSet(viewsets.ModelViewSet):
 
 import collections
 
-def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_param=None, semester_param=None):
+def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_param=None, semester_param=None, course_param=None):
     """
-    Computes which lecturers have set vs not set tests or exams for their assigned faculties/course units.
-    Accessible to admins, platform coordinators, executives (VC, DVC, Registrar), and Deans.
+    Computes which lecturers have set vs not set tests or exams for their assigned faculties/course units,
+    along with comprehensive student performance metrics (submissions, average scores, pass rates, pass/fail counts)
+    broken down by faculty and assigned courses.
+    Accessible to admins, platform coordinators, executives (VC, DVC, Registrar), Deans, and Faculty Admins/Secretaries.
     """
     if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
         assigned_facs = get_user_assigned_faculties(user)
@@ -6985,14 +7038,26 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             models.Q(assigned_course_units__course__faculty__in=assigned_facs)
         ).distinct()
     elif user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc']:
+        assigned_facs = Faculty.objects.all()
         lecturers = User.objects.filter(role='lecturer').distinct()
     elif user.role == 'lecturer':
+        assigned_facs = get_user_assigned_faculties(user)
         lecturers = User.objects.filter(id=user.id)
     else:
+        assigned_facs = Faculty.objects.none()
         lecturers = User.objects.none()
 
     if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
         f_clean = str(faculty_param).strip()
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            user_facs = get_user_assigned_faculties(user)
+            if f_clean.isdigit():
+                if not user_facs.filter(id=int(f_clean)).exists():
+                    lecturers = User.objects.none()
+            else:
+                if not user_facs.filter(code__iexact=f_clean).exists():
+                    lecturers = User.objects.none()
+
         if f_clean.isdigit():
             lecturers = lecturers.filter(
                 models.Q(faculty_id=int(f_clean)) |
@@ -7006,19 +7071,53 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
                 models.Q(assigned_course_units__course__faculty__code__iexact=f_clean)
             ).distinct()
 
+    if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+        c_clean = str(course_param).strip()
+        if c_clean.isdigit():
+            c_id = int(c_clean)
+            lecturers = lecturers.filter(
+                models.Q(assigned_courses__id=c_id) |
+                models.Q(assigned_course_units__course_id=c_id) |
+                models.Q(created_exams__course_id=c_id) |
+                models.Q(created_exams__course_unit__course_id=c_id) |
+                models.Q(created_exams__additional_courses__id=c_id) |
+                models.Q(created_tests__course_id=c_id) |
+                models.Q(created_tests__course_unit__course_id=c_id) |
+                models.Q(created_tests__additional_courses__id=c_id)
+            ).distinct()
+        else:
+            lecturers = lecturers.filter(
+                models.Q(assigned_courses__code__iexact=c_clean) |
+                models.Q(assigned_course_units__course__code__iexact=c_clean) |
+                models.Q(created_exams__course__code__iexact=c_clean) |
+                models.Q(created_exams__course_unit__course__code__iexact=c_clean) |
+                models.Q(created_exams__additional_courses__code__iexact=c_clean) |
+                models.Q(created_tests__course__code__iexact=c_clean) |
+                models.Q(created_tests__course_unit__course__code__iexact=c_clean) |
+                models.Q(created_tests__additional_courses__code__iexact=c_clean)
+            ).distinct()
+
     lecturer_data = []
     both_set_count = 0
     exam_set_count = 0
     test_set_count = 0
     neither_set_count = 0
 
-    for lec in lecturers.select_related('faculty').prefetch_related('assigned_courses', 'assigned_course_units', 'assigned_course_units__course'):
-        lec_fac = lec.faculty.name if lec.faculty else 'Clarke International University'
-        lec_fac_code = lec.faculty.code if lec.faculty else 'CIU'
-        
+    for lec in lecturers.select_related('faculty').prefetch_related('assigned_courses', 'assigned_courses__faculty', 'assigned_course_units', 'assigned_course_units__course', 'assigned_course_units__course__faculty'):
         assigned_units = list(lec.assigned_course_units.all())
         assigned_courses = list(lec.assigned_courses.all())
-        
+
+        # Collect all unique courses taught or assigned to this lecturer
+        courses_dict = {c.id: c for c in assigned_courses}
+        for u in assigned_units:
+            if u.course and u.course.id not in courses_dict:
+                courses_dict[u.course.id] = u.course
+        all_lec_courses = list(courses_dict.values())
+
+        lec_fac = lec.faculty.name if lec.faculty else (all_lec_courses[0].faculty.name if all_lec_courses and all_lec_courses[0].faculty else 'Clarke International University')
+        lec_fac_code = lec.faculty.code if lec.faculty else (all_lec_courses[0].faculty.code if all_lec_courses and all_lec_courses[0].faculty else 'CIU')
+        faculties_list = list(dict.fromkeys([c.faculty.name for c in all_lec_courses if c.faculty] + ([lec.faculty.name] if lec.faculty else []))) or [lec_fac]
+
         # Exams and tests created by this lecturer
         exams_qs = Exam.objects.filter(lecturer=lec)
         tests_qs = Test.objects.filter(lecturer=lec)
@@ -7031,6 +7130,16 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
                 s_int = int(semester_param)
                 exams_qs = exams_qs.filter(models.Q(semester=s_int) | models.Q(semester=0))
                 tests_qs = tests_qs.filter(models.Q(semester=s_int) | models.Q(semester=0))
+
+        if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_clean_sub = str(course_param).strip()
+            if c_clean_sub.isdigit():
+                c_id_sub = int(c_clean_sub)
+                exams_qs = exams_qs.filter(models.Q(course_id=c_id_sub) | models.Q(course_unit__course_id=c_id_sub) | models.Q(additional_courses__id=c_id_sub))
+                tests_qs = tests_qs.filter(models.Q(course_id=c_id_sub) | models.Q(course_unit__course_id=c_id_sub) | models.Q(additional_courses__id=c_id_sub))
+            else:
+                exams_qs = exams_qs.filter(models.Q(course__code__iexact=c_clean_sub) | models.Q(course_unit__course__code__iexact=c_clean_sub) | models.Q(additional_courses__code__iexact=c_clean_sub))
+                tests_qs = tests_qs.filter(models.Q(course__code__iexact=c_clean_sub) | models.Q(course_unit__course__code__iexact=c_clean_sub) | models.Q(additional_courses__code__iexact=c_clean_sub))
 
         ex_count = exams_qs.count()
         ts_count = tests_qs.count()
@@ -7063,6 +7172,112 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
         pending_exam_units = [u.code for u in assigned_units if u.id not in exam_unit_ids]
         pending_test_units = [u.code for u in assigned_units if u.id not in test_unit_ids]
 
+        # Compute Student Performance on Exams
+        exam_attempts = ExamAttempt.objects.filter(exam__in=exams_qs, completed_at__isnull=False)
+        ex_agg = exam_attempts.aggregate(
+            total=models.Count('id'),
+            avg=models.Avg('score'),
+            passed=models.Count('id', filter=models.Q(score__gte=50.0))
+        )
+        ex_att_count = ex_agg['total'] or 0
+        ex_passed_count = ex_agg['passed'] or 0
+        ex_failed_count = max(0, ex_att_count - ex_passed_count)
+        ex_avg_score = round(float(ex_agg['avg'] or 0.0), 1)
+        ex_pass_rate = round((ex_passed_count / ex_att_count) * 100, 1) if ex_att_count > 0 else 0.0
+
+        # Compute Student Performance on Tests
+        test_attempts = TestAttempt.objects.filter(test__in=tests_qs, completed_at__isnull=False)
+        ts_agg = test_attempts.aggregate(
+            total=models.Count('id'),
+            avg=models.Avg('score'),
+            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+        )
+        ts_att_count = ts_agg['total'] or 0
+        ts_passed_count = ts_agg['passed'] or 0
+        ts_failed_count = max(0, ts_att_count - ts_passed_count)
+        ts_avg_score = round(float(ts_agg['avg'] or 0.0), 1)
+        ts_pass_rate = round((ts_passed_count / ts_att_count) * 100, 1) if ts_att_count > 0 else 0.0
+
+        # Compute Combined / Overall Student Performance
+        total_student_submissions = ex_att_count + ts_att_count
+        total_passed_count = ex_passed_count + ts_passed_count
+        overall_pass_rate = round((total_passed_count / total_student_submissions) * 100, 1) if total_student_submissions > 0 else 0.0
+        if total_student_submissions > 0:
+            overall_avg_score = round(((ex_avg_score * ex_att_count) + (ts_avg_score * ts_att_count)) / total_student_submissions, 1)
+        else:
+            overall_avg_score = 0.0
+
+        # Compute Course-by-Course Breakdown for Lecturer
+        course_performance = []
+        for c in all_lec_courses:
+            c_exams = exams_qs.filter(models.Q(course=c) | models.Q(course_unit__course=c) | models.Q(additional_courses=c)).distinct()
+            c_tests = tests_qs.filter(models.Q(course=c) | models.Q(course_unit__course=c) | models.Q(additional_courses=c)).distinct()
+
+            c_ex_attempts = ExamAttempt.objects.filter(exam__in=c_exams, completed_at__isnull=False)
+            c_ex_agg = c_ex_attempts.aggregate(
+                total=models.Count('id'),
+                avg=models.Avg('score'),
+                passed=models.Count('id', filter=models.Q(score__gte=50.0))
+            )
+            c_ex_total = c_ex_agg['total'] or 0
+            c_ex_passed = c_ex_agg['passed'] or 0
+            c_ex_avg = round(float(c_ex_agg['avg'] or 0.0), 1)
+            c_ex_pass_rate = round((c_ex_passed / c_ex_total) * 100, 1) if c_ex_total > 0 else 0.0
+
+            c_ts_attempts = TestAttempt.objects.filter(test__in=c_tests, completed_at__isnull=False)
+            c_ts_agg = c_ts_attempts.aggregate(
+                total=models.Count('id'),
+                avg=models.Avg('score'),
+                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+            )
+            c_ts_total = c_ts_agg['total'] or 0
+            c_ts_passed = c_ts_agg['passed'] or 0
+            c_ts_avg = round(float(c_ts_agg['avg'] or 0.0), 1)
+            c_ts_pass_rate = round((c_ts_passed / c_ts_total) * 100, 1) if c_ts_total > 0 else 0.0
+
+            c_sub_total = c_ex_total + c_ts_total
+            c_passed_total = c_ex_passed + c_ts_passed
+            c_overall_pass_rate = round((c_passed_total / c_sub_total) * 100, 1) if c_sub_total > 0 else 0.0
+            c_overall_avg = round(((c_ex_avg * c_ex_total) + (c_ts_avg * c_ts_total)) / c_sub_total, 1) if c_sub_total > 0 else 0.0
+
+            c_units = [u.code for u in assigned_units if u.course_id == c.id]
+
+            course_performance.append({
+                'course_id': c.id,
+                'course_code': c.code,
+                'course_name': c.name,
+                'faculty_name': c.faculty.name if c.faculty else lec_fac,
+                'faculty_code': c.faculty.code if c.faculty else lec_fac_code,
+                'assigned_units': c_units,
+                'exams_set': c_exams.count(),
+                'tests_set': c_tests.count(),
+                'exam_submissions': c_ex_total,
+                'exam_avg_score': c_ex_avg,
+                'exam_pass_rate': c_ex_pass_rate,
+                'exam_passed_count': c_ex_passed,
+                'exam_failed_count': max(0, c_ex_total - c_ex_passed),
+                'test_submissions': c_ts_total,
+                'test_avg_score': c_ts_avg,
+                'test_pass_rate': c_ts_pass_rate,
+                'test_passed_count': c_ts_passed,
+                'test_failed_count': max(0, c_ts_total - c_ts_passed),
+                'total_submissions': c_sub_total,
+                'overall_avg_score': c_overall_avg,
+                'overall_pass_rate': c_overall_pass_rate,
+                'passed_count': c_passed_total,
+                'failed_count': max(0, c_sub_total - c_passed_total),
+            })
+
+        missing_list = []
+        if not has_exams:
+            missing_list.append("Exam Paper Not Set")
+        if not has_tests:
+            missing_list.append("Continuous Test Not Set")
+        for u_code in pending_exam_units:
+            missing_list.append(f"Exam missing for unit {u_code}")
+        for u_code in pending_test_units:
+            missing_list.append(f"Test missing for unit {u_code}")
+
         lecturer_data.append({
             'id': lec.id,
             'name': lec.get_full_name() or lec.username,
@@ -7070,26 +7285,67 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             'email': lec.email or 'N/A',
             'faculty_name': lec_fac,
             'faculty_code': lec_fac_code,
-            'assigned_courses_count': len(assigned_courses),
+            'faculties': faculties_list,
+            'courses': [f"{c.code} - {c.name}" for c in all_lec_courses],
+            'course_codes': [c.code for c in all_lec_courses],
+            'assigned_courses_count': len(all_lec_courses),
             'assigned_course_units_count': len(assigned_units),
             'assigned_course_units': [{'id': u.id, 'code': u.code, 'name': u.name, 'course_code': u.course.code if u.course else ''} for u in assigned_units],
+            'course_units': [f"{u.code}: {u.name}" for u in assigned_units],
+            # Setting counts
             'exams_set_count': ex_count,
+            'exam_count': ex_count,
             'tests_set_count': ts_count,
+            'test_count': ts_count,
             'total_assessments_set': ex_count + ts_count,
+            # Compliance Flags
             'has_set_exams': has_exams,
+            'has_set_exam': has_exams,
             'has_set_tests': has_tests,
+            'has_set_test': has_tests,
             'has_set_both': has_both,
+            'is_compliant': has_both,
             'has_set_neither': has_neither,
             'compliance_status': status_val,
             'compliance_status_display': status_display,
+            'missing': missing_list,
             'pending_exam_units': pending_exam_units,
             'pending_test_units': pending_test_units,
+            # Student Performance Metrics (Exam)
+            'exam_student_submissions': ex_att_count,
+            'exam_submissions': ex_att_count,
+            'exam_avg_score': ex_avg_score,
+            'exam_pass_rate': ex_pass_rate,
+            'exam_passed_count': ex_passed_count,
+            'exam_failed_count': ex_failed_count,
+            # Student Performance Metrics (Test)
+            'test_student_submissions': ts_att_count,
+            'test_submissions': ts_att_count,
+            'test_avg_score': ts_avg_score,
+            'test_pass_rate': ts_pass_rate,
+            'test_passed_count': ts_passed_count,
+            'test_failed_count': ts_failed_count,
+            # Student Performance Metrics (Overall)
+            'total_student_submissions': total_student_submissions,
+            'total_submissions': total_student_submissions,
+            'overall_avg_score': overall_avg_score,
+            'overall_pass_rate': overall_pass_rate,
+            'overall_passed_count': total_passed_count,
+            'overall_failed_count': max(0, total_student_submissions - total_passed_count),
+            # Detailed Course-by-Course Performance Breakdown
+            'course_breakdown': course_performance,
+            'course_performance': course_performance,
         })
 
     total_lecturers = len(lecturers)
     exam_missing_count = total_lecturers - (both_set_count + exam_set_count)
     test_missing_count = total_lecturers - (both_set_count + test_set_count)
     compliance_rate = round((both_set_count / total_lecturers * 100), 1) if total_lecturers > 0 else 0.0
+
+    all_total_sub = sum(l['total_student_submissions'] for l in lecturer_data)
+    all_total_passed = sum(l['overall_passed_count'] for l in lecturer_data)
+    all_overall_pass_rate = round((all_total_passed / all_total_sub) * 100, 1) if all_total_sub > 0 else 0.0
+    all_overall_avg = round(sum(l['overall_avg_score'] * l['total_student_submissions'] for l in lecturer_data) / all_total_sub, 1) if all_total_sub > 0 else 0.0
 
     return {
         'summary': {
@@ -7100,7 +7356,12 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             'test_set_count': both_set_count + test_set_count,
             'test_missing_count': max(0, test_missing_count),
             'neither_set_count': neither_set_count,
-            'compliance_rate_pct': compliance_rate
+            'compliance_rate_pct': compliance_rate,
+            'total_exam_submissions': sum(l['exam_student_submissions'] for l in lecturer_data),
+            'total_test_submissions': sum(l['test_student_submissions'] for l in lecturer_data),
+            'total_student_submissions': all_total_sub,
+            'overall_student_pass_rate': all_overall_pass_rate,
+            'overall_student_avg_score': all_overall_avg,
         },
         'lecturers': lecturer_data
     }
@@ -8300,13 +8561,14 @@ class ReportsViewSet(viewsets.ViewSet):
                     }
                 })
 
-            if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc', 'dean', 'faculty_admin']:
+            if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc', 'dean', 'faculty_admin', 'faculty_secretary']:
                 try:
                     res_data['lecturer_assessment_status'] = get_lecturer_assessment_compliance(
                         user,
                         faculty_param=faculty_param,
                         academic_year_param=academic_year_param,
-                        semester_param=semester_param
+                        semester_param=semester_param,
+                        course_param=course_param
                     )
                 except Exception as e:
                     logger.exception("Error computing lecturer assessment compliance: %s", e)
@@ -8341,6 +8603,7 @@ class ReportsViewSet(viewsets.ViewSet):
     def lecturer_assessment_status(self, request):
         user = request.user
         faculty_param = request.query_params.get('faculty')
+        course_param = request.query_params.get('course')
         semester_param = request.query_params.get('semester') or request.query_params.get('sem')
         academic_year_param = request.query_params.get('academic_year') or request.query_params.get('acad')
         try:
@@ -8348,7 +8611,8 @@ class ReportsViewSet(viewsets.ViewSet):
                 user,
                 faculty_param=faculty_param,
                 academic_year_param=academic_year_param,
-                semester_param=semester_param
+                semester_param=semester_param,
+                course_param=course_param
             )
             return Response(data, status=status.HTTP_200_OK)
         except Exception as e:
@@ -8562,7 +8826,12 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
 
         if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
-            qs = qs.filter(models.Q(faculty__in=assigned_facs) | models.Q(course__faculty__in=assigned_facs)).distinct()
+            qs = qs.filter(
+                models.Q(faculty__in=assigned_facs) |
+                models.Q(course__faculty__in=assigned_facs) |
+                models.Q(course_unit__course__faculty__in=assigned_facs) |
+                models.Q(additional_courses__faculty__in=assigned_facs)
+            ).distinct()
         elif user.role == 'lecturer':
             assigned_units = CourseUnit.objects.filter(lecturers=user)
             assigned_courses = Course.objects.filter(
@@ -8580,18 +8849,30 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         if course_id and str(course_id).strip() and str(course_id).strip() != 'All':
             if str(course_id).isdigit():
                 c_int = int(course_id)
-                qs = qs.filter(models.Q(course_id=c_int) | models.Q(additional_courses__id=c_int))
+                qs = qs.filter(models.Q(course_id=c_int) | models.Q(course_unit__course_id=c_int) | models.Q(additional_courses__id=c_int))
             else:
-                qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
+                qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(course_unit__course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
         if course_code:
-            qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
+            qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(course_unit__course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
         if course_unit_param and str(course_unit_param).isdigit():
             qs = qs.filter(course_unit_id=int(course_unit_param))
         if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
             if str(faculty_param).isdigit():
-                qs = qs.filter(models.Q(faculty_id=int(faculty_param)) | models.Q(course__faculty_id=int(faculty_param)))
+                f_id = int(faculty_param)
+                qs = qs.filter(
+                    models.Q(faculty_id=f_id) |
+                    models.Q(course__faculty_id=f_id) |
+                    models.Q(course_unit__course__faculty_id=f_id) |
+                    models.Q(additional_courses__faculty_id=f_id)
+                )
             else:
-                qs = qs.filter(models.Q(faculty__code__iexact=str(faculty_param).strip()) | models.Q(course__faculty__code__iexact=str(faculty_param).strip()))
+                f_code = str(faculty_param).strip()
+                qs = qs.filter(
+                    models.Q(faculty__code__iexact=f_code) |
+                    models.Q(course__faculty__code__iexact=f_code) |
+                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
+                    models.Q(additional_courses__faculty__code__iexact=f_code)
+                )
 
         return qs.distinct()
 
