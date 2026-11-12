@@ -37,7 +37,7 @@ export function AuthProvider({ children }) {
     if (!user && !isPublicPage) {
       router.push('/login');
     } else if (user && isPublicPage) {
-      router.push('/dashboard');
+      router.push('/dashboard/time');
     }
   }, [user, loading, pathname, router]);
 
@@ -66,7 +66,7 @@ export function AuthProvider({ children }) {
       localStorage.setItem('ciu_user', JSON.stringify(userProfile));
       
       setUser(userProfile);
-      router.push('/dashboard');
+      router.push('/dashboard/time');
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message || 'Login failed' };

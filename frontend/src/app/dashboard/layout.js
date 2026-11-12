@@ -197,6 +197,15 @@ export default function DashboardLayout({ children }) {
   // Determine navigation menu items based on role
   const menuItems = [
     {
+      name: 'Time & Clock Sync',
+      path: '/dashboard/time',
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      )
+    },
+    {
       name: 'Overview',
       path: '/dashboard',
       icon: (
@@ -238,15 +247,6 @@ export default function DashboardLayout({ children }) {
       icon: (
         <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 012-2h2a2 2 0 012 2v6m-6 0h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-        </svg>
-      )
-    },
-    {
-      name: 'Time & Clock Sync',
-      path: '/dashboard/time',
-      icon: (
-        <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
       )
     }
@@ -306,17 +306,17 @@ export default function DashboardLayout({ children }) {
       {/* Sidebar - Desktop */}
       <aside className="hidden md:flex flex-col w-64 bg-brand-dark text-white border-r border-brand-light/10 shadow-lg shrink-0">
         {/* Sidebar Header */}
-        <div className="px-6 py-6 border-b border-white/5 flex items-center space-x-3">
-          <div className="p-1.5 bg-brand-light rounded-lg">
+        <Link href="/dashboard/time" className="px-6 py-6 border-b border-white/5 flex items-center space-x-3 group cursor-pointer hover:bg-white/5 transition-colors">
+          <div className="p-1.5 bg-brand-light rounded-lg group-hover:scale-105 transition-transform">
             <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-brand-emerald" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
             </svg>
           </div>
           <div>
-            <h2 className="font-bold text-sm leading-tight text-white">My Kampus</h2>
+            <h2 className="font-bold text-sm leading-tight text-white group-hover:text-emerald-300 transition-colors">My Kampus</h2>
             <p className="text-[10px] text-white/50 font-medium tracking-wider uppercase">Kampus Portal</p>
           </div>
-        </div>
+        </Link>
 
         {/* Sidebar Nav */}
         <nav className="flex-1 px-4 py-6 space-y-1">
@@ -516,14 +516,18 @@ export default function DashboardLayout({ children }) {
             </button>
 
             {/* Logo */}
-            <div className="px-6 py-6 border-b border-white/5 flex items-center space-x-3">
+            <Link
+              href="/dashboard/time"
+              onClick={() => setMobileMenuOpen(false)}
+              className="px-6 py-6 border-b border-white/5 flex items-center space-x-3 group cursor-pointer"
+            >
               <div className="p-1.5 bg-brand-light rounded-lg">
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-brand-emerald" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
                 </svg>
               </div>
               <h2 className="font-bold text-sm text-white">My Kampus</h2>
-            </div>
+            </Link>
 
             {/* Menu */}
             <nav className="flex-1 px-4 py-6 space-y-1 overflow-y-auto">
