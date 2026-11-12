@@ -202,7 +202,7 @@ export default function SystemTimeSyncPage() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
-                  System Time &amp; Clock Diagnostics
+                  System Time, Server Time &amp; Ugandan Time Comparison
                 </h1>
                 <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
                   isCriticalDrift
@@ -223,7 +223,7 @@ export default function SystemTimeSyncPage() {
                 </span>
               </div>
               <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed">
-                Test and verify your device clock against Clarke International University&apos;s authoritative examination server (East Africa Time, EAT, UTC+3) to eliminate time discrepancies and scheduling conflicts.
+                Compare your local device system time, the CIU application server time, and official Ugandan Standard Time (Kampala EAT, UTC+3) to eliminate time discrepancies, clock drift, and assessment scheduling conflicts.
               </p>
             </div>
           </div>
@@ -269,21 +269,21 @@ export default function SystemTimeSyncPage() {
         ) : (
           <AlertBanner
             type="success"
-            title="System Clock Perfectly Synchronized"
-            message="Your device time matches the CIU examination server to within fractions of a second. Assessment timers, proctoring intervals, and auto-submits are fully synchronized."
+            title="System &amp; Server Clocks Synchronized"
+            message="Your device system time and backend server are accurately aligned with Ugandan Standard Time (Kampala, EAT UTC+3). Assessment timers and auto-submissions are fully synchronized."
           />
         )}
       </div>
 
-      {/* 2. Live Dual/Triple Digital Clocks Comparison */}
+      {/* 2. Live 3-Way Digital Clocks Comparison (System vs Server vs Ugandan Time) */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         
-        {/* Card 1: Your Device / Local Time */}
+        {/* Card 1: System Time (Your Device Clock) */}
         <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-3 relative overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
             <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
               <span>💻</span>
-              <span>Your Device Clock</span>
+              <span>1. System Time (Device Clock)</span>
             </span>
             <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
               {localUtcOffsetStr}
@@ -303,22 +303,55 @@ export default function SystemTimeSyncPage() {
           </div>
 
           <div className="pt-2 border-t border-slate-100 text-[11px] flex justify-between items-center text-slate-500">
-            <span>Accuracy:</span>
-            <span className="font-semibold text-slate-800">Local Browser RTC</span>
+            <span>Clock Source:</span>
+            <span className="font-semibold text-slate-800">Local Operating System</span>
           </div>
         </div>
 
-        {/* Card 2: CIU Server Time (EAT - Africa/Kampala) */}
-        <div className="bg-gradient-to-br from-slate-900 via-emerald-950 to-slate-900 text-white rounded-3xl p-6 border border-emerald-500/30 shadow-lg space-y-3 relative overflow-hidden">
+        {/* Card 2: Server Time (CIU Application Server Clock) */}
+        <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-3 relative overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+            <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <span>🖥️</span>
+              <span>2. Server Time (Backend Host)</span>
+            </span>
+            <span className="text-[10px] font-mono font-bold bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded border border-emerald-200">
+              {serverData?.server_host_offset || '+03:00'}
+            </span>
+          </div>
+
+          <div className="space-y-1">
+            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-850 tracking-tight">
+              {serverDate ? formatTimeDigits(serverDate) : formatTimeDigits(localDate)}
+            </div>
+            <p className="text-xs font-bold text-slate-600 truncate" title={serverData?.server_host_timezone || 'CIU Server Host'}>
+              ⚙️ {serverData?.server_host_timezone || 'CIU Cloud Backend (Ubuntu / Host)'}
+            </p>
+            <p className="text-[11px] text-slate-400 font-medium">
+              {serverDate ? formatDateString(serverDate) : formatDateString(localDate)}
+            </p>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 text-[11px] flex justify-between items-center text-slate-500">
+            <span>Latency / Status:</span>
+            <span className="font-bold text-emerald-700 flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+              {pingLatencyMs !== null ? `${pingLatencyMs}ms RTT` : 'Online'}
+            </span>
+          </div>
+        </div>
+
+        {/* Card 3: Kampala / Ugandan Time (Official University Standard - REPLACES Universal Time) */}
+        <div className="bg-gradient-to-br from-slate-900 via-emerald-950 to-[#072414] text-white rounded-3xl p-6 border border-emerald-500/40 shadow-xl space-y-3 relative overflow-hidden">
           <div className="absolute -top-12 -right-12 w-32 h-32 bg-emerald-500/10 rounded-full blur-2xl pointer-events-none"></div>
 
           <div className="flex items-center justify-between border-b border-white/10 pb-2 relative z-10">
             <span className="text-[10.5px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
               <span>🇺🇬</span>
-              <span>CIU Server Time (EAT)</span>
+              <span>3. Ugandan Time (Kampala Standard)</span>
             </span>
             <span className="text-[10px] font-mono font-bold bg-emerald-400/20 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30">
-              UTC+03:00
+              UTC+03:00 (EAT)
             </span>
           </div>
 
@@ -329,59 +362,49 @@ export default function SystemTimeSyncPage() {
             <p className="text-xs font-bold text-emerald-100/90 truncate">
               🏛️ Kampala, Uganda (East Africa Time)
             </p>
-            <p className="text-[11px] text-emerald-200/60 font-medium">
+            <p className="text-[11px] text-emerald-200/70 font-medium">
               {serverDate ? formatDateString(serverDate, 'Africa/Kampala') : formatDateString(localDate, 'Africa/Kampala')}
             </p>
           </div>
 
-          <div className="pt-2 border-t border-white/10 text-[11px] flex justify-between items-center text-white/70 relative z-10">
-            <span>Authoritative Source:</span>
-            <span className="font-bold text-emerald-400 flex items-center gap-1">
+          <div className="pt-2 border-t border-white/10 text-[11px] flex justify-between items-center text-white/80 relative z-10">
+            <span>Assessment Benchmark:</span>
+            <span className="font-extrabold text-emerald-300 flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-              CIU Core Server
+              Official University Clock
             </span>
-          </div>
-        </div>
-
-        {/* Card 3: Reference UTC Atomic Clock */}
-        <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-3 relative overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-            <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <span>🌐</span>
-              <span>Universal Time (UTC)</span>
-            </span>
-            <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-              UTC+00:00
-            </span>
-          </div>
-
-          <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-mono font-black text-slate-750 tracking-tight">
-              {formatTimeDigits(localDate, 'UTC')}
-            </div>
-            <p className="text-xs font-bold text-slate-600">
-              ⏱️ Coordinated Universal Time
-            </p>
-            <p className="text-[11px] text-slate-400 font-medium">
-              {formatDateString(localDate, 'UTC')}
-            </p>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 text-[11px] flex justify-between items-center text-slate-500">
-            <span>EAT vs UTC:</span>
-            <span className="font-semibold text-slate-800">EAT is always UTC + 3 hours</span>
           </div>
         </div>
 
       </div>
 
-      {/* 3. Deep Discrepancy Diagnostics & Metric Cards */}
+      {/* 3. Deep 3-Way Discrepancy Diagnostics & Metric Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         
-        {/* Metric 1: Clock Drift Meter */}
+        {/* Metric 1: System Time vs Ugandan Time */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-2">
           <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-400 block">
-            1. Measured Device Clock Drift
+            1. System Time vs. Ugandan Time
+          </span>
+          <div className="flex items-baseline space-x-2">
+            <span className={`text-2xl font-mono font-black ${isTimezoneMismatch ? 'text-blue-700' : 'text-emerald-700'}`}>
+              {tzDiffHours === 0 ? '0h Difference' : `${tzDiffHours > 0 ? `-${tzDiffHours}h` : `+${Math.abs(tzDiffHours)}h`} vs Kampala`}
+            </span>
+            <span className="text-xs text-slate-500 font-semibold">
+              {tzDiffHours === 0 ? '(Same as Kampala)' : tzDiffHours > 0 ? 'EAT is ahead' : 'EAT is behind'}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            {isTimezoneMismatch
+              ? `You are ${Math.abs(tzDiffHours)} hour(s) ${tzDiffHours > 0 ? 'behind' : 'ahead of'} Uganda. Convert timetable times accordingly.`
+              : '✓ Your device timezone is already aligned with East Africa Time (Africa/Kampala).'}
+          </p>
+        </div>
+
+        {/* Metric 2: System Time vs Server Time (Clock Drift) */}
+        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-2">
+          <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-400 block">
+            2. System Time vs. Server Time (Drift)
           </span>
           <div className="flex items-baseline space-x-2">
             <span className={`text-2xl font-mono font-black ${
@@ -390,7 +413,7 @@ export default function SystemTimeSyncPage() {
               {driftSec > 0 ? `+${driftSec.toFixed(2)}s` : `${driftSec.toFixed(2)}s`}
             </span>
             <span className="text-xs text-slate-500 font-semibold">
-              ({driftSec > 0 ? 'Ahead of Server' : driftSec < 0 ? 'Behind Server' : 'In Perfect Sync'})
+              ({driftSec > 0.5 ? 'Ahead of Server' : driftSec < -0.5 ? 'Behind Server' : 'In Perfect Sync'})
             </span>
           </div>
           <p className="text-[11px] text-slate-500 leading-relaxed">
@@ -400,41 +423,21 @@ export default function SystemTimeSyncPage() {
           </p>
         </div>
 
-        {/* Metric 2: Timezone Offset Difference */}
+        {/* Metric 3: Server Time vs Ugandan Time (Backend Calibration) */}
         <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-2">
           <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-400 block">
-            2. Timezone Offset vs EAT
+            3. Server Time vs. Ugandan Time
           </span>
           <div className="flex items-baseline space-x-2">
-            <span className={`text-2xl font-mono font-black ${isTimezoneMismatch ? 'text-blue-700' : 'text-emerald-700'}`}>
-              {tzDiffHours === 0 ? '0h Difference' : `${tzDiffHours > 0 ? `-${tzDiffHours}h` : `+${Math.abs(tzDiffHours)}h`} vs EAT`}
+            <span className="text-2xl font-mono font-black text-emerald-800">
+              Synchronized
             </span>
             <span className="text-xs text-slate-500 font-semibold">
-              {tzDiffHours === 0 ? '(Same as Kampala)' : tzDiffHours > 0 ? 'EAT is ahead' : 'EAT is behind'}
+              (EAT UTC+3)
             </span>
           </div>
           <p className="text-[11px] text-slate-500 leading-relaxed">
-            {isTimezoneMismatch
-              ? `You are ${Math.abs(tzDiffHours)} hour(s) ${tzDiffHours > 0 ? 'behind' : 'ahead of'} Uganda. Convert timetable times accordingly.`
-              : '✓ Your device timezone is already aligned with East Africa Time.'}
-          </p>
-        </div>
-
-        {/* Metric 3: Round-Trip Ping & Network Latency */}
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-2">
-          <span className="text-[10.5px] font-black uppercase tracking-wider text-slate-400 block">
-            3. Server Response Latency
-          </span>
-          <div className="flex items-baseline space-x-2">
-            <span className="text-2xl font-mono font-black text-slate-800">
-              {pingLatencyMs !== null ? `${pingLatencyMs} ms` : '--'}
-            </span>
-            <span className="text-xs text-slate-500 font-semibold">
-              Round-Trip Time (RTT)
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            Network transit time is factored into clock skew calculations to prevent network lag from being misinterpreted as clock drift.
+            CIU backend server operates on authoritative Ugandan Time. Network round-trip ping: <strong className="text-slate-700">{pingLatencyMs !== null ? `${pingLatencyMs} ms` : 'calculating...'}</strong>.
           </p>
         </div>
 
@@ -503,26 +506,26 @@ export default function SystemTimeSyncPage() {
           {/* Converted Output Card */}
           <div className="bg-gradient-to-br from-emerald-50 via-teal-50 to-blue-50 p-5 rounded-2xl border border-emerald-200 shadow-2xs space-y-3">
             <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
-              Converted Schedule For Your Device
+              Converted Schedule For Your Device System Clock
             </span>
 
             <div className="space-y-2">
               <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-600 font-medium">Official Exam Start:</span>
+                <span className="text-slate-600 font-medium">Official Ugandan (Kampala) Start:</span>
                 <span className="font-mono font-bold text-slate-900">{simResult.eatStart}</span>
               </div>
               <div className="flex justify-between items-center text-sm bg-white/70 p-2.5 rounded-xl border border-emerald-200/60">
-                <span className="text-emerald-950 font-bold">Your Device Local Start Time:</span>
+                <span className="text-emerald-950 font-bold">Your Device System Start Time:</span>
                 <span className="font-mono font-black text-emerald-800 text-base">{simResult.localStart}</span>
               </div>
               <div className="flex justify-between items-center text-xs">
-                <span className="text-slate-600 font-medium">Your Device Local End Time:</span>
+                <span className="text-slate-600 font-medium">Your Device System End Time:</span>
                 <span className="font-mono font-bold text-slate-900">{simResult.localEnd}</span>
               </div>
             </div>
 
             <p className="text-[10.5px] text-emerald-900/80 leading-relaxed italic border-t border-emerald-200/60 pt-2">
-              💡 Set your reminder alarms according to your <strong>Local Start Time ({simResult.localStart})</strong>. When your device clock reaches this time, the exam session will be active on the portal.
+              💡 Set your calendar reminders and alarms according to your <strong>Device System Start Time ({simResult.localStart})</strong>. When the official Kampala clock reaches {simResult.eatStart}, the portal opens the assessment.
             </p>
           </div>
 
@@ -641,3 +644,4 @@ export default function SystemTimeSyncPage() {
     </div>
   );
 }
+

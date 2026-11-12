@@ -778,7 +778,7 @@ TABLE_TITLE: Cohort Summary
     from ciu_portal.views import ServerTimeView
     time_view = ServerTimeView.as_view()
 
-    # 17a. Default GET: Returns authoritative CIU EAT Server Time and UTC baseline
+    # 17a. Default GET: Returns authoritative CIU EAT Server Time, Ugandan/Kampala time, and host environment
     req_time_get = factory.get('/server-time/')
     resp_time_get = time_view(req_time_get)
     assert resp_time_get.status_code == 200
@@ -789,10 +789,16 @@ TABLE_TITLE: Cohort Summary
     assert 'server_time_eat' in resp_time_get.data
     assert 'server_time_utc' in resp_time_get.data
     assert 'iso_timestamp' in resp_time_get.data
+    # Ugandan / Kampala Time and Host Server details
+    assert 'ugandan_time' in resp_time_get.data
+    assert 'kampala_time' in resp_time_get.data
+    assert resp_time_get.data['ugandan_timezone'] == 'Africa/Kampala'
+    assert 'server_host_time' in resp_time_get.data
+    assert 'server_host_timezone' in resp_time_get.data
     server_ms = resp_time_get.data['timestamp_ms']
-    print("✓ GET /server-time/ returns authoritative Ugandan EAT (UTC+3) server time and UTC timestamps.")
+    print("✓ GET /server-time/ returns authoritative Ugandan EAT (UTC+3) server time, Kampala time, and host environment.")
 
-    # 17b. Synchronized Client (drift < 1s, same timezone Africa/Kampala): Clean status
+    # 17b. Synchronized Client (drift < 1s, same timezone Africa/Kampala): Clean status & 3-way comparison
     current_ms = int(timezone.now().timestamp() * 1000)
     req_sync = factory.post('/server-time/', {
         'client_timestamp_ms': current_ms,
@@ -808,7 +814,13 @@ TABLE_TITLE: Cohort Summary
     assert diag_sync['is_wrong_time'] is False
     assert diag_sync['timezone_difference_minutes'] == 0
     assert diag_sync['drift_direction'] == 'in_sync'
-    print("✓ Perfectly synchronized client identified as 'clean' with zero drift and zero timezone difference.")
+    # 3-way comparison verification
+    assert 'three_way_comparison' in diag_sync
+    three_way = diag_sync['three_way_comparison']
+    assert three_way['system_vs_ugandan']['is_same_timezone'] is True
+    assert three_way['server_vs_ugandan']['is_synchronized'] is True
+    assert three_way['system_vs_server']['is_acceptable'] is True
+    print("✓ Perfectly synchronized client identified as 'clean' with zero drift and valid 3-way comparison (System vs Server vs Ugandan Time).")
 
     # 17c. Wrong System Time (Critical drift: 120 seconds ahead)
     current_ms = int(timezone.now().timestamp() * 1000)

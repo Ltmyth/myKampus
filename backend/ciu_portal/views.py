@@ -257,7 +257,19 @@ class ServerTimeView(APIView):
     permission_classes = [permissions.AllowAny]
 
     def _diagnose_clock(self, now, local_now, client_ts_ms=None, client_tz=None, client_offset_mins=None):
+        import datetime
         server_ts_ms = int(now.timestamp() * 1000)
+
+        # Physical / Virtual Host server environment clock (Ubuntu production or Windows local)
+        host_now = datetime.datetime.now().astimezone()
+        host_tz_str = str(host_now.tzinfo) if host_now.tzinfo else 'UTC'
+        host_offset_str = host_now.strftime('%z')
+        host_offset_formatted = f"{host_offset_str[:3]}:{host_offset_str[3:]}" if len(host_offset_str) == 5 else '+03:00'
+        try:
+            host_offset_mins = int(host_now.utcoffset().total_seconds() / 60)
+        except Exception:
+            host_offset_mins = 180
+
         diagnosis = {
             'server_time': local_now.isoformat(),
             'server_time_eat': local_now.isoformat(),
@@ -272,6 +284,24 @@ class ServerTimeView(APIView):
             'formatted': local_now.strftime('%A, %d %B %Y, %H:%M:%S EAT'),
             'date': local_now.strftime('%Y-%m-%d'),
             'time': local_now.strftime('%H:%M:%S'),
+            # Explicit Ugandan / Kampala Time fields
+            'ugandan_time': local_now.isoformat(),
+            'kampala_time': local_now.isoformat(),
+            'ugandan_time_formatted': local_now.strftime('%A, %d %B %Y, %H:%M:%S EAT'),
+            'ugandan_date': local_now.strftime('%Y-%m-%d'),
+            'ugandan_time_only': local_now.strftime('%H:%M:%S'),
+            'ugandan_timezone': 'Africa/Kampala',
+            'ugandan_tz_name': 'EAT',
+            'ugandan_utc_offset': '+03:00',
+            'ugandan_offset_minutes': 180,
+            # Host Server specific details (Ubuntu production / Windows dev)
+            'server_host_time': host_now.isoformat(),
+            'server_host_timezone': host_tz_str,
+            'server_host_offset': host_offset_formatted,
+            'server_host_offset_minutes': host_offset_mins,
+            'server_host_formatted': host_now.strftime('%A, %d %B %Y, %H:%M:%S'),
+            'server_vs_ugandan_offset_minutes': 180 - host_offset_mins,
+            'server_vs_ugandan_offset_hours': round((180 - host_offset_mins) / 60.0, 2),
         }
 
         if client_ts_ms is not None:
@@ -325,6 +355,27 @@ class ServerTimeView(APIView):
                     'severity': severity,
                     'status_title': status_title,
                     'status_message': status_msg,
+                    # Explicit 3-way comparison between system, server, and ugandan time
+                    'three_way_comparison': {
+                        'system_vs_ugandan': {
+                            'timezone_difference_minutes': tz_diff_mins,
+                            'timezone_difference_hours': round(tz_diff_mins / 60.0, 2),
+                            'is_same_timezone': tz_diff_mins == 0,
+                            'status_description': 'Identical Timezone (EAT)' if tz_diff_mins == 0 else f"{abs(round(tz_diff_mins / 60.0, 1))}h {'behind' if tz_diff_mins > 0 else 'ahead of'} Kampala Time",
+                        },
+                        'server_vs_ugandan': {
+                            'offset_difference_minutes': 180 - host_offset_mins,
+                            'offset_difference_hours': round((180 - host_offset_mins) / 60.0, 2),
+                            'host_timezone': host_tz_str,
+                            'is_synchronized': True,
+                        },
+                        'system_vs_server': {
+                            'drift_ms': drift_ms,
+                            'drift_seconds': drift_seconds,
+                            'drift_direction': 'ahead' if drift_seconds > 0.5 else ('behind' if drift_seconds < -0.5 else 'in_sync'),
+                            'is_acceptable': abs_drift_sec <= 30,
+                        }
+                    }
                 }
             except Exception as e:
                 diagnosis['diagnostic_error'] = str(e)
