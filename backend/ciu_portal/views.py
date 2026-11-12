@@ -250,24 +250,116 @@ class VerifyPasswordView(APIView):
 
 class ServerTimeView(APIView):
     """
-    Returns live Ugandan Local Time (Africa/Kampala, UTC+3, EAT)
-    Used by clients to detect clock skew and enforce strict assessment timing.
+    Returns live Ugandan Local Time (Africa/Kampala, UTC+3, EAT) and provides
+    precise time comparison diagnostics against client device/system time.
+    Used by clients to detect clock skew, identify wrong system time, and enforce strict assessment timing.
     """
     permission_classes = [permissions.AllowAny]
+
+    def _diagnose_clock(self, now, local_now, client_ts_ms=None, client_tz=None, client_offset_mins=None):
+        server_ts_ms = int(now.timestamp() * 1000)
+        diagnosis = {
+            'server_time': local_now.isoformat(),
+            'server_time_eat': local_now.isoformat(),
+            'server_time_utc': now.isoformat(),
+            'iso_timestamp': local_now.isoformat(),
+            'timestamp': int(local_now.timestamp()),
+            'timestamp_ms': server_ts_ms,
+            'timezone': 'Africa/Kampala',
+            'tz_name': 'EAT',
+            'utc_offset': '+03:00',
+            'utc_offset_minutes': 180,
+            'formatted': local_now.strftime('%A, %d %B %Y, %H:%M:%S EAT'),
+            'date': local_now.strftime('%Y-%m-%d'),
+            'time': local_now.strftime('%H:%M:%S'),
+        }
+
+        if client_ts_ms is not None:
+            try:
+                client_ts_ms = float(client_ts_ms)
+                drift_ms = round(client_ts_ms - server_ts_ms)
+                drift_seconds = round(drift_ms / 1000.0, 3)
+                abs_drift_sec = abs(drift_seconds)
+
+                # Timezone difference (EAT is UTC+3 -> 180 mins)
+                eat_offset_mins = 180
+                tz_diff_mins = 0
+                if client_offset_mins is not None:
+                    try:
+                        client_offset_mins = int(client_offset_mins)
+                        tz_diff_mins = eat_offset_mins - client_offset_mins
+                    except (ValueError, TypeError):
+                        pass
+
+                if abs_drift_sec > 60:
+                    severity = 'critical'
+                    status_title = 'Wrong System Clock Detected'
+                    status_msg = f"Your device clock has a critical drift of {abs(round(drift_seconds / 60.0, 1))} minute(s) ({abs_drift_sec:.1f}s) {'ahead of' if drift_seconds > 0 else 'behind'} East Africa Time (EAT). Timed assessments and automatic submissions will fail or trigger prematurely. Please sync your device clock immediately."
+                elif abs_drift_sec > 5:
+                    severity = 'warning'
+                    status_title = 'Moderate Clock Drift Detected'
+                    status_msg = f"Your device clock differs from the CIU Server by {abs_drift_sec:.1f} seconds ({'ahead' if drift_seconds > 0 else 'behind'}). For seamless exam countdowns, enable automatic network time synchronization."
+                elif tz_diff_mins != 0:
+                    severity = 'notice'
+                    diff_hours = round(tz_diff_mins / 60.0, 1)
+                    status_title = 'Timezone Offset Notice'
+                    status_msg = f"Your device is operating in a different timezone ({client_tz or 'Local'} with {abs(diff_hours)}h {'behind' if diff_hours > 0 else 'ahead of'} EAT). All exam schedules and deadlines are published strictly in Ugandan Time (EAT / UTC+3)."
+                else:
+                    severity = 'clean'
+                    status_title = 'Clock Perfectly Synchronized'
+                    status_msg = "Your device clock is accurately synchronized with the CIU Examination Server (EAT / UTC+3). No time conflicts detected."
+
+                diagnosis['diagnostic'] = {
+                    'client_timestamp_ms': client_ts_ms,
+                    'server_timestamp_ms': server_ts_ms,
+                    'drift_ms': drift_ms,
+                    'drift_seconds': drift_seconds,
+                    'drift_direction': 'ahead' if drift_seconds > 0.5 else ('behind' if drift_seconds < -0.5 else 'in_sync'),
+                    'client_timezone': client_tz or 'Unknown',
+                    'client_offset_minutes': client_offset_mins,
+                    'eat_offset_minutes': eat_offset_mins,
+                    'timezone_difference_minutes': tz_diff_mins,
+                    'timezone_difference_hours': round(tz_diff_mins / 60.0, 2),
+                    'is_skewed': abs_drift_sec > 30,
+                    'is_wrong_time': abs_drift_sec > 60,
+                    'severity': severity,
+                    'status_title': status_title,
+                    'status_message': status_msg,
+                }
+            except Exception as e:
+                diagnosis['diagnostic_error'] = str(e)
+
+        return diagnosis
 
     def get(self, request):
         now = timezone.now()
         local_now = timezone.localtime(now)
-        return Response({
-            'server_time': local_now.isoformat(),
-            'timestamp': int(local_now.timestamp()),
-            'timezone': 'Africa/Kampala',
-            'tz_name': 'EAT',
-            'utc_offset': '+03:00',
-            'formatted': local_now.strftime('%A, %d %B %Y, %H:%M:%S EAT'),
-            'date': local_now.strftime('%Y-%m-%d'),
-            'time': local_now.strftime('%H:%M:%S'),
-        })
+        client_ts_ms = request.query_params.get('client_timestamp_ms')
+        if client_ts_ms is None:
+            client_ts_ms = request.query_params.get('client_ts')
+        client_tz = request.query_params.get('client_timezone')
+        if client_tz is None:
+            client_tz = request.query_params.get('client_tz')
+        client_offset_mins = request.query_params.get('client_offset_minutes')
+        if client_offset_mins is None:
+            client_offset_mins = request.query_params.get('client_offset')
+        diag = self._diagnose_clock(now, local_now, client_ts_ms, client_tz, client_offset_mins)
+        return Response(diag)
+
+    def post(self, request):
+        now = timezone.now()
+        local_now = timezone.localtime(now)
+        client_ts_ms = request.data.get('client_timestamp_ms')
+        if client_ts_ms is None:
+            client_ts_ms = request.data.get('timestamp_ms')
+        client_tz = request.data.get('client_timezone')
+        if client_tz is None:
+            client_tz = request.data.get('timezone')
+        client_offset_mins = request.data.get('client_offset_minutes')
+        if client_offset_mins is None:
+            client_offset_mins = request.data.get('offset_minutes')
+        diag = self._diagnose_clock(now, local_now, client_ts_ms, client_tz, client_offset_mins)
+        return Response(diag)
 
 def get_user_assigned_faculties(user):
     if not user or not user.is_authenticated:

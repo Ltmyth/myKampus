@@ -240,6 +240,15 @@ export default function DashboardLayout({ children }) {
           <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 012-2h2a2 2 0 012 2v6m-6 0h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
         </svg>
       )
+    },
+    {
+      name: 'Time & Clock Sync',
+      path: '/dashboard/time',
+      icon: (
+        <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+        </svg>
+      )
     }
   ];
 
@@ -373,11 +382,15 @@ export default function DashboardLayout({ children }) {
           </div>
           
           <div className="flex items-center space-x-3">
-            {/* Live Ugandan Local Time Badge */}
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-900 text-xs font-bold rounded-xl border border-emerald-200 shadow-sm" title="Ugandan Standard Time (UTC+3, EAT)">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            {/* Live Ugandan Local Time Badge - Clickable to Time & Clock Sync */}
+            <Link
+              href="/dashboard/time"
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold rounded-xl border border-emerald-200 shadow-sm transition-colors cursor-pointer group"
+              title="Ugandan Standard Time (UTC+3, EAT) - Click to test system time & clock synchronization"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse group-hover:scale-125 transition-transform"></span>
               <span>🇺🇬 {ugandanTimeStr || 'Kampala EAT'}</span>
-            </div>
+            </Link>
 
             <div className="hidden sm:flex items-center space-x-2 text-xs text-slate-500 font-medium bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-100">
               <div className="w-2 h-2 bg-brand-emerald rounded-full animate-pulse"></div>
@@ -407,12 +420,20 @@ export default function DashboardLayout({ children }) {
                 <span>{clockSkewNotice.message}</span>
               </div>
             </div>
-            <button
-              onClick={() => setDismissSkewNotice(true)}
-              className="text-amber-800 hover:text-amber-950 font-bold px-2 py-1 rounded bg-amber-200/50 hover:bg-amber-200 text-[11px] ml-3 shrink-0"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center space-x-2 shrink-0 ml-3">
+              <Link
+                href="/dashboard/time"
+                className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold transition shadow-xs"
+              >
+                Test &amp; Fix Clock &rarr;
+              </Link>
+              <button
+                onClick={() => setDismissSkewNotice(true)}
+                className="text-amber-800 hover:text-amber-950 font-bold px-2 py-1 rounded bg-amber-200/50 hover:bg-amber-200 text-[11px]"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

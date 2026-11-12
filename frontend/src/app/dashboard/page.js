@@ -478,6 +478,19 @@ export default function DashboardPage() {
                   📝 Create / Manage Exam Timetables
                 </button>
               )}
+              {/* All users system time & clock synchronization check */}
+              <button
+                onClick={() => router.push('/dashboard/time')}
+                className="w-full text-left px-4 py-2.5 bg-emerald-50/80 hover:bg-emerald-100 border border-emerald-200 rounded-xl text-xs font-bold text-emerald-950 transition-all flex items-center justify-between"
+              >
+                <span className="flex items-center gap-1.5">
+                  <span>🕒</span>
+                  <span>Test System Time &amp; Sync</span>
+                </span>
+                <span className="text-[10px] bg-emerald-200 text-emerald-900 font-mono font-bold px-1.5 py-0.5 rounded">
+                  EAT / UTC+3
+                </span>
+              </button>
             </div>
           </div>
 

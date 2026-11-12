@@ -773,8 +773,92 @@ TABLE_TITLE: Cohort Summary
     assert len(new_q.table_data['rows']) == 2
     print("✓ Multipart companion image files are decoded and matched automatically into question image_data.")
 
+    # 17. Testing System Time Comparison, Clock Drift Diagnostics, and Timezone Offset Evaluation
+    print("\n--- 17. Testing System Time Comparison, Clock Drift Diagnostics, & Timezone Skew ---")
+    from ciu_portal.views import ServerTimeView
+    time_view = ServerTimeView.as_view()
+
+    # 17a. Default GET: Returns authoritative CIU EAT Server Time and UTC baseline
+    req_time_get = factory.get('/server-time/')
+    resp_time_get = time_view(req_time_get)
+    assert resp_time_get.status_code == 200
+    assert 'timestamp_ms' in resp_time_get.data
+    assert resp_time_get.data['tz_name'] == 'EAT'
+    assert resp_time_get.data['utc_offset'] == '+03:00'
+    assert resp_time_get.data['utc_offset_minutes'] == 180
+    assert 'server_time_eat' in resp_time_get.data
+    assert 'server_time_utc' in resp_time_get.data
+    assert 'iso_timestamp' in resp_time_get.data
+    server_ms = resp_time_get.data['timestamp_ms']
+    print("✓ GET /server-time/ returns authoritative Ugandan EAT (UTC+3) server time and UTC timestamps.")
+
+    # 17b. Synchronized Client (drift < 1s, same timezone Africa/Kampala): Clean status
+    current_ms = int(timezone.now().timestamp() * 1000)
+    req_sync = factory.post('/server-time/', {
+        'client_timestamp_ms': current_ms,
+        'client_timezone': 'Africa/Kampala',
+        'client_offset_minutes': 180
+    }, format='json')
+    resp_sync = time_view(req_sync)
+    assert resp_sync.status_code == 200
+    diag_sync = resp_sync.data.get('diagnostic')
+    assert diag_sync is not None
+    assert diag_sync['severity'] == 'clean'
+    assert diag_sync['is_skewed'] is False
+    assert diag_sync['is_wrong_time'] is False
+    assert diag_sync['timezone_difference_minutes'] == 0
+    assert diag_sync['drift_direction'] == 'in_sync'
+    print("✓ Perfectly synchronized client identified as 'clean' with zero drift and zero timezone difference.")
+
+    # 17c. Wrong System Time (Critical drift: 120 seconds ahead)
+    current_ms = int(timezone.now().timestamp() * 1000)
+    skewed_ms = current_ms + 120000 # 2 minutes ahead
+    req_skewed = factory.post('/server-time/', {
+        'client_timestamp_ms': skewed_ms,
+        'client_timezone': 'Africa/Kampala',
+        'client_offset_minutes': 180
+    }, format='json')
+    resp_skewed = time_view(req_skewed)
+    diag_skewed = resp_skewed.data.get('diagnostic')
+    assert diag_skewed is not None
+    assert diag_skewed['severity'] == 'critical'
+    assert diag_skewed['is_skewed'] is True
+    assert diag_skewed['is_wrong_time'] is True
+    assert diag_skewed['drift_direction'] == 'ahead'
+    assert abs(diag_skewed['drift_seconds'] - 120.0) < 2.0
+    assert 'Wrong System Clock Detected' in diag_skewed['status_title']
+    print("✓ Critical device clock drift (120s ahead) detected with 'critical' severity and actionable alert.")
+
+    # 17d. Moderate Clock Drift (15 seconds behind)
+    current_ms = int(timezone.now().timestamp() * 1000)
+    behind_ms = current_ms - 15000
+    req_behind = factory.get(f'/server-time/?client_timestamp_ms={behind_ms}&client_timezone=Africa/Kampala&client_offset_minutes=180')
+    resp_behind = time_view(req_behind)
+    diag_behind = resp_behind.data.get('diagnostic')
+    assert diag_behind is not None
+    assert diag_behind['severity'] == 'warning'
+    assert diag_behind['drift_direction'] == 'behind'
+    assert abs(diag_behind['drift_seconds'] - (-15.0)) < 2.0
+    print("✓ Moderate clock drift (15s behind) via GET query params detected with 'warning' severity.")
+
+    # 17e. Timezone Difference Notice (e.g. London UTC+0, offset 0 vs EAT offset 180)
+    current_ms = int(timezone.now().timestamp() * 1000)
+    req_tz = factory.post('/server-time/', {
+        'client_timestamp_ms': current_ms,
+        'client_timezone': 'Europe/London',
+        'client_offset_minutes': 0
+    }, format='json')
+    resp_tz = time_view(req_tz)
+    diag_tz = resp_tz.data.get('diagnostic')
+    assert diag_tz is not None
+    assert diag_tz['severity'] == 'notice'
+    assert diag_tz['timezone_difference_minutes'] == 180
+    assert diag_tz['timezone_difference_hours'] == 3.0
+    assert 'Timezone Offset Notice' in diag_tz['status_title']
+    print("✓ Foreign timezone offset (UTC+0 vs EAT UTC+3) detected with 3-hour difference notice.")
+
     print("\n==================================================")
-    print("✅ ALL 16 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
+    print("✅ ALL 17 FEATURE VERIFICATION SUITES PASSED PERFECTLY!")
     print("==================================================")
 
 if __name__ == "__main__":
