@@ -289,6 +289,7 @@ export default function TestPortalPage() {
   });
 
   const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
+  const isStrictAdmin = user?.role === 'admin' || Boolean(user?.is_superuser);
   const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
   const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
   const isLecturer = user?.role === 'lecturer';
@@ -934,7 +935,10 @@ ANSWER: C`;
   };
 
   const handleToggleProctoring = async () => {
-    if (isExecutiveReadOnly) return;
+    if (!isStrictAdmin || isExecutiveReadOnly) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle live proctoring settings.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -947,7 +951,10 @@ ANSWER: C`;
   };
 
   const handleToggleTabSwitchAutoSubmit = async () => {
-    if (isExecutiveReadOnly) return;
+    if (!isStrictAdmin || isExecutiveReadOnly) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle the 3-tab auto-submit policy.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -1290,7 +1297,7 @@ ANSWER: C`;
             <span className="text-xs font-extrabold uppercase">
               {proctoringSetting.is_proctoring_enabled ? 'Proctoring: ACTIVE' : 'Proctoring: OFF'}
             </span>
-            {isAdmin && !isExecutiveReadOnly && (
+            {isStrictAdmin && !isExecutiveReadOnly && (
               <button
                 type="button"
                 onClick={handleToggleProctoring}
@@ -1307,7 +1314,7 @@ ANSWER: C`;
             <span className="text-xs font-extrabold uppercase">
               3-Tab Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
             </span>
-            {isAdmin && !isExecutiveReadOnly && (
+            {isStrictAdmin && !isExecutiveReadOnly && (
               <button
                 type="button"
                 onClick={handleToggleTabSwitchAutoSubmit}

@@ -535,6 +535,7 @@ class ExamSerializer(serializers.ModelSerializer):
     course_unit_semester = serializers.IntegerField(source='course_unit.semester', read_only=True, allow_null=True)
     lecturer_name = serializers.CharField(source='lecturer.get_full_name', read_only=True)
     approved_by_name = serializers.SerializerMethodField()
+    reviewed_by_name = serializers.SerializerMethodField()
     timetable_id = serializers.SerializerMethodField()
     has_timetable = serializers.SerializerMethodField()
     is_without_timetabling = serializers.SerializerMethodField()
@@ -574,7 +575,7 @@ class ExamSerializer(serializers.ModelSerializer):
     class Meta:
         model = Exam
         fields = '__all__'
-        read_only_fields = ('lecturer', 'is_approved_by_dean', 'approved_by', 'approved_at', 'is_results_released')
+        read_only_fields = ('lecturer', 'is_approved_by_dean', 'approved_by', 'approved_at', 'is_results_released', 'reviewed_by', 'reviewed_at', 'review_status')
         extra_kwargs = {
             'course': {'required': False}
         }
@@ -582,6 +583,11 @@ class ExamSerializer(serializers.ModelSerializer):
     def get_approved_by_name(self, obj):
         if obj.approved_by:
             return obj.approved_by.get_full_name() or obj.approved_by.username
+        return None
+
+    def get_reviewed_by_name(self, obj):
+        if obj.reviewed_by:
+            return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
         return None
 
     def get_timetable_id(self, obj):
@@ -682,11 +688,35 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     is_results_released = serializers.BooleanField(source='exam.is_results_released', read_only=True)
     exam_scheduled_start = serializers.DateTimeField(source='exam.scheduled_start', read_only=True)
     exam_due_date = serializers.DateTimeField(source='exam.due_date', read_only=True)
+    security_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamAttempt
         fields = '__all__'
-        read_only_fields = ('student', 'started_at', 'completed_at', 'score')
+        read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_security_logs(self, obj):
+        from .models import SystemLog
+        from django.utils import timezone
+        logs_qs = SystemLog.objects.filter(
+            user=obj.student,
+            level__in=['WARNING', 'AUDIT', 'ERROR']
+        )
+        if obj.started_at:
+            logs_qs = logs_qs.filter(timestamp__gte=obj.started_at - timezone.timedelta(seconds=30))
+        if obj.completed_at:
+            logs_qs = logs_qs.filter(timestamp__lte=obj.completed_at + timezone.timedelta(minutes=10))
+        res = []
+        for l in logs_qs.order_by('timestamp')[:30]:
+            res.append({
+                'id': l.id,
+                'timestamp': l.timestamp,
+                'action': l.action,
+                'level': l.level,
+                'details': l.details,
+                'ip_address': l.ip_address
+            })
+        return res
 
     def get_student_name(self, obj):
         name = obj.student.get_full_name()
@@ -752,6 +782,18 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
                 else:
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
+        # Exams appear ungraded on submission until reviewed and graded by lecturers / authorized staff!
+        if not instance.is_graded:
+            data['is_graded'] = False
+            data['grading_status'] = 'Ungraded'
+            data['passed'] = None
+            if request and request.user and request.user.role == 'student':
+                data['score'] = None
+        else:
+            data['is_graded'] = True
+            data['grading_status'] = 'Graded'
+            data['passed'] = bool(instance.passed if instance.passed is not None else (instance.score >= 50.0))
+
         # Mask score for student users if results are NOT released by the Academic Registrar yet!
         if request and request.user and request.user.role == 'student':
             if not instance.exam.is_results_released:
@@ -913,11 +955,35 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     is_results_released = serializers.BooleanField(source='test.is_results_released', read_only=True)
     test_scheduled_start = serializers.DateTimeField(source='test.scheduled_start', read_only=True)
     test_due_date = serializers.DateTimeField(source='test.due_date', read_only=True)
+    security_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = TestAttempt
         fields = '__all__'
         read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_security_logs(self, obj):
+        from .models import SystemLog
+        from django.utils import timezone
+        logs_qs = SystemLog.objects.filter(
+            user=obj.student,
+            level__in=['WARNING', 'AUDIT', 'ERROR']
+        )
+        if obj.started_at:
+            logs_qs = logs_qs.filter(timestamp__gte=obj.started_at - timezone.timedelta(seconds=30))
+        if obj.completed_at:
+            logs_qs = logs_qs.filter(timestamp__lte=obj.completed_at + timezone.timedelta(minutes=10))
+        res = []
+        for l in logs_qs.order_by('timestamp')[:30]:
+            res.append({
+                'id': l.id,
+                'timestamp': l.timestamp,
+                'action': l.action,
+                'level': l.level,
+                'details': l.details,
+                'ip_address': l.ip_address
+            })
+        return res
 
     def get_student_name(self, obj):
         name = obj.student.get_full_name()

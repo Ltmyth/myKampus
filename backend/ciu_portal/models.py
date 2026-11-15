@@ -182,6 +182,16 @@ class Exam(models.Model):
     is_approved_by_dean = models.BooleanField(default=False)
     approved_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='approved_exams')
     approved_at = models.DateTimeField(null=True, blank=True)
+    REVIEW_STATUS_CHOICES = (
+        ('draft', 'Draft'),
+        ('pending_approval', 'Pending Dean Approval'),
+        ('needs_revision', 'Needs Revision / Sent Back'),
+        ('approved', 'Approved by Dean'),
+    )
+    review_status = models.CharField(max_length=30, choices=REVIEW_STATUS_CHOICES, default='draft', blank=True, db_index=True, help_text="Workflow status for exam review and Dean approval")
+    dean_review_comments = models.TextField(blank=True, null=True, help_text="Review feedback or requested revisions from Faculty Dean or authorized reviewer")
+    reviewed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_exams')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     is_results_released = models.BooleanField(default=False)
     instructions = models.TextField(blank=True, null=True, help_text="General candidate instructions displayed on the exam paper")
     sections_config = models.JSONField(default=list, blank=True, help_text="Configuration of sections A, B, C, etc. with titles and instructions")
@@ -237,8 +247,9 @@ class ExamAttempt(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     answers = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': 'A/B/C/D' or text for structured answers}")
     structured_grades = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': {'points_awarded': float, 'max_points': float, 'comment': str}}")
-    is_graded = models.BooleanField(default=True, help_text="False if manual grading of structured questions is pending")
+    is_graded = models.BooleanField(default=False, help_text="False if manual grading or review by lecturer is pending")
     score = models.FloatField(default=0.0, help_text="Percentage score from 0 to 100")
+    passed = models.BooleanField(default=False, help_text="Set to True/False once graded by lecturer/authorised user")
     tab_switches_count = models.IntegerField(default=0)
     auto_submitted_reason = models.CharField(max_length=255, null=True, blank=True)
     is_late = models.BooleanField(default=False, help_text="Indicates whether attempt or submission occurred after regular stop time")
@@ -498,6 +509,7 @@ class ProctoringSetting(models.Model):
     auto_submit_on_tab_switch = models.BooleanField(default=True, help_text="Global switch: whether exceeding tab switch limit auto-submits assessments (True) or only logs (False)")
     require_webcam = models.BooleanField(default=True, help_text="Requires webcam / camera stream monitoring during assessment")
     strict_tab_switch_limit = models.IntegerField(default=3, help_text="Max tab switches allowed before auto-submit")
+    snapshot_retention_days = models.IntegerField(default=30, help_text="Number of days to retain proctoring snapshots before automatic deletion (0 = delete immediately, -1 = indefinite)")
     updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -597,6 +609,8 @@ class ProctorSnapshot(models.Model):
     student = models.ForeignKey(User, on_delete=models.CASCADE, limit_choices_to={'role': 'student'}, related_name='proctor_snapshots', db_index=True)
     test = models.ForeignKey(Test, on_delete=models.CASCADE, null=True, blank=True, related_name='proctor_snapshots')
     exam = models.ForeignKey(Exam, on_delete=models.CASCADE, null=True, blank=True, related_name='proctor_snapshots')
+    attempt_id = models.IntegerField(null=True, blank=True, db_index=True, help_text="ID of the ExamAttempt or TestAttempt when captured")
+    assessment_type = models.CharField(max_length=10, default='exam', choices=(('exam', 'Exam'), ('test', 'Test')), db_index=True)
     image_data = models.TextField(help_text="Base64 data URL string for camera snapshot")
     tab_switches_count = models.IntegerField(default=0)
     is_camera_active = models.BooleanField(default=True)

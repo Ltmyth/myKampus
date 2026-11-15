@@ -378,7 +378,24 @@ export default function ExamsPage() {
   const [loadingEditEnrolledStudents, setLoadingEditEnrolledStudents] = useState(false);
   const [editSpecialStudentSearch, setEditSpecialStudentSearch] = useState('');
 
+  const [sendBackModalOpen, setSendBackModalOpen] = useState(false);
+  const [sendBackTargetExam, setSendBackTargetExam] = useState(null);
+  const [sendBackComments, setSendBackComments] = useState('');
+  const [sendingBack, setSendingBack] = useState(false);
+
+  const [ttFacultyFilter, setTtFacultyFilter] = useState('All');
+  const [ttCourseFilter, setTtCourseFilter] = useState('All');
+  const [ttAcademicYearFilter, setTtAcademicYearFilter] = useState('All');
+  const [ttSearchQuery, setTtSearchQuery] = useState('');
+
+  const [snapshotHistoryModalOpen, setSnapshotHistoryModalOpen] = useState(false);
+  const [candidateSnapshots, setCandidateSnapshots] = useState([]);
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+  const [selectedSnapshotCandidate, setSelectedSnapshotCandidate] = useState(null);
+  const [retentionDaysInput, setRetentionDaysInput] = useState(30);
+
   const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
+  const isStrictAdmin = user?.role === 'admin' || Boolean(user?.is_superuser);
   const isFacultyAdmin = user?.role === 'faculty_admin';
   const isDean = user?.role === 'dean';
   const isFacultySecretary = user?.role === 'faculty_secretary';
@@ -784,7 +801,10 @@ export default function ExamsPage() {
   }, [activeTab, isStaff, proctorFilterType]);
 
   const handleToggleProctoring = async () => {
-    if (isExecutiveReadOnly) return;
+    if (!isStrictAdmin || isExecutiveReadOnly) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle live proctoring settings.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -797,7 +817,10 @@ export default function ExamsPage() {
   };
 
   const handleToggleTabSwitchAutoSubmit = async () => {
-    if (isExecutiveReadOnly) return;
+    if (!isStrictAdmin || isExecutiveReadOnly) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle the 3-tab auto-submit policy.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -806,6 +829,100 @@ export default function ExamsPage() {
       loadExamData();
     } catch (err) {
       setErrorMsg(err.response?.data?.detail || err.message || 'Failed to toggle tab switch auto-submit.');
+    }
+  };
+
+  const handleOpenSendBackModal = (examItem) => {
+    setSendBackTargetExam(examItem);
+    setSendBackComments(examItem?.dean_review_comments || '');
+    setSendBackModalOpen(true);
+    setErrorMsg('');
+  };
+
+  const handleConfirmSendBack = async () => {
+    if (!sendBackTargetExam) return;
+    if (!sendBackComments.trim()) {
+      setErrorMsg('Feedback comments are required when sending back an examination for revision.');
+      return;
+    }
+    setSendingBack(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post(`/exams/${sendBackTargetExam.id}/send_back_exam/`, {
+        comments: sendBackComments.trim()
+      });
+      setSuccessMsg(res?.detail || 'Exam sent back to lecturer for revision with comments.');
+      setSendBackModalOpen(false);
+      setSendBackTargetExam(null);
+      setSendBackComments('');
+      if (examScorecardPreviewData && examScorecardPreviewData.id === sendBackTargetExam.id) {
+        try {
+          const updated = await api.get(`/exams/${sendBackTargetExam.id}/preview_scorecard/`);
+          setExamScorecardPreviewData(updated);
+        } catch (e) {}
+      }
+      await loadExamData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to send back exam for revision.');
+    } finally {
+      setSendingBack(false);
+    }
+  };
+
+  const handleConfirmGrade = async (attemptId, customScore = null) => {
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const payload = customScore !== null ? { score: customScore } : {};
+      const res = await api.post(`/attempts/${attemptId}/confirm_grade/`, payload);
+      setSuccessMsg(`Official Grade Confirmed: Candidate score set to ${res?.score}%, Status: ${res?.passed ? 'PASSED' : 'FAILED'}.`);
+      await loadExamData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to confirm grade.');
+    }
+  };
+
+  const handleUpdateRetentionDays = async () => {
+    if (!isStrictAdmin) return;
+    try {
+      const res = await api.post('/proctoring-settings/update_retention/', {
+        snapshot_retention_days: parseInt(retentionDaysInput, 10)
+      });
+      setProctoringSetting(prev => ({ ...prev, snapshot_retention_days: res?.snapshot_retention_days ?? retentionDaysInput }));
+      setSuccessMsg(`Proctor snapshot retention window updated to ${res?.snapshot_retention_days || retentionDaysInput} days.`);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to update retention window.');
+    }
+  };
+
+  const handleDeleteExpiredSnapshots = async () => {
+    if (!canApproveExam && !isStrictAdmin) return;
+    if (!window.confirm('Are you sure you want to purge all proctoring snapshots older than the configured retention period?')) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-monitor/delete_snapshots/', { delete_expired: true });
+      setSuccessMsg(res?.detail || 'Expired snapshots deleted successfully.');
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to delete expired snapshots.');
+    }
+  };
+
+  const handleOpenCandidateSnapshots = async (candidate) => {
+    setSelectedSnapshotCandidate(candidate);
+    setSnapshotHistoryModalOpen(true);
+    setLoadingSnapshots(true);
+    try {
+      const query = candidate?.student ? `?student_id=${candidate.student}` : (candidate?.id ? `?student_id=${candidate.id}` : '');
+      const res = await api.get(`/proctoring-monitor/candidate_snapshots/${query}`);
+      setCandidateSnapshots(res || []);
+    } catch (err) {
+      setErrorMsg('Failed to load candidate proctoring snapshots.');
+      setCandidateSnapshots([]);
+    } finally {
+      setLoadingSnapshots(false);
     }
   };
 
@@ -1992,7 +2109,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             <span className="text-xs font-extrabold uppercase">
               {proctoringSetting.is_proctoring_enabled ? 'Live Proctoring: ACTIVE' : 'Live Proctoring: OFF'}
             </span>
-            {isAdmin && !isExecutiveReadOnly && (
+            {isStrictAdmin && !isExecutiveReadOnly && (
               <button
                 type="button"
                 onClick={handleToggleProctoring}
@@ -2009,7 +2126,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             <span className="text-xs font-extrabold uppercase">
               3-Tab Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
             </span>
-            {isAdmin && !isExecutiveReadOnly && (
+            {isStrictAdmin && !isExecutiveReadOnly && (
               <button
                 type="button"
                 onClick={handleToggleTabSwitchAutoSubmit}
@@ -7568,6 +7685,137 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
         type="exam"
         candidateName={selectedScorecardAttempt?.candidateName}
       />
+
+      {/* MODAL: DEAN SEND BACK EXAM WITH COMMENTS */}
+      {sendBackModalOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2">
+                <span className="text-xl">↩️</span>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-sm">Send Back Examination for Revision</h3>
+                  <p className="text-[11px] text-slate-500 font-medium">Faculty Dean &amp; Authorised Academic Reviewer Feedback</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSendBackModalOpen(false)}
+                className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold flex items-center justify-center text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1">
+              <span className="text-[10px] uppercase font-bold text-slate-400 block">Target Examination:</span>
+              <p className="font-bold text-slate-800">{sendBackTargetExam?.title}</p>
+              <p className="text-[11px] text-slate-500 font-medium">
+                Course: [{sendBackTargetExam?.course_code}] {sendBackTargetExam?.course_name} · Lecturer: {sendBackTargetExam?.lecturer_name || 'Author'}
+              </p>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <label className="font-bold text-slate-700 block">
+                Revision Instructions &amp; Dean Review Comments: <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                value={sendBackComments}
+                onChange={(e) => setSendBackComments(e.target.value)}
+                placeholder="Detail what the setting lecturer must revise (e.g., question weights, formatting, diagram clarity, or missing formulas) before this examination can be approved..."
+                rows={4}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-xs focus:ring-2 focus:ring-amber-500 outline-none leading-relaxed"
+                required
+              />
+            </div>
+
+            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSendBackModalOpen(false)}
+                disabled={sendingBack}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSendBack}
+                disabled={sendingBack || !sendBackComments.trim()}
+                className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs rounded-xl shadow-sm transition disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+              >
+                {sendingBack ? 'Sending...' : '↩️ Send Back to Lecturer'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PROCTORING SNAPSHOT HISTORY & RETENTION VIEWER */}
+      {snapshotHistoryModalOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center space-x-2">
+                <span className="text-xl">🖼️</span>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-sm">Stored Proctoring Surveillance Snapshots</h3>
+                  <p className="text-[11px] text-slate-500 font-medium">Candidate: {selectedSnapshotCandidate?.name || selectedSnapshotCandidate?.student_username || 'Student'}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSnapshotHistoryModalOpen(false)}
+                className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold flex items-center justify-center text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-4 p-1 custom-scrollbar">
+              {loadingSnapshots ? (
+                <div className="py-12 text-center text-xs text-slate-500">Loading stored candidate snapshots...</div>
+              ) : candidateSnapshots.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400 bg-slate-50 rounded-2xl border border-slate-200">
+                  No surveillance snapshot frames recorded for this candidate.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {candidateSnapshots.map(snap => (
+                    <div key={snap.id} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+                      {snap.image_data ? (
+                        <img src={snap.image_data} alt="Surveillance frame" className="w-full h-32 object-cover rounded-lg bg-black" />
+                      ) : (
+                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-400">No Image</div>
+                      )}
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-mono text-slate-500" suppressHydrationWarning>{formatUgandanTime(snap.captured_at)}</span>
+                        <span className={`px-1.5 py-0.5 rounded font-bold ${snap.is_camera_active ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                          {snap.is_camera_active ? 'Camera OK' : 'Camera Off'}
+                        </span>
+                      </div>
+                      {snap.tab_switches_count > 0 && (
+                        <span className="text-[10px] text-amber-700 font-bold block">⚠️ Tabs: {snap.tab_switches_count}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-100 shrink-0 text-xs">
+              <span className="text-slate-400 text-[11px] font-medium">Automatic deletion after configured retention window ({proctoringSetting.snapshot_retention_days || 30} days).</span>
+              <button
+                type="button"
+                onClick={() => setSnapshotHistoryModalOpen(false)}
+                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Lightbox Modal for Question Diagrams */}
       <ImageLightboxModal

@@ -4637,6 +4637,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         if exam.year_of_study and exam.year_of_study != 0:
             students_qs = students_qs.filter(models.Q(year_of_study=exam.year_of_study) | models.Q(exam_attempts__exam=exam)).distinct()
 
+        auto_finalize_expired_attempts(exam=exam)
         attempts = {att.student_id: att for att in ExamAttempt.objects.filter(exam=exam).select_related('student')}
 
         now = timezone.now()
@@ -4782,10 +4783,14 @@ class ExamViewSet(viewsets.ModelViewSet):
         if target_approval:
             exam.approved_by = user
             exam.approved_at = timezone.now()
+            exam.review_status = 'approved'
+            exam.reviewed_by = user
+            exam.reviewed_at = timezone.now()
         else:
             exam.approved_by = None
             exam.approved_at = None
-        exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at'])
+            exam.review_status = 'pending_approval'
+        exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at', 'review_status', 'reviewed_by', 'reviewed_at'])
         log_system_event(
             user,
             "EXAM_DEAN_APPROVAL_UPDATED",
@@ -4795,9 +4800,51 @@ class ExamViewSet(viewsets.ModelViewSet):
         return Response({
             'detail': f"Exam approval status updated to: {'APPROVED BY DEAN' if exam.is_approved_by_dean else 'PENDING APPROVAL'}",
             'is_approved_by_dean': exam.is_approved_by_dean,
+            'review_status': exam.review_status,
             'approved_by_name': (user.get_full_name() or user.username) if exam.is_approved_by_dean else None,
             'approved_at': exam.approved_at
         })
+
+    @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsDean | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin])
+    def send_back_exam(self, request, pk=None):
+        exam = self.get_object()
+        user = request.user
+
+        # Scope check for Dean / Faculty Admin
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            exam_fac = exam.course.faculty if exam.course else (exam.course_unit.course.faculty if exam.course_unit and exam.course_unit.course else None)
+            if exam_fac and exam_fac not in assigned_facs:
+                return Response({'detail': 'Permission Denied: You can only review examinations belonging to your respective faculty.'}, status=status.HTTP_403_FORBIDDEN)
+
+        comments = (request.data.get('comments') or request.data.get('dean_review_comments') or request.data.get('feedback') or '').strip()
+        if not comments:
+            return Response({'detail': 'Feedback comments are required when sending back an exam for revision.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        exam.review_status = 'needs_revision'
+        exam.dean_review_comments = comments
+        exam.reviewed_by = user
+        exam.reviewed_at = timezone.now()
+        exam.is_approved_by_dean = False
+        exam.is_published = False
+        exam.is_active = False
+        exam.save(update_fields=['review_status', 'dean_review_comments', 'reviewed_by', 'reviewed_at', 'is_approved_by_dean', 'is_published', 'is_active'])
+
+        log_system_event(
+            user,
+            "EXAM_SENT_BACK_FOR_REVISION",
+            level="AUDIT",
+            details=f"Dean/Reviewer {user.username} sent back exam '{exam.title}' ({exam.course.code if exam.course else 'N/A'}) for revision. Comments: {comments}"
+        )
+        return Response({
+            'detail': f"Examination '{exam.title}' has been sent back to the lecturer for revision with comments.",
+            'review_status': exam.review_status,
+            'dean_review_comments': exam.dean_review_comments,
+            'is_approved_by_dean': False,
+            'is_published': False,
+            'reviewed_by_name': user.get_full_name() or user.username,
+            'reviewed_at': exam.reviewed_at
+        }, status=status.HTTP_200_OK)
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsRegistrar | IsAdmin | IsLecturer | IsFacultyAdmin | IsDean])
     def release_results(self, request, pk=None):
@@ -5222,6 +5269,21 @@ class ExamViewSet(viewsets.ModelViewSet):
         questions_data = QuestionLecturerSerializer(questions, many=True).data
         lec_name = (exam.lecturer.get_full_name() or exam.lecturer.username) if exam.lecturer else 'Author'
         appr_name = (exam.approved_by.get_full_name() or exam.approved_by.username) if exam.approved_by else None
+        rev_name = (exam.reviewed_by.get_full_name() or exam.reviewed_by.username) if getattr(exam, 'reviewed_by', None) else None
+
+        exam_attempts = ExamAttempt.objects.filter(exam=exam, completed_at__isnull=False)
+        total_candidates = exam_attempts.count()
+        graded_count = exam_attempts.filter(is_graded=True).count()
+        avg_score = exam_attempts.filter(is_graded=True).aggregate(models.Avg('score'))['score__avg']
+        passed_count = exam_attempts.filter(is_graded=True, passed=True).count()
+        performance_summary = {
+            'total_candidates': total_candidates,
+            'graded_count': graded_count,
+            'ungraded_count': total_candidates - graded_count,
+            'avg_score': round(avg_score, 1) if avg_score is not None else None,
+            'pass_rate': round(passed_count / graded_count * 100.0, 1) if graded_count > 0 else 0.0
+        }
+
         return Response({
             'id': exam.id,
             'title': exam.title,
@@ -5243,6 +5305,11 @@ class ExamViewSet(viewsets.ModelViewSet):
             'is_approved_by_dean': bool(exam.is_approved_by_dean),
             'approved_by_name': appr_name,
             'approved_at': exam.approved_at,
+            'review_status': getattr(exam, 'review_status', 'pending_approval' if exam.is_published else 'draft'),
+            'dean_review_comments': getattr(exam, 'dean_review_comments', None),
+            'reviewed_by_name': rev_name,
+            'reviewed_at': getattr(exam, 'reviewed_at', None),
+            'performance_summary': performance_summary,
             'is_results_released': bool(exam.is_results_released),
             'total_questions': questions.count(),
             'pass_percentage': 50.0,
@@ -5496,6 +5563,112 @@ class ExamViewSet(viewsets.ModelViewSet):
         log_system_event(user, "BULK_EXAM_PUBLISH_SUCCESS", level="AUDIT", details=f"Bulk {status_label} {count} exam(s)."[:150])
         return Response({'detail': f'Successfully {status_label} {count} examination(s).', 'count': count, 'is_published': is_published})
 
+def auto_finalize_expired_attempts(exam=None, test=None, student=None):
+    """
+    Centralized auto-finalizer:
+    Ensures exam and test attempts do not stay 'in progress' after test ends.
+    If not manually submitted, auto-submits with detailed audit log once the 3-minute grace period elapses.
+    Exams appear UNGRADED until lecturers and authorised users review and grade.
+    """
+    now = timezone.now()
+    grace_window = timezone.timedelta(minutes=3)
+
+    # 1. Finalize Expired Exam Attempts
+    exam_attempts_qs = ExamAttempt.objects.filter(completed_at__isnull=True).select_related('exam', 'student')
+    if exam:
+        exam_attempts_qs = exam_attempts_qs.filter(exam=exam)
+    if student:
+        exam_attempts_qs = exam_attempts_qs.filter(student=student)
+
+    for att in exam_attempts_qs:
+        e = att.exam
+        if not e:
+            continue
+        effective_stop = None
+        if att.started_at and e.duration_minutes:
+            effective_stop = att.started_at + timezone.timedelta(minutes=e.duration_minutes)
+        if e.due_date:
+            effective_stop = min(effective_stop, e.due_date) if effective_stop else e.due_date
+
+        if effective_stop and now >= (effective_stop + grace_window):
+            exam_questions = e.questions.all()
+            total_pts = 0.0
+            earned_pts = 0.0
+            answers = att.answers or {}
+            for q in exam_questions:
+                q_pts = float(q.points or 1.0)
+                total_pts += q_pts
+                ans = answers.get(str(q.id))
+                if ans is not None and str(ans).strip().upper() == str(q.correct_option or '').strip().upper():
+                    earned_pts += q_pts
+            if total_pts <= 0:
+                total_pts = float(exam_questions.count() or 1.0)
+            score_pct = (earned_pts / total_pts * 100.0)
+            att.score = round(score_pct, 2)
+            # Ungraded until confirmed by lecturer/authorized staff
+            att.is_graded = False
+            att.passed = False
+            att.completed_at = effective_stop
+            att.is_late = True
+            att.submission_type = 'system'
+            att.auto_submitted_reason = 'Auto-finalized: 3-minute grace period elapsed after examination stop time'
+            att.save(update_fields=['score', 'is_graded', 'passed', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+
+            log_system_event(
+                att.student,
+                "EXAM_AUTO_SUBMIT_GRACE_PERIOD_EXPIRED",
+                level="AUDIT",
+                details=f"Exam '{e.title}' auto-submitted for student {att.student.username}. 3-minute post-exam grace period elapsed."
+            )
+
+    # 2. Finalize Expired Test Attempts
+    test_attempts_qs = TestAttempt.objects.filter(completed_at__isnull=True).select_related('test', 'student')
+    if test:
+        test_attempts_qs = test_attempts_qs.filter(test=test)
+    if student:
+        test_attempts_qs = test_attempts_qs.filter(student=student)
+
+    for att in test_attempts_qs:
+        t = att.test
+        if not t:
+            continue
+        effective_stop = None
+        if att.started_at and t.duration_minutes:
+            effective_stop = att.started_at + timezone.timedelta(minutes=t.duration_minutes)
+        if t.due_date:
+            effective_stop = min(effective_stop, t.due_date) if effective_stop else t.due_date
+
+        if effective_stop and now >= (effective_stop + grace_window):
+            test_questions = t.questions.all()
+            total_pts = sum(q.points for q in test_questions)
+            earned = 0.0
+            answers = att.answers or {}
+            for q in test_questions:
+                ans = answers.get(str(q.id))
+                if ans is not None:
+                    if q.question_type == 'short':
+                        if str(ans).strip().lower() == str(q.correct_answer).strip().lower():
+                            earned += q.points
+                    else:
+                        if str(ans).strip().upper() == str(q.correct_answer).strip().upper():
+                            earned += q.points
+            score_pct = (earned / total_pts * 100.0) if total_pts > 0 else 0.0
+            att.score = round(score_pct, 2)
+            att.passed = bool(score_pct >= t.pass_percentage)
+            att.completed_at = effective_stop
+            att.is_late = True
+            att.submission_type = 'system'
+            att.auto_submitted_reason = 'Auto-finalized: 3-minute grace period elapsed after test stop time'
+            att.save(update_fields=['score', 'passed', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+
+            log_system_event(
+                att.student,
+                "TEST_AUTO_SUBMIT_GRACE_PERIOD_EXPIRED",
+                level="AUDIT",
+                details=f"Continuous test '{t.title}' auto-submitted for student {att.student.username}. 3-minute post-test grace period elapsed."
+            )
+
+
 # 8. Exam Attempt ViewSet
 class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ExamAttemptSerializer
@@ -5505,6 +5678,8 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         qs = ExamAttempt.objects.all().order_by('-started_at')
         if not user or not user.is_authenticated:
             return qs.none()
+        # Automatically prune snapshots past the configured retention window
+        cleanup_expired_proctor_snapshots()
         if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
             qs = qs.filter(
@@ -5544,40 +5719,8 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             else:
                 qs = qs.filter(models.Q(exam__course__faculty__code__iexact=f_clean) | models.Q(student__faculty__code__iexact=f_clean))
 
-        # Auto-finalize started attempts for exams that have ended (with 5-minute safety buffer for grace period & network sync)
-        now_time = timezone.now()
-        cutoff_time = now_time - timezone.timedelta(minutes=5)
-        unfinalized_exams = qs.filter(
-            completed_at__isnull=True,
-            exam__due_date__isnull=False,
-            exam__due_date__lt=cutoff_time
-        )
-        if unfinalized_exams.exists():
-            for att in unfinalized_exams:
-                exam_questions = att.exam.questions.all()
-                total_pts = 0.0
-                earned_pts = 0.0
-                answers = att.answers or {}
-                has_structured = False
-                for q in exam_questions:
-                    q_pts = float(q.points or 1.0)
-                    total_pts += q_pts
-                    if q.question_type != 'mcq':
-                        has_structured = True
-                    else:
-                        ans = answers.get(str(q.id))
-                        if ans is not None and str(ans).strip().upper() == str(q.correct_option or '').strip().upper():
-                            earned_pts += q_pts
-                if total_pts <= 0:
-                    total_pts = float(exam_questions.count() or 1.0)
-                score_pct = (earned_pts / total_pts * 100.0)
-                att.score = round(score_pct, 2)
-                att.is_graded = not has_structured
-                att.completed_at = att.exam.due_date or now_time
-                att.is_late = True
-                att.submission_type = 'system'
-                att.auto_submitted_reason = 'Auto-finalized: Examination window ended'
-                att.save(update_fields=['score', 'is_graded', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+        # Auto-finalize unsubmitted attempts where the assessment and 3-minute grace period have ended
+        auto_finalize_expired_attempts(student=user if user.role == 'student' else None)
 
         return qs.select_related(
             'student', 'student__faculty',
@@ -5702,7 +5845,9 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         attempt.answers = merged_answers
         attempt.score = round(score_percent, 2)
-        attempt.is_graded = not has_structured
+        # Exams appear UNGRADED on submission until lecturers and authorised users grade/confirm the submission
+        attempt.is_graded = False
+        attempt.passed = False
         attempt.tab_switches_count = max(attempt.tab_switches_count, tab_switches)
         attempt.auto_submitted_reason = auto_submitted_reason
         attempt.submission_type = submission_type
@@ -5811,14 +5956,47 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         final_pct = round((earned_pts / total_pts * 100.0), 2)
         attempt.score = final_pct
         attempt.structured_grades = current_grades
+        pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
+        attempt.passed = bool(final_pct >= pass_mark)
         attempt.is_graded = True
-        attempt.save(update_fields=['score', 'structured_grades', 'is_graded'])
+        attempt.save(update_fields=['score', 'structured_grades', 'is_graded', 'passed'])
 
         log_system_event(
             user,
             "EXAM_STRUCTURED_GRADING",
             level="AUDIT",
-            details=f"Graded structured questions for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score}%"
+            details=f"Graded structured questions for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score}%, Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
+        )
+        return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path='confirm_grade', permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsDean | IsFacultyAdmin])
+    def confirm_grade(self, request, pk=None):
+        attempt = self.get_object()
+        user = request.user
+        if user.role == 'lecturer':
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner = (attempt.exam.lecturer == user)
+            is_assigned = (attempt.exam.course_id in assigned_cids) or (attempt.exam.course_unit and attempt.exam.course_unit.lecturers.filter(id=user.id).exists())
+            if not (is_owner or is_assigned):
+                return Response({'detail': 'Permission Denied: You can only grade exams you created or are assigned to.'}, status=status.HTTP_403_FORBIDDEN)
+
+        custom_score = request.data.get('score')
+        if custom_score is not None:
+            try:
+                attempt.score = round(float(custom_score), 2)
+            except (ValueError, TypeError):
+                pass
+        
+        pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
+        attempt.passed = bool((attempt.score or 0) >= pass_mark)
+        attempt.is_graded = True
+        attempt.save(update_fields=['score', 'passed', 'is_graded'])
+
+        log_system_event(
+            user,
+            "EXAM_GRADE_CONFIRMED",
+            level="AUDIT",
+            details=f"Grade confirmed for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score}%, Status: {'PASSED' if attempt.passed else 'FAILED'}"
         )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
@@ -6112,6 +6290,7 @@ class TestViewSet(viewsets.ModelViewSet):
         if test.year_of_study and test.year_of_study != 0:
             students_qs = students_qs.filter(models.Q(year_of_study=test.year_of_study) | models.Q(test_attempts__test=test)).distinct()
 
+        auto_finalize_expired_attempts(test=test)
         attempts = {att.student_id: att for att in TestAttempt.objects.filter(test=test).select_related('student')}
 
         now = timezone.now()
@@ -6250,6 +6429,17 @@ class TestViewSet(viewsets.ModelViewSet):
         test_obj = self.get_object()
         questions = test_obj.questions.all()
         questions_data = TestQuestionLecturerSerializer(questions, many=True).data
+
+        test_attempts = TestAttempt.objects.filter(test=test_obj, completed_at__isnull=False)
+        total_candidates = test_attempts.count()
+        avg_score = test_attempts.aggregate(models.Avg('score'))['score__avg']
+        passed_count = test_attempts.filter(passed=True).count()
+        performance_summary = {
+            'total_candidates': total_candidates,
+            'avg_score': round(avg_score, 1) if avg_score is not None else None,
+            'pass_rate': round(passed_count / total_candidates * 100.0, 1) if total_candidates > 0 else 0.0
+        }
+
         return Response({
             'id': test_obj.id,
             'title': test_obj.title,
@@ -6270,6 +6460,7 @@ class TestViewSet(viewsets.ModelViewSet):
             'year_of_study': test_obj.year_of_study,
             'scheduled_start': test_obj.scheduled_start,
             'due_date': test_obj.due_date,
+            'performance_summary': performance_summary,
             'total_questions': questions.count(),
             'questions': questions_data,
             'preview_mode': True,
@@ -6716,37 +6907,8 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             else:
                 qs = qs.filter(models.Q(test__course__faculty__code__iexact=f_clean) | models.Q(student__faculty__code__iexact=f_clean))
 
-        # Auto-finalize started attempts for tests that have ended (with 5-minute safety buffer for grace period & network sync)
-        now_time = timezone.now()
-        cutoff_time = now_time - timezone.timedelta(minutes=5)
-        unfinalized_tests = qs.filter(
-            completed_at__isnull=True,
-            test__due_date__isnull=False,
-            test__due_date__lt=cutoff_time
-        )
-        if unfinalized_tests.exists():
-            for att in unfinalized_tests:
-                test_questions = att.test.questions.all()
-                total_pts = sum(q.points for q in test_questions)
-                earned = 0.0
-                answers = att.answers or {}
-                for q in test_questions:
-                    ans = answers.get(str(q.id))
-                    if ans is not None:
-                        if q.question_type == 'short':
-                            if str(ans).strip().lower() == str(q.correct_answer).strip().lower():
-                                earned += q.points
-                        else:
-                            if str(ans).strip().upper() == str(q.correct_answer).strip().upper():
-                                earned += q.points
-                score_pct = (earned / total_pts * 100.0) if total_pts > 0 else 0.0
-                att.score = round(score_pct, 2)
-                att.passed = score_pct >= att.test.pass_percentage
-                att.completed_at = att.test.due_date or now_time
-                att.is_late = True
-                att.submission_type = 'system'
-                att.auto_submitted_reason = 'Auto-finalized: Test window ended'
-                att.save(update_fields=['score', 'passed', 'completed_at', 'is_late', 'submission_type', 'auto_submitted_reason'])
+        # Auto-finalize unsubmitted attempts where the assessment and 3-minute grace period have ended
+        auto_finalize_expired_attempts(student=user if user.role == 'student' else None)
 
         return qs.select_related(
             'student', 'student__faculty',
@@ -8802,10 +8964,17 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return qs.none()
 
+        # Institutional Policy: Only authorised users (students, lecturers, deans, admins and executives) can see exam timetables
+        AUTHORIZED_TIMETABLE_ROLES = ['student', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary', 'admin', 'platform_coordinator', 'vc', 'dvc', 'registrar']
+        if getattr(user, 'role', None) not in AUTHORIZED_TIMETABLE_ROLES and not user.is_superuser:
+            return qs.none()
+
         course_id = self.request.query_params.get('course')
         course_code = self.request.query_params.get('course_code')
         faculty_param = self.request.query_params.get('faculty')
+        faculties_param = self.request.query_params.get('faculties')
         course_unit_param = self.request.query_params.get('course_unit')
+        academic_year = self.request.query_params.get('academic_year') or self.request.query_params.get('academic_years')
 
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
@@ -8856,23 +9025,37 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
             qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(course_unit__course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
         if course_unit_param and str(course_unit_param).isdigit():
             qs = qs.filter(course_unit_id=int(course_unit_param))
-        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
-            if str(faculty_param).isdigit():
-                f_id = int(faculty_param)
-                qs = qs.filter(
-                    models.Q(faculty_id=f_id) |
-                    models.Q(course__faculty_id=f_id) |
-                    models.Q(course_unit__course__faculty_id=f_id) |
-                    models.Q(additional_courses__faculty_id=f_id)
-                )
+        # Multi-faculty or single faculty filtering
+        target_facs = faculties_param or faculty_param
+        if target_facs and str(target_facs).strip() and str(target_facs).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            fac_items = [x.strip() for x in str(target_facs).split(',') if x.strip()]
+            fac_q = models.Q()
+            for f_item in fac_items:
+                if f_item.isdigit():
+                    f_id = int(f_item)
+                    fac_q |= (
+                        models.Q(faculty_id=f_id) |
+                        models.Q(course__faculty_id=f_id) |
+                        models.Q(course_unit__course__faculty_id=f_id) |
+                        models.Q(additional_courses__faculty_id=f_id)
+                    )
+                else:
+                    fac_q |= (
+                        models.Q(faculty__code__iexact=f_item) |
+                        models.Q(course__faculty__code__iexact=f_item) |
+                        models.Q(course_unit__course__faculty__code__iexact=f_item) |
+                        models.Q(additional_courses__faculty__code__iexact=f_item)
+                    )
+            qs = qs.filter(fac_q)
+
+        # Academic Year filtering
+        if academic_year and str(academic_year).strip() and str(academic_year).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_clean = str(academic_year).strip()
+            if ',' in ay_clean:
+                ay_list = [x.strip() for x in ay_clean.split(',') if x.strip()]
+                qs = qs.filter(academic_year__in=ay_list)
             else:
-                f_code = str(faculty_param).strip()
-                qs = qs.filter(
-                    models.Q(faculty__code__iexact=f_code) |
-                    models.Q(course__faculty__code__iexact=f_code) |
-                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
-                    models.Q(additional_courses__faculty__code__iexact=f_code)
-                )
+                qs = qs.filter(academic_year__iexact=ay_clean)
 
         return qs.distinct()
 
@@ -9028,15 +9211,17 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), (IsAdmin | IsPlatformCoordinator)()]
+        return [permissions.IsAuthenticated(), IsAdmin()]
 
     def list(self, request, *args, **kwargs):
-        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True})
+        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'snapshot_retention_days': 30})
         return Response(ProctoringSettingSerializer(setting).data)
 
-    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator])
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin])
     def toggle(self, request):
-        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True})
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response({'detail': 'Permission Denied: Only institutional administrators can toggle proctoring.'}, status=status.HTTP_403_FORBIDDEN)
+        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True, 'snapshot_retention_days': 30})
         new_val = request.data.get('is_proctoring_enabled')
         if new_val is not None:
             setting.is_proctoring_enabled = bool(new_val)
@@ -9048,12 +9233,15 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
         return Response({
             'detail': f"Global live assessment proctoring system {'ACTIVATED' if setting.is_proctoring_enabled else 'DEACTIVATED'}.",
             'is_proctoring_enabled': setting.is_proctoring_enabled,
-            'auto_submit_on_tab_switch': setting.auto_submit_on_tab_switch
+            'auto_submit_on_tab_switch': setting.auto_submit_on_tab_switch,
+            'snapshot_retention_days': getattr(setting, 'snapshot_retention_days', 30)
         })
 
-    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator])
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin])
     def toggle_autosubmit(self, request):
-        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True})
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response({'detail': 'Permission Denied: Only institutional administrators can toggle 3-tab auto-submit.'}, status=status.HTTP_403_FORBIDDEN)
+        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True, 'snapshot_retention_days': 30})
         new_val = request.data.get('auto_submit_on_tab_switch')
         if new_val is not None:
             setting.auto_submit_on_tab_switch = bool(new_val)
@@ -9071,8 +9259,28 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
         return Response({
             'detail': f"Automatic exam submission on 3 tab switches is now {status_label}.",
             'auto_submit_on_tab_switch': setting.auto_submit_on_tab_switch,
-            'is_proctoring_enabled': setting.is_proctoring_enabled
+            'is_proctoring_enabled': setting.is_proctoring_enabled,
+            'snapshot_retention_days': getattr(setting, 'snapshot_retention_days', 30)
         })
+
+    @action(detail=False, methods=['post'], url_path='toggle_tab_switch_auto_submit', permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    def toggle_tab_switch_auto_submit(self, request):
+        return self.toggle_autosubmit(request)
+
+    @action(detail=False, methods=['post', 'patch'], permission_classes=[permissions.IsAuthenticated, IsAdmin])
+    def update_retention(self, request):
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response({'detail': 'Permission Denied: Only institutional administrators can update snapshot retention.'}, status=status.HTTP_403_FORBIDDEN)
+        setting, _ = ProctoringSetting.objects.get_or_create(id=1, defaults={'is_proctoring_enabled': True, 'require_webcam': True, 'auto_submit_on_tab_switch': True, 'snapshot_retention_days': 30})
+        days = request.data.get('snapshot_retention_days')
+        if days is not None:
+            try:
+                setting.snapshot_retention_days = max(1, int(days))
+                setting.updated_by = request.user
+                setting.save(update_fields=['snapshot_retention_days', 'updated_by'])
+            except (ValueError, TypeError):
+                return Response({'detail': 'snapshot_retention_days must be a valid integer.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ProctoringSettingSerializer(setting).data)
 
 
 # 17b. Pre-login System Notice & Maintenance Setting API
@@ -9403,6 +9611,20 @@ class QuestionBankItemViewSet(viewsets.ModelViewSet):
         return QuestionBankItem.objects.all()
 
 
+def cleanup_expired_proctor_snapshots():
+    """
+    Automatically prunes candidate proctoring snapshots older than snapshot_retention_days.
+    """
+    try:
+        setting = ProctoringSetting.objects.filter(id=1).first()
+        retention_days = getattr(setting, 'snapshot_retention_days', 30) or 30
+        cutoff = timezone.now() - timezone.timedelta(days=retention_days)
+        deleted_count, _ = ProctorSnapshot.objects.filter(captured_at__lt=cutoff).delete()
+        return deleted_count
+    except Exception:
+        return 0
+
+
 # 20. Proctoring Monitoring ViewSet
 class ProctoringMonitorViewSet(viewsets.ModelViewSet):
     serializer_class = ProctorSnapshotSerializer
@@ -9463,11 +9685,26 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
         test_obj = Test.objects.filter(id=test_id).first() if test_id else None
         exam_obj = Exam.objects.filter(id=exam_id).first() if exam_id else None
+        attempt_id = request.data.get('attempt_id')
+        assessment_type = (request.data.get('assessment_type') or '').strip().lower()
+        if not assessment_type:
+            assessment_type = 'exam' if exam_obj else ('test' if test_obj else 'exam')
+        if not attempt_id:
+            if exam_obj:
+                att = ExamAttempt.objects.filter(exam=exam_obj, student=student, completed_at__isnull=True).first()
+                if att:
+                    attempt_id = att.id
+            elif test_obj:
+                att = TestAttempt.objects.filter(test=test_obj, student=student, completed_at__isnull=True).first()
+                if att:
+                    attempt_id = att.id
 
         snapshot = ProctorSnapshot.objects.create(
             student=student,
             test=test_obj,
             exam=exam_obj,
+            attempt_id=attempt_id,
+            assessment_type=assessment_type,
             image_data=image_data,
             tab_switches_count=tab_switches,
             is_camera_active=is_camera_active,
@@ -9606,6 +9843,73 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 return Response({'detail': f'Warning issued to candidate {student.username}.', 'action': 'warning'})
         except User.DoesNotExist:
             return Response({'detail': 'Student not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsDean])
+    def delete_snapshots(self, request):
+        user = request.user
+        raw_ids = request.data.get('snapshot_ids')
+        if not raw_ids and hasattr(request.data, 'getlist'):
+            raw_ids = request.data.getlist('snapshot_ids')
+        if isinstance(raw_ids, (int, str)):
+            snapshot_ids = [raw_ids]
+        elif isinstance(raw_ids, list):
+            snapshot_ids = raw_ids
+        else:
+            snapshot_ids = []
+        exam_id = request.data.get('exam_id')
+        test_id = request.data.get('test_id')
+        student_id = request.data.get('student_id')
+        delete_expired = bool(request.data.get('delete_expired', False))
+
+        qs = self.get_queryset()
+        if delete_expired:
+            setting = ProctoringSetting.objects.filter(id=1).first()
+            retention_days = getattr(setting, 'snapshot_retention_days', 30) or 30
+            cutoff = timezone.now() - timezone.timedelta(days=retention_days)
+            qs = qs.filter(captured_at__lt=cutoff)
+        elif snapshot_ids:
+            qs = qs.filter(id__in=snapshot_ids)
+        elif exam_id:
+            qs = qs.filter(exam_id=exam_id)
+            if student_id:
+                qs = qs.filter(student_id=student_id)
+        elif test_id:
+            qs = qs.filter(test_id=test_id)
+            if student_id:
+                qs = qs.filter(student_id=student_id)
+        elif student_id:
+            qs = qs.filter(student_id=student_id)
+        else:
+            return Response({'detail': 'Please provide snapshot_ids, exam_id, test_id, student_id, or set delete_expired=True.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        count = qs.count()
+        qs.delete()
+        log_system_event(user, "PROCTOR_SNAPSHOTS_DELETED", level="AUDIT", details=f"Deleted {count} proctor snapshot(s) manually by {user.username} ({user.role}).")
+        return Response({'detail': f'Successfully deleted {count} snapshot(s).', 'deleted_count': count}, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], permission_classes=[permissions.IsAuthenticated, IsStaffUser])
+    def candidate_snapshots(self, request):
+        qs = self.get_queryset()
+        student_id = request.query_params.get('student_id')
+        attempt_id = request.query_params.get('attempt_id')
+        exam_id = request.query_params.get('exam_id')
+        test_id = request.query_params.get('test_id')
+        atype = request.query_params.get('assessment_type')
+
+        if student_id:
+            qs = qs.filter(student_id=student_id)
+        if attempt_id:
+            qs = qs.filter(attempt_id=attempt_id)
+        if exam_id:
+            qs = qs.filter(exam_id=exam_id)
+        if test_id:
+            qs = qs.filter(test_id=test_id)
+        if atype:
+            qs = qs.filter(assessment_type__iexact=atype.strip())
+
+        limit = int(request.query_params.get('limit', 100))
+        snapshots = qs[:limit]
+        return Response(ProctorSnapshotSerializer(snapshots, many=True).data)
 
 
 # 20. Question CRUD ViewSets for Scorecard Layout Editing

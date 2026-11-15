@@ -943,6 +943,10 @@ export default function AdminPage() {
   };
 
   const handleToggleProctoring = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle live proctoring settings.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -955,6 +959,10 @@ export default function AdminPage() {
   };
 
   const handleToggleAutoSubmit = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle the 3-tab auto-submit policy.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -1512,12 +1520,14 @@ export default function AdminPage() {
             <span className="text-xs font-extrabold uppercase">
               {proctoringSetting.is_proctoring_enabled ? 'Proctoring: ACTIVE' : 'Proctoring: OFF'}
             </span>
-            <button
-              onClick={handleToggleProctoring}
-              className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium transition-all cursor-pointer"
-            >
-              Toggle
-            </button>
+            {(user?.role === 'admin' || user?.is_superuser) && (
+              <button
+                onClick={handleToggleProctoring}
+                className="ml-2 px-2 py-0.5 bg-brand-dark text-white text-[10px] font-bold rounded hover:bg-brand-medium transition-all cursor-pointer"
+              >
+                Toggle
+              </button>
+            )}
           </div>
 
           <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-50 text-amber-900 border-amber-300' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
@@ -1525,13 +1535,15 @@ export default function AdminPage() {
             <span className="text-xs font-extrabold uppercase">
               3 Tab Switches Auto-Submit: {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ON' : 'OFF'}
             </span>
-            <button
-              onClick={handleToggleAutoSubmit}
-              className={`ml-2 px-2.5 py-0.5 text-white text-[10px] font-bold rounded transition-all cursor-pointer ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-700 hover:bg-amber-800' : 'bg-slate-700 hover:bg-slate-800'}`}
-              title="Turn on/off automatic submissions when candidate reaches 3 tab switches. Tab switches are logged in security audit logs regardless."
-            >
-              {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Turn OFF' : 'Turn ON'}
-            </button>
+            {(user?.role === 'admin' || user?.is_superuser) && (
+              <button
+                onClick={handleToggleAutoSubmit}
+                className={`ml-2 px-2.5 py-0.5 text-white text-[10px] font-bold rounded transition-all cursor-pointer ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-700 hover:bg-amber-800' : 'bg-slate-700 hover:bg-slate-800'}`}
+                title="Turn on/off automatic submissions when candidate reaches 3 tab switches. Tab switches are logged in security audit logs regardless."
+              >
+                {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Turn OFF' : 'Turn ON'}
+              </button>
+            )}
           </div>
         </div>
       </div>

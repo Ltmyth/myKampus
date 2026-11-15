@@ -68,7 +68,8 @@ export default function ScorecardModal({
 
   if (!isOpen) return null;
 
-  const passed = ((attempt?.score ?? 0) >= 50.0) || Boolean(attempt?.passed);
+  const isUngraded = (type === 'exam' || attempt?.card_type === 'exam_scorecard') && attempt?.is_graded === false;
+  const passed = isUngraded ? false : (((attempt?.score ?? 0) >= 50.0) || Boolean(attempt?.passed));
   const studentDisplayName = attempt?.student_name || candidateName || attempt?.student_username || 'Student Candidate';
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || 'N/A';
   const studentEmail = attempt?.student_email || 'N/A';
@@ -213,16 +214,37 @@ export default function ScorecardModal({
               </div>
 
               {/* Assessment Score & Timing Hero Card */}
-              <div className={`rounded-3xl p-6 sm:p-7 border shadow-sm text-center relative overflow-hidden ${passed ? 'bg-gradient-to-br from-emerald-900 via-brand-dark to-slate-900 text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 via-slate-900 to-black text-white border-red-900/40'}`}>
-                <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-2 ${passed ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-red-500/20 text-red-300 border-red-500/30'}`}>
-                  {passed ? '🎉 ASSESSMENT PASSED' : '⚠️ ASSESSMENT FAILED'}
-                </span>
+              <div className={`rounded-3xl p-6 sm:p-7 border shadow-sm text-center relative overflow-hidden ${
+                isUngraded
+                  ? 'bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border-indigo-500/40'
+                  : (passed ? 'bg-gradient-to-br from-emerald-900 via-brand-dark to-slate-900 text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 via-slate-900 to-black text-white border-red-900/40')
+              }`}>
+                {isUngraded ? (
+                  <span className="inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-2 bg-indigo-500/20 text-indigo-300 border-indigo-500/40">
+                    ⏳ UNGRADED SUBMISSION
+                  </span>
+                ) : (
+                  <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-2 ${passed ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-red-500/20 text-red-300 border-red-500/30'}`}>
+                    {passed ? '🎉 ASSESSMENT PASSED' : '⚠️ ASSESSMENT FAILED'}
+                  </span>
+                )}
 
                 <div className="my-3">
-                  <span className="text-5xl sm:text-6xl font-black tracking-tight">{attempt.score ?? 0}%</span>
-                  <p className="text-xs text-white/70 font-semibold mt-1">
-                    Pass Mark Benchmark: 50.0% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
-                  </p>
+                  {isUngraded ? (
+                    <div>
+                      <span className="text-3xl sm:text-4xl font-black tracking-tight text-indigo-200">Pending Evaluation</span>
+                      <p className="text-xs text-white/70 font-semibold mt-1">
+                        Outcome: Awaiting Lecturer &amp; Authorised User Evaluation
+                      </p>
+                    </div>
+                  ) : (
+                    <div>
+                      <span className="text-5xl sm:text-6xl font-black tracking-tight">{attempt.score ?? 0}%</span>
+                      <p className="text-xs text-white/70 font-semibold mt-1">
+                        Pass Mark Benchmark: 50.0% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Timing & Proctoring Audit Grid */}
@@ -276,14 +298,94 @@ export default function ScorecardModal({
                 )}
               </div>
 
+              {/* Dynamic Security & Proctoring Audit Logs (Not Hardcoded) */}
+              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                  <div className="flex items-center space-x-2">
+                    <span className="text-base">🛡️</span>
+                    <div>
+                      <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                        Institutional Security &amp; Proctoring Audit Logs
+                      </h3>
+                      <p className="text-[11px] text-slate-500 font-medium">
+                        Live browser events, tab-switch incidents, and proctoring surveillance audit trail.
+                      </p>
+                    </div>
+                  </div>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    (attempt.security_logs && attempt.security_logs.length > 0) || attempt.tab_switches_count > 0
+                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                      : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                  }`}>
+                    {(attempt.security_logs && attempt.security_logs.length > 0) ? `${attempt.security_logs.length} Logged Incident(s)` : (attempt.tab_switches_count > 0 ? `${attempt.tab_switches_count} Tab Switch(es)` : '✓ Clean Session')}
+                  </span>
+                </div>
+
+                {attempt.security_logs && attempt.security_logs.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
+                      <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2">Timestamp (EAT)</th>
+                          <th className="px-3 py-2">Event / Action</th>
+                          <th className="px-3 py-2">Level</th>
+                          <th className="px-3 py-2">Audit Details</th>
+                          <th className="px-3 py-2">Source IP</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {attempt.security_logs.map((log) => {
+                          const levelStyles = {
+                            ERROR: 'bg-red-100 text-red-900 border-red-300',
+                            WARNING: 'bg-amber-100 text-amber-900 border-amber-300',
+                            AUDIT: 'bg-blue-100 text-blue-900 border-blue-300'
+                          };
+                          return (
+                            <tr key={log.id} className="hover:bg-slate-50 transition-colors">
+                              <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                {formatTime(log.timestamp)}
+                              </td>
+                              <td className="px-3 py-2 font-mono font-bold text-[11px] text-slate-900 whitespace-nowrap">
+                                {log.action}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase border ${levelStyles[log.level] || 'bg-slate-100 text-slate-800 border-slate-200'}`}>
+                                  {log.level}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-slate-700 leading-snug">
+                                {log.details}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
+                                {log.ip_address || '127.0.0.1'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center space-x-2.5">
+                    <span className="text-lg">✓</span>
+                    <div>
+                      <strong className="block font-bold">Clean Proctoring Session Recorded</strong>
+                      <span className="text-[11px] text-emerald-800">
+                        No unauthorized browser tab switches, background window blurs, or suspicious proctoring alerts were detected during this candidate&#39;s assessment session.
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
                 {/* Structured questions pending grading notice */}
                 {attempt.is_graded === false && (
                   <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-amber-900 text-xs flex items-center space-x-3">
                     <span className="text-xl">⏳</span>
                     <div>
-                      <strong className="block font-bold">Pending Lecturer Structured Grading</strong>
+                      <strong className="block font-bold">Pending Lecturer &amp; Authorised User Evaluation</strong>
                       <span className="text-[11px] text-amber-800">
-                        This examination includes structured / essay questions. The initial score reflects autograded MCQs. Official final marks will update upon lecturer evaluation.
+                        This examination submission is currently pending evaluation. The official pass or fail status and verified marks will be attached once approved and released.
                       </span>
                     </div>
                   </div>

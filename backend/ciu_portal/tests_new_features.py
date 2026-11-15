@@ -151,6 +151,9 @@ def test_all():
     exam_gate.is_approved_by_dean = True
     exam_gate.save()
 
+    TestAttempt.objects.filter(test=test_gate).delete()
+    ExamAttempt.objects.filter(exam=exam_gate).delete()
+
     test_start = TestViewSet.as_view({'post': 'start_attempt'})
     exam_start = ExamViewSet.as_view({'post': 'start_attempt'})
 
