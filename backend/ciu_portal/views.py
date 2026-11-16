@@ -7127,7 +7127,7 @@ class ClassContentViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), IsLecturer | IsAdmin]
+        return [permissions.IsAuthenticated(), (IsLecturer | IsAdmin)()]
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -9532,7 +9532,7 @@ class QuestionBankViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), IsLecturer | IsAdmin | IsFacultyAdmin()]
+        return [permissions.IsAuthenticated(), (IsLecturer | IsAdmin | IsFacultyAdmin)()]
 
     def get_queryset(self):
         user = self.request.user
