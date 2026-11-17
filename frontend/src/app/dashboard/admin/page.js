@@ -73,6 +73,14 @@ export default function AdminPage() {
   const [loadingProctorFeeds, setLoadingProctorFeeds] = useState(false);
   const [proctorCategoryFilter, setProctorCategoryFilter] = useState('ALL');
   const [proctorFeedSearch, setProctorFeedSearch] = useState('');
+  const [proctorFacultyFilter, setProctorFacultyFilter] = useState('ALL');
+  const [proctorCourseFilter, setProctorCourseFilter] = useState('ALL');
+  const [proctorUnitFilter, setProctorUnitFilter] = useState('ALL');
+  const [retentionDaysInput, setRetentionDaysInput] = useState(30);
+  const [snapshotHistoryModalOpen, setSnapshotHistoryModalOpen] = useState(false);
+  const [candidateSnapshots, setCandidateSnapshots] = useState([]);
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+  const [selectedSnapshotCandidate, setSelectedSnapshotCandidate] = useState(null);
 
   // Logs filters & server pagination
   const [logLevelFilter, setLogLevelFilter] = useState('ALL');
@@ -278,6 +286,9 @@ export default function AdminPage() {
       setCourses(Array.isArray(crsData) ? crsData : (crsData?.results || []));
       setCourseUnits(Array.isArray(unitsData) ? unitsData : (unitsData?.results || []));
       setProctoringSetting(procData || { is_proctoring_enabled: true });
+      if (procData?.snapshot_retention_days) {
+        setRetentionDaysInput(procData.snapshot_retention_days);
+      }
       if (noticeRes) {
         setNoticeData(noticeRes);
         setNoticeActive(Boolean(noticeRes.is_active));
@@ -422,12 +433,21 @@ export default function AdminPage() {
     }
   };
 
-  const fetchLiveProctorFeeds = async (type = proctorCategoryFilter, search = proctorFeedSearch) => {
+  const fetchLiveProctorFeeds = async (
+    type = proctorCategoryFilter,
+    search = proctorFeedSearch,
+    faculty = proctorFacultyFilter,
+    course = proctorCourseFilter,
+    unit = proctorUnitFilter
+  ) => {
     setLoadingProctorFeeds(true);
     try {
       const params = new URLSearchParams();
       if (type && type !== 'ALL') params.append('type', type.toLowerCase());
       if (search && search.trim()) params.append('search', search.trim());
+      if (faculty && faculty !== 'ALL') params.append('faculty', faculty);
+      if (course && course !== 'ALL') params.append('course', course);
+      if (unit && unit !== 'ALL') params.append('course_unit', unit);
       const query = params.toString() ? `?${params.toString()}` : '';
       const res = await api.get(`/proctoring-monitor/live_feeds/${query}`);
       setLiveProctorFeeds(res || []);
@@ -465,8 +485,10 @@ export default function AdminPage() {
     if (activeTab === 'temp_clearance') {
       loadTemporaryClearances();
     } else if (activeTab === 'proctoring_monitor') {
-      fetchLiveProctorFeeds();
-      const interval = setInterval(fetchLiveProctorFeeds, 10000);
+      fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+      const interval = setInterval(() => {
+        fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+      }, 10000);
       return () => clearInterval(interval);
     } else if (activeTab === 'ciu_cleared') {
       fetchClearedFacultyData(selectedExamType, selectedClearanceAcad, selectedClearanceSem, selectedFacultyClearanceLevel);
@@ -975,6 +997,67 @@ export default function AdminPage() {
       loadAdminData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to toggle tab switch auto-submission.');
+    }
+  };
+
+  const handleUpdateRetentionDays = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) return;
+    try {
+      const res = await api.post('/proctoring-settings/update_retention/', {
+        snapshot_retention_days: parseInt(retentionDaysInput, 10)
+      });
+      setProctoringSetting(prev => ({ ...prev, snapshot_retention_days: res?.snapshot_retention_days ?? retentionDaysInput }));
+      setSuccessMsg(`Proctor snapshot retention window updated to ${res?.snapshot_retention_days || retentionDaysInput} days.`);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to update retention window.');
+    }
+  };
+
+  const handleDeleteExpiredSnapshots = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) return;
+    if (!window.confirm('Are you sure you want to purge all proctoring snapshots older than the configured retention period?')) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-monitor/delete_snapshots/', { delete_expired: true });
+      setSuccessMsg(res?.detail || 'Expired snapshots deleted successfully.');
+      fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to delete expired snapshots.');
+    }
+  };
+
+  const handleOpenCandidateSnapshots = async (candidate) => {
+    setSelectedSnapshotCandidate(candidate);
+    setSnapshotHistoryModalOpen(true);
+    setLoadingSnapshots(true);
+    try {
+      const query = candidate?.student ? `?student_id=${candidate.student}` : (candidate?.id ? `?student_id=${candidate.id}` : '');
+      const res = await api.get(`/proctoring-monitor/candidate_snapshots/${query}`);
+      setCandidateSnapshots(res || []);
+    } catch (err) {
+      setErrorMsg('Failed to load candidate proctoring snapshots.');
+      setCandidateSnapshots([]);
+    } finally {
+      setLoadingSnapshots(false);
+    }
+  };
+
+  const handlePurgeCandidateSnapshots = async (candidate) => {
+    if (user?.role !== 'admin' && !user?.is_superuser) return;
+    const studentId = candidate?.student || candidate?.id;
+    if (!studentId) return;
+    if (!window.confirm(`Are you sure you want to delete all stored snapshots for candidate ${candidate.student_name || candidate.student_reg_number}?`)) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-monitor/delete_snapshots/', { student_id: studentId });
+      setSuccessMsg(res?.detail || 'Candidate snapshots deleted successfully.');
+      setCandidateSnapshots([]);
+      setSnapshotHistoryModalOpen(false);
+      fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to delete candidate snapshots.');
     }
   };
 
@@ -2917,87 +3000,218 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-3 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200">
-            <div className="space-y-0.5">
-              <div className="flex items-center space-x-2">
-                <span className="text-sm">🛡️</span>
-                <h4 className="text-xs font-black uppercase text-amber-950">Security Policy: 3 Tab Switches Auto-Submission</h4>
-                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-600 text-white' : 'bg-slate-300 text-slate-800'}`}>
-                  {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ACTIVE (Auto-Submit Enabled)' : 'OFF (Audit Logging Only)'}
-                </span>
+          {/* Proctoring Settings & Retention Policy */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-2xl flex flex-col justify-between gap-3 bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-200">
+              <div className="space-y-0.5">
+                <div className="flex items-center space-x-2">
+                  <span className="text-sm">🛡️</span>
+                  <h4 className="text-xs font-black uppercase text-amber-950">Security Policy: 3 Tab Switches Auto-Submission</h4>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${proctoringSetting.auto_submit_on_tab_switch !== false ? 'bg-amber-600 text-white' : 'bg-slate-300 text-slate-800'}`}>
+                    {proctoringSetting.auto_submit_on_tab_switch !== false ? 'ACTIVE (Auto-Submit)' : 'OFF (Audit Only)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-900/90 leading-relaxed">
+                  When enabled, candidates with 3 tab switches are automatically locked down and auto-submitted with audit logs.
+                </p>
               </div>
-              <p className="text-[11px] text-amber-900/90 leading-relaxed">
-                When enabled, candidates who accumulate 3 tab switches are automatically locked down and auto-submitted with security logs. When disabled, tab switches are logged and recorded in the audit trail without auto-submitting the exam.
-              </p>
+              <button
+                onClick={handleToggleAutoSubmit}
+                className={`self-start px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer ${
+                  proctoringSetting.auto_submit_on_tab_switch !== false
+                    ? 'bg-amber-700 hover:bg-amber-800 text-white'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                }`}
+              >
+                {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Disable Auto-Submit' : 'Enable Auto-Submit'}
+              </button>
             </div>
-            <button
-              onClick={handleToggleAutoSubmit}
-              className={`px-4 py-2 text-xs font-bold rounded-xl transition-all shadow-sm shrink-0 cursor-pointer ${
-                proctoringSetting.auto_submit_on_tab_switch !== false
-                  ? 'bg-amber-700 hover:bg-amber-800 text-white'
-                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-              }`}
-            >
-              {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Disable Auto-Submit' : 'Enable Auto-Submit'}
-            </button>
+
+            <div className="p-4 rounded-2xl flex flex-col justify-between gap-3 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200">
+              <div className="space-y-0.5">
+                <div className="flex items-center space-x-2">
+                  <span className="text-sm">💾</span>
+                  <h4 className="text-xs font-black uppercase text-blue-950">Surveillance Snapshot Retention Policy</h4>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-blue-600 text-white">
+                    {proctoringSetting.snapshot_retention_days || 30} Days
+                  </span>
+                </div>
+                <p className="text-[11px] text-blue-900/90 leading-relaxed">
+                  Webcam surveillance frames are stored for audit and dispute resolution, then automatically deleted after the configured window.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="flex items-center space-x-1.5 bg-white px-2 py-1 rounded-xl border border-blue-200 text-xs">
+                  <span className="text-[11px] font-bold text-slate-600">Keep:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="365"
+                    value={retentionDaysInput}
+                    onChange={(e) => setRetentionDaysInput(e.target.value)}
+                    className="w-14 px-1 py-0.5 border border-slate-300 rounded font-bold text-center text-xs"
+                  />
+                  <span className="text-[11px] font-bold text-slate-600">days</span>
+                  <button
+                    type="button"
+                    onClick={handleUpdateRetentionDays}
+                    className="px-2.5 py-1 bg-brand-light hover:bg-brand-medium text-white text-[10.5px] font-bold rounded-lg cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteExpiredSnapshots}
+                  className="px-3 py-1.5 bg-red-100 hover:bg-red-200 text-red-800 text-xs font-bold rounded-xl transition cursor-pointer border border-red-200"
+                >
+                  🧹 Auto-Prune Expired
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Proctoring Assessment Filters & Search Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-bold text-slate-700">Filter By Assessment:</span>
-              <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+          <div className="space-y-3 bg-white p-3.5 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-700">Assessment:</span>
+                <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProctorCategoryFilter('ALL');
+                      fetchLiveProctorFeeds('ALL', proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    All Feeds
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProctorCategoryFilter('EXAM');
+                      fetchLiveProctorFeeds('EXAM', proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'EXAM' ? 'bg-purple-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    📝 Exams Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProctorCategoryFilter('TEST');
+                      fetchLiveProctorFeeds('TEST', proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+                    }}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'TEST' ? 'bg-blue-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    🧪 Tests Only
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Search candidate name, reg, unit..."
+                  value={proctorFeedSearch}
+                  onChange={(e) => setProctorFeedSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter);
+                  }}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-light w-56"
+                />
+                <button
+                  type="button"
+                  onClick={() => fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, proctorUnitFilter)}
+                  className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition cursor-pointer"
+                >
+                  {loadingProctorFeeds ? '🔄 Loading...' : '🔄 Refresh'}
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-Filters: Faculty, Course, Course Unit */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+              <span className="font-bold text-slate-500 uppercase text-[10px]">Filter Scope:</span>
+              <div className="flex items-center space-x-1">
+                <span className="text-slate-500 text-[11px] font-medium">Faculty:</span>
+                <select
+                  value={proctorFacultyFilter}
+                  onChange={(e) => {
+                    const fVal = e.target.value;
+                    setProctorFacultyFilter(fVal);
+                    fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, fVal, proctorCourseFilter, proctorUnitFilter);
+                  }}
+                  className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
+                >
+                  <option value="ALL">All Faculties</option>
+                  {faculties.map(f => (
+                    <option key={f.id} value={f.code || f.name}>{f.name} ({f.code})</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center space-x-1">
+                <span className="text-slate-500 text-[11px] font-medium">Course:</span>
+                <select
+                  value={proctorCourseFilter}
+                  onChange={(e) => {
+                    const cVal = e.target.value;
+                    setProctorCourseFilter(cVal);
+                    fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, cVal, proctorUnitFilter);
+                  }}
+                  className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
+                >
+                  <option value="ALL">All Courses</option>
+                  {courses
+                    .filter(c => proctorFacultyFilter === 'ALL' || String(c.faculty) === String(proctorFacultyFilter) || c.faculty_code === proctorFacultyFilter)
+                    .map(c => (
+                      <option key={c.id} value={c.code || c.id}>[{c.code}] {c.name}</option>
+                    ))}
+                </select>
+              </div>
+
+              <div className="flex items-center space-x-1">
+                <span className="text-slate-500 text-[11px] font-medium">Unit:</span>
+                <select
+                  value={proctorUnitFilter}
+                  onChange={(e) => {
+                    const uVal = e.target.value;
+                    setProctorUnitFilter(uVal);
+                    fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch, proctorFacultyFilter, proctorCourseFilter, uVal);
+                  }}
+                  className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800"
+                >
+                  <option value="ALL">All Course Units</option>
+                  {courseUnits
+                    .filter(u => {
+                      if (proctorCourseFilter !== 'ALL' && String(u.course) !== String(proctorCourseFilter) && u.course_code !== proctorCourseFilter) return false;
+                      if (proctorFacultyFilter !== 'ALL' && u.faculty_code !== proctorFacultyFilter && String(u.faculty_id) !== String(proctorFacultyFilter)) return false;
+                      return true;
+                    })
+                    .map(u => (
+                      <option key={u.id} value={u.code || u.id}>[{u.code}] {u.name}</option>
+                    ))}
+                </select>
+              </div>
+
+              {(proctorCategoryFilter !== 'ALL' || proctorFacultyFilter !== 'ALL' || proctorCourseFilter !== 'ALL' || proctorUnitFilter !== 'ALL' || proctorFeedSearch) && (
                 <button
                   type="button"
                   onClick={() => {
                     setProctorCategoryFilter('ALL');
-                    fetchLiveProctorFeeds('ALL', proctorFeedSearch);
+                    setProctorFeedSearch('');
+                    setProctorFacultyFilter('ALL');
+                    setProctorCourseFilter('ALL');
+                    setProctorUnitFilter('ALL');
+                    fetchLiveProctorFeeds('ALL', '', 'ALL', 'ALL', 'ALL');
                   }}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  className="px-2 py-0.5 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg text-[10px] font-bold border border-red-200 cursor-pointer"
                 >
-                  All Feeds
+                  ✕ Reset All
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProctorCategoryFilter('EXAM');
-                    fetchLiveProctorFeeds('EXAM', proctorFeedSearch);
-                  }}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'EXAM' ? 'bg-purple-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
-                >
-                  📝 Exams Only
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProctorCategoryFilter('TEST');
-                    fetchLiveProctorFeeds('TEST', proctorFeedSearch);
-                  }}
-                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${proctorCategoryFilter === 'TEST' ? 'bg-blue-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
-                >
-                  🧪 Tests Only
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                placeholder="Search candidate name, reg, unit..."
-                value={proctorFeedSearch}
-                onChange={(e) => setProctorFeedSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch);
-                }}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-light w-56"
-              />
-              <button
-                type="button"
-                onClick={() => fetchLiveProctorFeeds(proctorCategoryFilter, proctorFeedSearch)}
-                className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl transition cursor-pointer"
-              >
-                {loadingProctorFeeds ? '🔄 Loading...' : '🔄 Refresh Feeds'}
-              </button>
+              )}
             </div>
           </div>
 
@@ -3052,18 +3266,30 @@ export default function AdminPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center space-x-2 pt-2 border-t border-slate-100">
+                  <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100">
+                    <button
+                      onClick={() => handleOpenCandidateSnapshots(feed)}
+                      className="py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-bold rounded-lg border border-blue-200 transition-all cursor-pointer flex items-center justify-center space-x-1"
+                    >
+                      <span>📸 Snapshots</span>
+                    </button>
+                    <button
+                      onClick={() => handlePurgeCandidateSnapshots(feed)}
+                      className="py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-bold rounded-lg border border-rose-200 transition-all cursor-pointer flex items-center justify-center space-x-1"
+                    >
+                      <span>🗑️ Purge</span>
+                    </button>
                     <button
                       onClick={() => handleOpenProctorModal(feed.student, 'warning')}
-                      className="flex-1 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
+                      className="py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer flex items-center justify-center space-x-1"
                     >
-                      ⚠️ Warn Candidate
+                      <span>⚠️ Warn</span>
                     </button>
                     <button
                       onClick={() => handleOpenProctorModal(feed.student, 'terminate')}
-                      className="flex-1 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer"
+                      className="py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer flex items-center justify-center space-x-1"
                     >
-                      🛑 Terminate
+                      <span>🛑 Terminate</span>
                     </button>
                   </div>
                 </div>
@@ -5508,6 +5734,83 @@ export default function AdminPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PROCTORING SNAPSHOT HISTORY & RETENTION VIEWER */}
+      {snapshotHistoryModalOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-6 space-y-4 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
+              <div className="flex items-center space-x-2">
+                <span className="text-xl">🖼️</span>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-sm">Stored Proctoring Surveillance Snapshots</h3>
+                  <p className="text-[11px] text-slate-500 font-medium">Candidate: {selectedSnapshotCandidate?.student_name || selectedSnapshotCandidate?.student_reg_number || 'Student'}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSnapshotHistoryModalOpen(false)}
+                className="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold flex items-center justify-center text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-4 p-1 custom-scrollbar">
+              {loadingSnapshots ? (
+                <div className="py-12 text-center text-xs text-slate-500">Loading stored candidate snapshots...</div>
+              ) : candidateSnapshots.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400 bg-slate-50 rounded-2xl border border-slate-200">
+                  No surveillance snapshot frames recorded for this candidate.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {candidateSnapshots.map(snap => (
+                    <div key={snap.id} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+                      {snap.image_data ? (
+                        <img src={snap.image_data} alt="Surveillance frame" className="w-full h-32 object-cover rounded-lg bg-black" />
+                      ) : (
+                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-400">No Image</div>
+                      )}
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-mono text-slate-500" suppressHydrationWarning>{snap.captured_at ? new Date(snap.captured_at).toLocaleString() : ''}</span>
+                        <span className={`px-1.5 py-0.5 rounded font-bold ${snap.is_camera_active ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
+                          {snap.is_camera_active ? 'Camera OK' : 'Camera Off'}
+                        </span>
+                      </div>
+                      {snap.tab_switches_count > 0 && (
+                        <span className="text-[10px] text-amber-700 font-bold block">⚠️ Tabs: {snap.tab_switches_count}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100 shrink-0 text-xs">
+              <span className="text-slate-400 text-[11px] font-medium">Automatic deletion after configured retention window ({proctoringSetting.snapshot_retention_days || 30} days).</span>
+              <div className="flex items-center space-x-2">
+                {candidateSnapshots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handlePurgeCandidateSnapshots(selectedSnapshotCandidate)}
+                    className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-xl border border-red-200 transition cursor-pointer"
+                  >
+                    🗑️ Purge Snapshots
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSnapshotHistoryModalOpen(false)}
+                  className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -518,6 +518,7 @@ class QuestionStudentSerializer(serializers.ModelSerializer):
             'question_type', 'points', 'guidelines',
             'sub_parts', 'table_data', 'image_data', 'image_caption',
             'formula_data', 'allow_student_table', 'allow_student_calculation',
+            'allow_student_graph',
             'order_index'
         )
 
@@ -684,6 +685,15 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     exam_course_code = serializers.CharField(source='exam.course.code', read_only=True)
     exam_course_name = serializers.CharField(source='exam.course.name', read_only=True)
     exam_course_id = serializers.IntegerField(source='exam.course.id', read_only=True)
+    exam_course_unit_id = serializers.IntegerField(source='exam.course_unit.id', read_only=True, allow_null=True)
+    exam_course_unit_code = serializers.CharField(source='exam.course_unit.code', read_only=True, allow_null=True)
+    exam_course_unit_name = serializers.CharField(source='exam.course_unit.name', read_only=True, allow_null=True)
+    course_unit_id = serializers.IntegerField(source='exam.course_unit.id', read_only=True, allow_null=True)
+    course_unit_code = serializers.CharField(source='exam.course_unit.code', read_only=True, allow_null=True)
+    course_unit_name = serializers.CharField(source='exam.course_unit.name', read_only=True, allow_null=True)
+    faculty_id = serializers.SerializerMethodField()
+    faculty_code = serializers.SerializerMethodField()
+    faculty_name = serializers.SerializerMethodField()
     duration_minutes = serializers.IntegerField(source='exam.duration_minutes', read_only=True)
     is_results_released = serializers.BooleanField(source='exam.is_results_released', read_only=True)
     exam_scheduled_start = serializers.DateTimeField(source='exam.scheduled_start', read_only=True)
@@ -727,6 +737,19 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
 
     def get_registration_number(self, obj):
         return obj.student.reg_number or obj.student.registration_number or ''
+
+    def get_faculty_id(self, obj):
+        if obj.exam and obj.exam.course and obj.exam.course.faculty_id:
+            return obj.exam.course.faculty_id
+        if obj.student and obj.student.faculty_id:
+            return obj.student.faculty_id
+        return None
+
+    def get_faculty_code(self, obj):
+        return self.get_student_faculty_code(obj)
+
+    def get_faculty_name(self, obj):
+        return self.get_student_faculty(obj)
 
     def get_student_faculty(self, obj):
         if obj.student and obj.student.faculty:
@@ -949,6 +972,15 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     test_course_code = serializers.CharField(source='test.course.code', read_only=True)
     test_course_name = serializers.CharField(source='test.course.name', read_only=True)
     test_course_id = serializers.IntegerField(source='test.course.id', read_only=True)
+    test_course_unit_id = serializers.IntegerField(source='test.course_unit.id', read_only=True, allow_null=True)
+    test_course_unit_code = serializers.CharField(source='test.course_unit.code', read_only=True, allow_null=True)
+    test_course_unit_name = serializers.CharField(source='test.course_unit.name', read_only=True, allow_null=True)
+    course_unit_id = serializers.IntegerField(source='test.course_unit.id', read_only=True, allow_null=True)
+    course_unit_code = serializers.CharField(source='test.course_unit.code', read_only=True, allow_null=True)
+    course_unit_name = serializers.CharField(source='test.course_unit.name', read_only=True, allow_null=True)
+    faculty_id = serializers.SerializerMethodField()
+    faculty_code = serializers.SerializerMethodField()
+    faculty_name = serializers.SerializerMethodField()
     test_category = serializers.CharField(source='test.category', read_only=True)
     duration_minutes = serializers.IntegerField(source='test.duration_minutes', read_only=True)
     pass_percentage = serializers.FloatField(source='test.pass_percentage', read_only=True)
@@ -994,6 +1026,19 @@ class TestAttemptSerializer(serializers.ModelSerializer):
 
     def get_registration_number(self, obj):
         return obj.student.reg_number or obj.student.registration_number or ''
+
+    def get_faculty_id(self, obj):
+        if obj.test and obj.test.course and obj.test.course.faculty_id:
+            return obj.test.course.faculty_id
+        if obj.student and obj.student.faculty_id:
+            return obj.student.faculty_id
+        return None
+
+    def get_faculty_code(self, obj):
+        return self.get_student_faculty_code(obj)
+
+    def get_faculty_name(self, obj):
+        return self.get_student_faculty(obj)
 
     def get_student_faculty(self, obj):
         if obj.student and obj.student.faculty:
@@ -1314,6 +1359,12 @@ class ProctorSnapshotSerializer(serializers.ModelSerializer):
     course_unit_name = serializers.SerializerMethodField()
     course_unit_code = serializers.SerializerMethodField()
     course_code = serializers.SerializerMethodField()
+    course_name = serializers.SerializerMethodField()
+    course_id = serializers.SerializerMethodField()
+    course_unit_id = serializers.SerializerMethodField()
+    faculty_id = serializers.SerializerMethodField()
+    faculty_code = serializers.SerializerMethodField()
+    faculty_name = serializers.SerializerMethodField()
     category_title = serializers.SerializerMethodField()
     duration_minutes = serializers.SerializerMethodField()
     scheduled_start = serializers.SerializerMethodField()
@@ -1358,6 +1409,54 @@ class ProctorSnapshotSerializer(serializers.ModelSerializer):
         if obj.test and obj.test.course:
             return obj.test.course.code
         return None
+
+    def get_course_name(self, obj):
+        if obj.exam and obj.exam.course:
+            return obj.exam.course.name
+        if obj.test and obj.test.course:
+            return obj.test.course.name
+        return None
+
+    def get_course_id(self, obj):
+        if obj.exam and obj.exam.course_id:
+            return obj.exam.course_id
+        if obj.test and obj.test.course_id:
+            return obj.test.course_id
+        return None
+
+    def get_course_unit_id(self, obj):
+        if obj.exam and obj.exam.course_unit_id:
+            return obj.exam.course_unit_id
+        if obj.test and obj.test.course_unit_id:
+            return obj.test.course_unit_id
+        return None
+
+    def get_faculty_id(self, obj):
+        if obj.exam and obj.exam.course and obj.exam.course.faculty_id:
+            return obj.exam.course.faculty_id
+        if obj.test and obj.test.course and obj.test.course.faculty_id:
+            return obj.test.course.faculty_id
+        if obj.student and obj.student.faculty_id:
+            return obj.student.faculty_id
+        return None
+
+    def get_faculty_code(self, obj):
+        if obj.exam and obj.exam.course and obj.exam.course.faculty:
+            return obj.exam.course.faculty.code
+        if obj.test and obj.test.course and obj.test.course.faculty:
+            return obj.test.course.faculty.code
+        if obj.student and obj.student.faculty:
+            return obj.student.faculty.code
+        return ''
+
+    def get_faculty_name(self, obj):
+        if obj.exam and obj.exam.course and obj.exam.course.faculty:
+            return obj.exam.course.faculty.name
+        if obj.test and obj.test.course and obj.test.course.faculty:
+            return obj.test.course.faculty.name
+        if obj.student and obj.student.faculty:
+            return obj.student.faculty.name
+        return 'Clarke International University'
 
     def get_category_title(self, obj):
         u_name = self.get_course_unit_name(obj)

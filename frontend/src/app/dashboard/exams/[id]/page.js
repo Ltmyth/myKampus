@@ -9,6 +9,8 @@ import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
 import AlertBanner from '@/components/AlertBanner';
 import ImageLightboxModal from '@/components/ImageLightboxModal';
 import QuestionTableViewer from '@/components/QuestionTableViewer';
+import StudentGraphCanvas from '@/components/StudentGraphCanvas';
+import StudentCalculationPad from '@/components/StudentCalculationPad';
 
 export default function TakeExamPage() {
   const { id: examId } = useParams();
@@ -73,6 +75,8 @@ export default function TakeExamPage() {
 
   // Student Interactive Table / Calculation Helper State
   const [showStudentTablePad, setShowStudentTablePad] = useState(false);
+  const [showGraphCanvas, setShowGraphCanvas] = useState(false);
+  const [showCalcPad, setShowCalcPad] = useState(false);
   const [studentTableGrid, setStudentTableGrid] = useState({
     headers: ['Column 1', 'Column 2', 'Column 3'],
     rows: [['', '', ''], ['', '', '']]
@@ -963,197 +967,342 @@ export default function TakeExamPage() {
               )}
 
               {/* Answers Input: Written / Calculation / Tabular vs MCQ options */}
-              {currentQ.question_type !== 'mcq' ? (
-                <div className="space-y-3 pt-2">
-                  {/* Helper Toolbar: Sub-part labels, Calculation Symbols, and Student Table Pad */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {Array.isArray(currentQ.sub_parts) && currentQ.sub_parts.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={inGracePeriod}
-                          onClick={() => {
-                            const curAns = String(answers[currentQ.id] || '');
-                            const template = currentQ.sub_parts
-                              .map((sp, idx) => `${sp.label || `(${String.fromCharCode(97 + idx)})`} `)
-                              .join('\n\n');
-                            selectOption(currentQ.id, curAns ? `${curAns}\n\n${template}` : template);
-                          }}
-                          className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg text-[10.5px] font-extrabold border border-purple-300 cursor-pointer"
-                        >
-                          ➕ Insert Sub-Part Labels (a, b, c)
-                        </button>
-                      )}
+              {currentQ.question_type !== 'mcq' ? (() => {
+                const rawAns = answers[currentQ.id];
+                const currentAnswerText = (typeof rawAns === 'object' && rawAns !== null)
+                  ? (rawAns.text ?? '')
+                  : (typeof rawAns === 'string' ? rawAns : '');
+                const currentAnswerGraph = (typeof rawAns === 'object' && rawAns !== null)
+                  ? (rawAns.graph_image ?? null)
+                  : (answers[`${currentQ.id}_graph`] ?? null);
 
-                      {(currentQ.question_type === 'tabular' || currentQ.allow_student_table || (currentQ.table_data && Array.isArray(currentQ.table_data.headers))) && (
-                        <button
-                          type="button"
-                          disabled={inGracePeriod}
-                          onClick={() => {
-                            if (!showStudentTablePad && currentQ.table_data && Array.isArray(currentQ.table_data.headers) && currentQ.table_data.headers.length > 0) {
-                              setStudentTableGrid({
-                                headers: [...currentQ.table_data.headers],
-                                rows: (currentQ.table_data.rows || []).map(r => [...r])
-                              });
-                            }
-                            setShowStudentTablePad(prev => !prev);
-                          }}
-                          className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-lg text-[10.5px] font-extrabold border border-amber-300 cursor-pointer"
-                        >
-                          📊 {showStudentTablePad ? 'Hide Table Builder' : 'Open Student Table Builder'}
-                        </button>
-                      )}
-                    </div>
+                const handleUpdateText = (val) => {
+                  if (currentAnswerGraph) {
+                    selectOption(currentQ.id, {
+                      text: val,
+                      graph_image: currentAnswerGraph
+                    });
+                  } else {
+                    selectOption(currentQ.id, val);
+                  }
+                };
 
-                    <span className="text-[11px] font-bold text-slate-500">
-                      {String(answers[currentQ.id] || '').trim() ? `${String(answers[currentQ.id]).trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}
-                    </span>
-                  </div>
+                const handleSaveGraph = (graphDataUrl) => {
+                  selectOption(currentQ.id, {
+                    text: currentAnswerText,
+                    graph_image: graphDataUrl
+                  });
+                  setAnswers(prev => ({
+                    ...prev,
+                    [currentQ.id]: {
+                      text: currentAnswerText,
+                      graph_image: graphDataUrl
+                    },
+                    [`${currentQ.id}_graph`]: graphDataUrl
+                  }));
+                  setShowGraphCanvas(false);
+                  showToastSuccess('Graph drawing attached to question response!');
+                };
 
-                  {/* Clickable Calculation & Formula Symbol Bar */}
-                  {(currentQ.question_type === 'calculation' || currentQ.allow_student_calculation) && (
-                    <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-1.5">
-                      <span className="text-[10px] font-extrabold uppercase text-blue-900 block">
-                        🧮 Calculation &amp; Formula Symbol Pad (Click to insert into your workings):
-                      </span>
-                      <div className="flex flex-wrap gap-1">
-                        {['÷', '×', '±', '≈', '≠', '≤', '≥', '√(', '²', '³', '∑', 'Δ', 'π', 'μ', 'σ', 'x̄', 'χ²', '→', '⇌', '%', '$', 'UGX ', 'NPV = ', 'ROI = ', 'CF / (1 + r)^t'].map(sym => (
+                const handleRemoveGraph = () => {
+                  selectOption(currentQ.id, currentAnswerText);
+                  setAnswers(prev => {
+                    const next = { ...prev };
+                    delete next[`${currentQ.id}_graph`];
+                    next[currentQ.id] = currentAnswerText;
+                    return next;
+                  });
+                  showToastSuccess('Graph removed from response.');
+                };
+
+                const handleInsertSteps = (stepsText) => {
+                  const updated = currentAnswerText ? `${currentAnswerText}\n${stepsText}` : stepsText;
+                  handleUpdateText(updated);
+                  showToastSuccess('Calculation steps inserted into response!');
+                };
+
+                const isCalculationEnabled = Boolean(
+                  currentQ.question_type === 'calculation' ||
+                  currentQ.allow_student_calculation ||
+                  currentQ.formula_data
+                );
+
+                const isGraphEnabled = Boolean(
+                  currentQ.allow_student_graph ||
+                  currentQ.question_type === 'calculation' ||
+                  currentQ.question_type === 'structured' ||
+                  ['plot', 'graph', 'scatter', 'curve', 'normal', 'draw'].some(k => (currentQ.question_text || '').toLowerCase().includes(k))
+                );
+
+                return (
+                  <div className="space-y-3 pt-2">
+                    {/* Helper Toolbar: Sub-parts, Calculations, Graph Canvas, Table Builder */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {Array.isArray(currentQ.sub_parts) && currentQ.sub_parts.length > 0 && (
                           <button
-                            key={sym}
                             type="button"
                             disabled={inGracePeriod}
                             onClick={() => {
-                              const curAns = String(answers[currentQ.id] || '');
-                              selectOption(currentQ.id, `${curAns}${sym}`);
+                              const template = currentQ.sub_parts
+                                .map((sp, idx) => `${sp.label || `(${String.fromCharCode(97 + idx)})`} `)
+                                .join('\n\n');
+                              handleUpdateText(currentAnswerText ? `${currentAnswerText}\n\n${template}` : template);
                             }}
-                            className="px-2 py-1 bg-white hover:bg-blue-100 text-blue-950 border border-blue-200 rounded text-[11px] font-mono font-bold transition cursor-pointer shadow-2xs"
+                            className="px-2.5 py-1 bg-purple-100 hover:bg-purple-200 text-purple-900 rounded-lg text-[10.5px] font-extrabold border border-purple-300 cursor-pointer"
                           >
-                            {sym}
+                            ➕ Sub-Parts (a, b, c)
                           </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                        )}
 
-                  {/* Interactive Student Table Builder Pad */}
-                  {showStudentTablePad && (
-                    <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-2xl space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-amber-950 uppercase">
-                          📊 Interactive Student Schedule / Table Builder
-                        </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        {isCalculationEnabled && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setStudentTableGrid(prev => ({
-                                headers: [...prev.headers, `Col ${prev.headers.length + 1}`],
-                                rows: prev.rows.map(r => [...r, ''])
-                              }));
-                            }}
-                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            disabled={inGracePeriod}
+                            onClick={() => setShowCalcPad(prev => !prev)}
+                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
+                              showCalcPad
+                                ? 'bg-blue-600 text-white border-blue-700 shadow-xs'
+                                : 'bg-blue-100 hover:bg-blue-200 text-blue-950 border-blue-300'
+                            }`}
                           >
-                            + Column
+                            🧮 {showCalcPad ? 'Hide Auto-Calc Pad' : 'Open Auto-Calculation Pad'}
                           </button>
+                        )}
+
+                        {isGraphEnabled && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setStudentTableGrid(prev => ({
-                                ...prev,
-                                rows: [...prev.rows, Array(prev.headers.length).fill('')]
-                              }));
-                            }}
-                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            disabled={inGracePeriod}
+                            onClick={() => setShowGraphCanvas(prev => !prev)}
+                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${
+                              showGraphCanvas
+                                ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                                : 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border-indigo-300'
+                            }`}
                           >
-                            + Row
+                            📈 {showGraphCanvas ? 'Close Graph Canvas' : (currentAnswerGraph ? 'Edit Plotted Graph' : 'Draw / Plot Graph')}
                           </button>
+                        )}
+
+                        {(currentQ.question_type === 'tabular' || currentQ.allow_student_table || (currentQ.table_data && Array.isArray(currentQ.table_data.headers))) && (
                           <button
                             type="button"
+                            disabled={inGracePeriod}
                             onClick={() => {
-                              const headerLine = `| ${studentTableGrid.headers.join(' | ')} |`;
-                              const sepLine = `| ${studentTableGrid.headers.map(() => '---').join(' | ')} |`;
-                              const rowLines = studentTableGrid.rows.map(r => `| ${r.map(c => c || ' ').join(' | ')} |`).join('\n');
-                              const formattedTable = `\n${headerLine}\n${sepLine}\n${rowLines}\n`;
-                              const curAns = String(answers[currentQ.id] || '');
-                              selectOption(currentQ.id, `${curAns}${formattedTable}`);
-                              setShowStudentTablePad(false);
+                              if (!showStudentTablePad && currentQ.table_data && Array.isArray(currentQ.table_data.headers) && currentQ.table_data.headers.length > 0) {
+                                setStudentTableGrid({
+                                  headers: [...currentQ.table_data.headers],
+                                  rows: (currentQ.table_data.rows || []).map(r => [...r])
+                                });
+                              }
+                              setShowStudentTablePad(prev => !prev);
                             }}
-                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-extrabold shadow-xs cursor-pointer"
+                            className="px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-lg text-[10.5px] font-extrabold border border-amber-300 cursor-pointer"
                           >
-                            ✓ Insert Table into Answer
+                            📊 {showStudentTablePad ? 'Hide Table Builder' : 'Open Student Table Builder'}
                           </button>
+                        )}
+                      </div>
+
+                      <span className="text-[11px] font-bold text-slate-500">
+                        {currentAnswerText.trim() ? `${currentAnswerText.trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}
+                        {currentAnswerGraph && (
+                          <span className="ml-1.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
+                            ✓ Graph Attached
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {/* Auto-Calculation Pad Component */}
+                    {showCalcPad && (
+                      <StudentCalculationPad
+                        onInsertSteps={handleInsertSteps}
+                        disabled={inGracePeriod}
+                      />
+                    )}
+
+                    {/* Student Graph Canvas Drawing Tool */}
+                    {showGraphCanvas && (
+                      <StudentGraphCanvas
+                        initialImage={currentAnswerGraph}
+                        onSaveGraph={handleSaveGraph}
+                        onCancel={() => setShowGraphCanvas(false)}
+                        disabled={inGracePeriod}
+                        title={`Draw & Plot Graph for Question ${currentQ.question_number || currentIdx + 1}`}
+                      />
+                    )}
+
+                    {/* Attached Graph Preview Card */}
+                    {!showGraphCanvas && currentAnswerGraph && (
+                      <div className="p-3.5 bg-gradient-to-r from-sky-50 to-blue-50/50 border border-sky-300 rounded-2xl space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center space-x-2">
+                            <span className="text-lg">📈</span>
+                            <div>
+                              <span className="text-xs font-black text-sky-950 uppercase tracking-wide">
+                                Candidate Attached Graph / Curve
+                              </span>
+                              <span className="text-[10.5px] text-sky-700 block">
+                                This plot will be submitted to CIU exam storage and evaluated by examiners.
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={inGracePeriod}
+                              onClick={() => setShowGraphCanvas(true)}
+                              className="px-2.5 py-1 bg-white hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                            >
+                              ✏️ Edit Graph
+                            </button>
+                            <button
+                              type="button"
+                              disabled={inGracePeriod}
+                              onClick={handleRemoveGraph}
+                              className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                            >
+                              🗑️ Remove
+                            </button>
+                          </div>
+                        </div>
+                        <div
+                          className="text-center group relative cursor-pointer inline-block"
+                          onClick={() => setLightboxImage({ src: currentAnswerGraph, caption: `Candidate Plotted Graph for Question ${currentQ.question_number || currentIdx + 1}` })}
+                        >
+                          <img
+                            src={currentAnswerGraph}
+                            alt="Candidate Plotted Graph"
+                            className="max-h-56 mx-auto rounded-xl border border-sky-200 bg-white p-1 hover:brightness-95 transition shadow-sm"
+                          />
+                          <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/75 text-white text-[9px] font-bold rounded flex items-center gap-1">
+                            🔍 Click to Enlarge
+                          </div>
                         </div>
                       </div>
+                    )}
 
-                      <div className="overflow-x-auto bg-white rounded-xl border border-amber-200">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead>
-                            <tr className="bg-amber-100/70 border-b border-amber-200">
-                              {studentTableGrid.headers.map((h, hi) => (
-                                <th key={hi} className="p-1.5 border-r border-amber-200">
-                                  <input
-                                    type="text"
-                                    value={h}
-                                    onChange={(e) => {
-                                      const val = e.target.value;
-                                      setStudentTableGrid(prev => {
-                                        const nextH = [...prev.headers];
-                                        nextH[hi] = val;
-                                        return { ...prev, headers: nextH };
-                                      });
-                                    }}
-                                    className="w-full px-2 py-1 bg-white border border-amber-300 rounded font-extrabold text-slate-800 text-xs"
-                                  />
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {studentTableGrid.rows.map((row, ri) => (
-                              <tr key={ri} className="border-b border-slate-100">
-                                {row.map((cell, ci) => (
-                                  <td key={ci} className="p-1.5 border-r border-slate-100">
+                    {/* Interactive Student Table Builder Pad */}
+                    {showStudentTablePad && (
+                      <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-2xl space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-extrabold text-amber-950 uppercase">
+                            📊 Interactive Student Schedule / Table Builder
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudentTableGrid(prev => ({
+                                  headers: [...prev.headers, `Col ${prev.headers.length + 1}`],
+                                  rows: prev.rows.map(r => [...r, ''])
+                                }));
+                              }}
+                              className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            >
+                              + Column
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudentTableGrid(prev => ({
+                                  ...prev,
+                                  rows: [...prev.rows, Array(prev.headers.length).fill('')]
+                                }));
+                              }}
+                              className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            >
+                              + Row
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const headerLine = `| ${studentTableGrid.headers.join(' | ')} |`;
+                                const sepLine = `| ${studentTableGrid.headers.map(() => '---').join(' | ')} |`;
+                                const rowLines = studentTableGrid.rows.map(r => `| ${r.map(c => c || ' ').join(' | ')} |`).join('\n');
+                                const formattedTable = `\n${headerLine}\n${sepLine}\n${rowLines}\n`;
+                                handleInsertSteps(formattedTable);
+                                setShowStudentTablePad(false);
+                              }}
+                              className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-extrabold shadow-xs cursor-pointer"
+                            >
+                              ✓ Insert Table into Answer
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto bg-white rounded-xl border border-amber-200">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-amber-100/70 border-b border-amber-200">
+                                {studentTableGrid.headers.map((h, hi) => (
+                                  <th key={hi} className="p-1.5 border-r border-amber-200">
                                     <input
                                       type="text"
-                                      value={cell}
+                                      value={h}
                                       onChange={(e) => {
                                         const val = e.target.value;
                                         setStudentTableGrid(prev => {
-                                          const nextR = prev.rows.map(r => [...r]);
-                                          nextR[ri][ci] = val;
-                                          return { ...prev, rows: nextR };
+                                          const nextH = [...prev.headers];
+                                          nextH[hi] = val;
+                                          return { ...prev, headers: nextH };
                                         });
                                       }}
-                                      placeholder="Value..."
-                                      className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs"
+                                      className="w-full px-2 py-1 bg-white border border-amber-300 rounded font-extrabold text-slate-800 text-xs"
                                     />
-                                  </td>
+                                  </th>
                                 ))}
                               </tr>
-                            ))}
-                          </tbody>
-                        </table>
+                            </thead>
+                            <tbody>
+                              {studentTableGrid.rows.map((row, ri) => (
+                                <tr key={ri} className="border-b border-slate-100">
+                                  {row.map((cell, ci) => (
+                                    <td key={ci} className="p-1.5 border-r border-slate-100">
+                                      <input
+                                        type="text"
+                                        value={cell}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setStudentTableGrid(prev => {
+                                            const nextR = prev.rows.map(r => [...r]);
+                                            nextR[ri][ci] = val;
+                                            return { ...prev, rows: nextR };
+                                          });
+                                        }}
+                                        placeholder="Value..."
+                                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded text-slate-800 text-xs"
+                                      />
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  <textarea
-                    disabled={inGracePeriod}
-                    value={answers[currentQ.id] || ''}
-                    onChange={(e) => selectOption(currentQ.id, e.target.value)}
-                    placeholder={
-                      currentQ.question_type === 'calculation'
-                        ? 'Show all your step-by-step mathematical workings, formulas used, substitutions, and final answer with units...'
-                        : currentQ.question_type === 'tabular'
-                          ? 'Complete your tabular schedule or type your structured explanation below...'
-                          : 'Type your comprehensive structured answer here as required by the lecturer...'
-                    }
-                    rows={9}
-                    className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-mono sm:font-sans font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
-                  />
-                  <p className="text-[10px] text-slate-400 italic">Your response is continuously autosaved to CIU exam cloud storage.</p>
-                </div>
-              ) : (
+                    <textarea
+                      disabled={inGracePeriod}
+                      value={currentAnswerText}
+                      onChange={(e) => handleUpdateText(e.target.value)}
+                      placeholder={
+                        currentQ.question_type === 'calculation'
+                          ? 'Show all your step-by-step mathematical workings, formulas used, substitutions, and final answer with units...'
+                          : currentQ.question_type === 'tabular'
+                            ? 'Complete your tabular schedule or type your structured explanation below...'
+                            : 'Type your comprehensive structured answer here as required by the lecturer...'
+                      }
+                      rows={9}
+                      className="w-full px-4 py-3 bg-white border border-slate-300 rounded-2xl text-xs sm:text-sm font-mono sm:font-sans font-normal text-slate-900 focus:outline-none focus:ring-2 focus:ring-brand-light focus:border-transparent leading-relaxed resize-y placeholder:text-slate-400 custom-scrollbar"
+                    />
+                    <p className="text-[10px] text-slate-400 italic">Your response and graph drawings are continuously autosaved to CIU exam cloud storage.</p>
+                  </div>
+                );
+              })() : (
                 <div className="space-y-3 pt-2">
                   {[
                     { label: 'A', text: currentQ.option_a },

@@ -192,9 +192,17 @@ export default function FacultyManagementPage() {
     invigilator: ''
   });
   
-  // Filtering
+  // Filtering & View Modes for Class & Exam Timetables
   const [selectedDayFilter, setSelectedDayFilter] = useState('All');
   const [selectedCourseFilter, setSelectedCourseFilter] = useState('All');
+  const [selectedClassFacultyFilter, setSelectedClassFacultyFilter] = useState('All');
+  const [selectedClassAcademicYearFilter, setSelectedClassAcademicYearFilter] = useState('All');
+  const [classTimetableViewMode, setClassTimetableViewMode] = useState('cards'); // 'cards' | 'flat'
+
+  const [selectedExamFacultyFilter, setSelectedExamFacultyFilter] = useState('All');
+  const [selectedExamCourseFilter, setSelectedExamCourseFilter] = useState('All');
+  const [selectedExamAcademicYearFilter, setSelectedExamAcademicYearFilter] = useState('All');
+  const [examTimetableViewMode, setExamTimetableViewMode] = useState('cards'); // 'cards' | 'flat'
   
   // Course Unit Search and Program Filter
   const [unitSearchText, setUnitSearchText] = useState('');
@@ -1449,17 +1457,82 @@ export default function FacultyManagementPage() {
     });
   };
 
-  // Filter timetables according to day filter and course filter
+  // Filter timetables according to day filter, course, faculty, and academic year
   const filteredTimetables = classTimetables.filter(tt => {
     if (selectedDayFilter !== 'All' && tt.day_of_week !== selectedDayFilter) return false;
-    if (selectedCourseFilter !== 'All' && tt.course_code !== selectedCourseFilter) return false;
+    if (selectedCourseFilter !== 'All' && tt.course_code !== selectedCourseFilter && String(tt.course) !== String(selectedCourseFilter)) return false;
+    if (selectedClassFacultyFilter !== 'All') {
+      const facVal = tt.faculty_code || tt.faculty;
+      if (String(facVal) !== String(selectedClassFacultyFilter) && tt.faculty_code !== selectedClassFacultyFilter) return false;
+    }
+    if (selectedClassAcademicYearFilter !== 'All') {
+      if (tt.academic_year && tt.academic_year !== selectedClassAcademicYearFilter) return false;
+    }
     if (isStudent) {
-      if (user?.faculty_code && tt.faculty_code && tt.faculty_code !== user.faculty_code) return false;
       const assignedCodes = user?.assigned_course_codes || [];
-      if (assignedCodes.length > 0 && !assignedCodes.includes(tt.course_code)) return false;
+      const assignedIds = user?.assigned_courses || [];
+      if (assignedCodes.length > 0 || assignedIds.length > 0) {
+        const matchesCourse = assignedCodes.includes(tt.course_code) || assignedIds.includes(tt.course);
+        if (!matchesCourse) return false;
+      }
+      const studentSem = user?.semester || 1;
+      const studentYr = user?.year_of_study || 1;
+      if (tt.semester && tt.semester !== 0 && tt.semester !== studentSem) return false;
+      if (tt.year_of_study && tt.year_of_study !== 0 && tt.year_of_study !== studentYr) return false;
     }
     if (isLecturer) {
-      if (user?.faculty_code && tt.faculty_code && tt.faculty_code !== user.faculty_code && !tt.lecturer_name?.includes(user.username)) return false;
+      const assignedCodes = user?.assigned_course_codes || [];
+      const assignedIds = user?.assigned_courses || [];
+      const isMyLec = tt.lecturer === user?.id || tt.invigilator === user?.id || (tt.lecturer_name && tt.lecturer_name.includes(user?.username));
+      const teachesCourse = assignedCodes.includes(tt.course_code) || assignedIds.includes(tt.course);
+      const teachesUnit = courseUnits.some(u => (u.id === tt.course_unit || u.code === tt.course_unit_code) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+      if (!isMyLec && !teachesCourse && !teachesUnit) {
+        if (assignedCodes.length > 0 || assignedIds.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+
+  // Filter exam timetables according to faculty, course, and academic year
+  const filteredFacultyExamTimetables = examTimetables.filter(ett => {
+    if (selectedExamFacultyFilter !== 'All') {
+      const facVal = ett.faculty_code || ett.faculty;
+      if (String(facVal) !== String(selectedExamFacultyFilter) && ett.faculty_code !== selectedExamFacultyFilter) return false;
+    }
+    if (selectedExamCourseFilter !== 'All') {
+      const cVal = ett.course_code || ett.course;
+      const additional = (ett.additional_courses_details || []).map(c => c.code || String(c.id));
+      if (String(cVal) !== String(selectedExamCourseFilter) && ett.course_code !== selectedExamCourseFilter && !additional.includes(selectedExamCourseFilter)) return false;
+    }
+    if (selectedExamAcademicYearFilter !== 'All') {
+      if (ett.academic_year && ett.academic_year !== selectedExamAcademicYearFilter) return false;
+    }
+    if (isStudent) {
+      const assignedCodes = user?.assigned_course_codes || [];
+      const assignedIds = user?.assigned_courses || [];
+      if (assignedCodes.length > 0 || assignedIds.length > 0) {
+        const matchesCourse = assignedCodes.includes(ett.course_code) || assignedIds.includes(ett.course);
+        const additional = (ett.additional_courses_details || []).some(c => assignedCodes.includes(c.code) || assignedIds.includes(c.id));
+        if (!matchesCourse && !additional) return false;
+      }
+      const studentSem = user?.semester || 1;
+      const studentYr = user?.year_of_study || 1;
+      if (ett.semester && ett.semester !== 0 && ett.semester !== studentSem) return false;
+      if (ett.year_of_study && ett.year_of_study !== 0 && ett.year_of_study !== studentYr) return false;
+    }
+    if (isLecturer) {
+      const assignedCodes = user?.assigned_course_codes || [];
+      const assignedIds = user?.assigned_courses || [];
+      const isMyLec = ett.lecturer === user?.id || ett.invigilator === user?.id || (ett.assigned_lecturers_details || []).some(l => l.id === user?.id) || (ett.lecturer_name && ett.lecturer_name.includes(user?.username));
+      const teachesCourse = assignedCodes.includes(ett.course_code) || assignedIds.includes(ett.course);
+      const teachesUnit = courseUnits.some(u => (u.id === ett.course_unit || u.code === ett.course_unit_code) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+      if (!isMyLec && !teachesCourse && !teachesUnit) {
+        if (assignedCodes.length > 0 || assignedIds.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+          return false;
+        }
+      }
     }
     return true;
   });
@@ -2065,14 +2138,14 @@ export default function FacultyManagementPage() {
           
           {/* Filter Bar */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center space-x-1.5 flex-wrap">
                 <span className="text-xs font-bold text-slate-500 uppercase">Day:</span>
                 {['All', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => (
                   <button
                     key={day}
                     onClick={() => setSelectedDayFilter(day)}
-                    className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all ${selectedDayFilter === day ? 'bg-brand-dark text-white shadow-sm' : 'bg-slate-50 text-slate-600 hover:bg-slate-100'}`}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${selectedDayFilter === day ? 'bg-brand-dark text-white shadow-sm' : 'bg-slate-50 text-slate-600 hover:bg-slate-100'}`}
                   >
                     {day}
                   </button>
@@ -2080,32 +2153,113 @@ export default function FacultyManagementPage() {
               </div>
 
               {/* Course Program Filter Dropdown */}
-              <div className="flex items-center space-x-2 border-l border-slate-200 pl-4">
-                <span className="text-xs font-bold text-slate-500 uppercase">Course Program:</span>
+              <div className="flex items-center space-x-1.5 border-l border-slate-200 pl-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Course:</span>
                 <select
                   value={selectedCourseFilter}
                   onChange={(e) => setSelectedCourseFilter(e.target.value)}
-                  className="px-3 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
                 >
-                  <option value="All">All Course Programs</option>
+                  <option value="All">All Courses</option>
                   {(isStudent
                     ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
                     : isLecturer
-                    ? courses.filter(c => courseUnits.some(u => u.course_code === c.code && u.lecturer_details?.some(l => l.id === user.id)) || (user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code)))
+                    ? courses.filter(c => {
+                        const hasDirect = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+                        const teaches = courseUnits.some(u => u.course_code === c.code && u.lecturer_details?.some(l => l.id === user.id));
+                        if (hasDirect || teaches) return true;
+                        if (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id))) {
+                          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code));
+                        }
+                        return false;
+                      })
                     : courses
-                  ).map(c => (
+                  ).filter(c => {
+                    if (selectedClassFacultyFilter !== 'All') {
+                      return c.faculty_code === selectedClassFacultyFilter || String(c.faculty) === String(selectedClassFacultyFilter);
+                    }
+                    return true;
+                  }).map(c => (
                     <option key={c.id} value={c.code}>[{c.code}] {c.name}</option>
                   ))}
                 </select>
               </div>
+
+              {/* Faculty Filter Dropdown */}
+              <div className="flex items-center space-x-1.5 border-l border-slate-200 pl-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Faculty:</span>
+                <select
+                  value={selectedClassFacultyFilter}
+                  onChange={(e) => {
+                    setSelectedClassFacultyFilter(e.target.value);
+                    setSelectedCourseFilter('All');
+                  }}
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                >
+                  <option value="All">All Faculties</option>
+                  {visibleFaculties.map(f => (
+                    <option key={f.id} value={f.code || f.id}>{f.name} ({f.code})</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Academic Year Filter Dropdown */}
+              <div className="flex items-center space-x-1.5 border-l border-slate-200 pl-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Year:</span>
+                <select
+                  value={selectedClassAcademicYearFilter}
+                  onChange={(e) => setSelectedClassAcademicYearFilter(e.target.value)}
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                >
+                  <option value="All">All Academic Years</option>
+                  <option value="2026/2027">2026/2027</option>
+                  <option value="2025/2026">2025/2026</option>
+                  <option value="2024/2025">2024/2025</option>
+                </select>
+              </div>
+
+              {(selectedDayFilter !== 'All' || selectedCourseFilter !== 'All' || selectedClassFacultyFilter !== 'All' || selectedClassAcademicYearFilter !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDayFilter('All');
+                    setSelectedCourseFilter('All');
+                    setSelectedClassFacultyFilter('All');
+                    setSelectedClassAcademicYearFilter('All');
+                  }}
+                  className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded-lg cursor-pointer"
+                >
+                  ✕ Reset
+                </button>
+              )}
             </div>
 
-            <div className="text-xs text-slate-400 font-medium">
-              Showing <span className="font-bold text-slate-800">{filteredTimetables.length}</span> schedule entries
+            <div className="flex items-center gap-3">
+              {/* Cards vs Flat Table Switch */}
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setClassTimetableViewMode('cards')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${classTimetableViewMode === 'cards' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  🃏 Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClassTimetableViewMode('flat')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${classTimetableViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  📋 Flat Table
+                </button>
+              </div>
+
+              <div className="text-xs text-slate-400 font-medium">
+                Showing <span className="font-bold text-slate-800">{filteredTimetables.length}</span> schedule entries
+              </div>
             </div>
           </div>
 
-          {/* Timetable Cards / Grid */}
+          {/* Timetable Cards / Grid or Flat Table */}
           {loading ? (
             <GridSkeleton count={6} />
           ) : filteredTimetables.length === 0 ? (
@@ -2114,11 +2268,71 @@ export default function FacultyManagementPage() {
               {isSecretaryOrStaff && (
                 <button
                   onClick={() => setShowTimetableModal(true)}
-                  className="mt-4 px-4 py-2 bg-brand-light text-white text-xs font-bold rounded-xl"
+                  className="mt-4 px-4 py-2 bg-brand-light text-white text-xs font-bold rounded-xl cursor-pointer"
                 >
                   + Add First Schedule Entry
                 </button>
               )}
+            </div>
+          ) : classTimetableViewMode === 'flat' ? (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto custom-scrollbar">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                      <th className="px-4 py-3">Day &amp; Time</th>
+                      <th className="px-3 py-3">Faculty &amp; Year</th>
+                      <th className="px-4 py-3">Course Program &amp; Unit</th>
+                      <th className="px-3 py-3">Room / Venue</th>
+                      <th className="px-3 py-3">Lecturer</th>
+                      <th className="px-3 py-3 text-center">Class Type</th>
+                      {isSecretaryOrStaff && <th className="px-4 py-3 text-right">Actions</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {filteredTimetables.map((tt) => (
+                      <tr key={tt.id} className="hover:bg-slate-50 transition-all">
+                        <td className="px-4 py-3">
+                          <span className="font-bold text-slate-900 block">{tt.day_of_week}</span>
+                          <span className="text-[11px] text-slate-500">⏰ {tt.start_time} - {tt.end_time}</span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 inline-block mb-0.5">
+                            {tt.faculty_code || 'CIU'} · {tt.academic_year || '2026/2027'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="font-bold text-slate-800 block">[{tt.course_code}] {tt.course_name}</span>
+                          {tt.course_unit_name && (
+                            <span className="text-xs text-brand-medium font-semibold block">Unit: {tt.course_unit_name}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="font-bold text-slate-800 block">📍 {tt.room}</span>
+                        </td>
+                        <td className="px-3 py-3">
+                          <span className="font-medium text-slate-850 block">{tt.lecturer_name || 'Assigned Lecturer'}</span>
+                        </td>
+                        <td className="px-3 py-3 text-center">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 border border-indigo-100">
+                            {tt.class_type}
+                          </span>
+                        </td>
+                        {isSecretaryOrStaff && (
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              onClick={() => handleDeleteTimetable(tt.id)}
+                              className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg transition-all cursor-pointer"
+                            >
+                              Delete Slot
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -2183,7 +2397,7 @@ export default function FacultyManagementPage() {
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div>
               <h3 className="text-sm font-extrabold text-slate-850 uppercase tracking-wider">
-                Faculty Examination Timetables & Assigned Lecturers
+                Faculty Examination Timetables &amp; Assigned Lecturers
               </h3>
               <p className="text-xs text-slate-500 font-medium">
                 Official examination schedule by faculty, course, and course unit. Assigned lecturers are automatically populated and indicated.
@@ -2199,7 +2413,116 @@ export default function FacultyManagementPage() {
             )}
           </div>
 
-          {examTimetables.length === 0 ? (
+          {/* Filter Bar for Exam Timetables */}
+          <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Faculty Filter Dropdown */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-xs font-bold text-slate-500 uppercase">Faculty:</span>
+                <select
+                  value={selectedExamFacultyFilter}
+                  onChange={(e) => {
+                    setSelectedExamFacultyFilter(e.target.value);
+                    setSelectedExamCourseFilter('All');
+                  }}
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                >
+                  <option value="All">All Faculties</option>
+                  {visibleFaculties.map(f => (
+                    <option key={f.id} value={f.code || f.id}>{f.name} ({f.code})</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Course Program Filter Dropdown */}
+              <div className="flex items-center space-x-1.5 border-l border-slate-200 pl-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Course:</span>
+                <select
+                  value={selectedExamCourseFilter}
+                  onChange={(e) => setSelectedExamCourseFilter(e.target.value)}
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                >
+                  <option value="All">All Courses</option>
+                  {(isStudent
+                    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+                    : isLecturer
+                    ? courses.filter(c => {
+                        const hasDirect = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+                        const teaches = courseUnits.some(u => u.course_code === c.code && u.lecturer_details?.some(l => l.id === user.id));
+                        if (hasDirect || teaches) return true;
+                        if (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id))) {
+                          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code));
+                        }
+                        return false;
+                      })
+                    : courses
+                  ).filter(c => {
+                    if (selectedExamFacultyFilter !== 'All') {
+                      return c.faculty_code === selectedExamFacultyFilter || String(c.faculty) === String(selectedExamFacultyFilter);
+                    }
+                    return true;
+                  }).map(c => (
+                    <option key={c.id} value={c.code || c.id}>[{c.code}] {c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Academic Year Filter Dropdown */}
+              <div className="flex items-center space-x-1.5 border-l border-slate-200 pl-3">
+                <span className="text-xs font-bold text-slate-500 uppercase">Year:</span>
+                <select
+                  value={selectedExamAcademicYearFilter}
+                  onChange={(e) => setSelectedExamAcademicYearFilter(e.target.value)}
+                  className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                >
+                  <option value="All">All Academic Years</option>
+                  <option value="2026/2027">2026/2027</option>
+                  <option value="2025/2026">2025/2026</option>
+                  <option value="2024/2025">2024/2025</option>
+                </select>
+              </div>
+
+              {(selectedExamFacultyFilter !== 'All' || selectedExamCourseFilter !== 'All' || selectedExamAcademicYearFilter !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedExamFacultyFilter('All');
+                    setSelectedExamCourseFilter('All');
+                    setSelectedExamAcademicYearFilter('All');
+                  }}
+                  className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-2 py-1 rounded-lg cursor-pointer"
+                >
+                  ✕ Reset
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3">
+              {/* Cards vs Flat Table Switch */}
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExamTimetableViewMode('cards')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examTimetableViewMode === 'cards' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  🃏 Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExamTimetableViewMode('flat')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examTimetableViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  📋 Flat Table
+                </button>
+              </div>
+
+              <div className="text-xs text-slate-400 font-medium">
+                Showing <span className="font-bold text-slate-800">{filteredFacultyExamTimetables.length}</span> exam slots
+              </div>
+            </div>
+          </div>
+
+          {filteredFacultyExamTimetables.length === 0 ? (
             <div className="bg-white rounded-2xl p-12 text-center border border-slate-200">
               <p className="text-slate-400 text-sm font-medium">No exam timetables published yet for this faculty/course selection.</p>
               {canManageExamTimetable && (
@@ -2211,9 +2534,95 @@ export default function FacultyManagementPage() {
                 </button>
               )}
             </div>
+          ) : examTimetableViewMode === 'flat' ? (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto custom-scrollbar">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                      <th className="px-4 py-3">Exam Date &amp; Time</th>
+                      <th className="px-3 py-3">Faculty &amp; Year</th>
+                      <th className="px-4 py-3">Exam Title &amp; Course Program</th>
+                      <th className="px-3 py-3">Course Unit</th>
+                      <th className="px-3 py-3">Venue / Room</th>
+                      <th className="px-3 py-3">Assigned Lecturer(s)</th>
+                      {canManageExamTimetable && <th className="px-4 py-3 text-right">Actions</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {filteredFacultyExamTimetables.map((ett) => {
+                      const assignedLecs = ett.assigned_lecturers_details || [];
+                      return (
+                        <tr key={ett.id} className="hover:bg-slate-50 transition-all">
+                          <td className="px-4 py-3">
+                            <span className="font-bold text-slate-900 block">📅 {ett.exam_date}</span>
+                            <span className="text-[11px] text-slate-500 font-medium">⏰ {ett.start_time} - {ett.end_time} ({ett.duration_minutes || 120}m)</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 inline-block mb-0.5">
+                              {ett.faculty_code || 'CIU'} · {ett.academic_year || '2026/2027'}
+                            </span>
+                            <span className="block text-[10px] text-slate-500">
+                              Sem {ett.semester || 1} · Yr {ett.year_of_study || 1}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-extrabold text-slate-900 block">{ett.title}</span>
+                            <span className="text-xs font-semibold text-brand-dark block">[{ett.course_code}] {ett.course_name}</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            {ett.course_unit_name ? (
+                              <span className="text-xs font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 inline-block">
+                                [{ett.course_unit_code}] {ett.course_unit_name}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 italic">Core Program</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="font-bold text-slate-800 block">📍 {ett.venue}</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            {assignedLecs.length > 0 ? (
+                              <div className="flex flex-wrap gap-1 max-w-[200px]">
+                                {assignedLecs.map((l) => (
+                                  <span key={l.id} className="px-1.5 py-0.5 bg-indigo-50 text-indigo-900 rounded text-[10px] font-bold border border-indigo-200">
+                                    {l.name}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-slate-600 font-medium text-xs">{ett.lecturer_name || ett.invigilator_name || 'Pending Assignment'}</span>
+                            )}
+                          </td>
+                          {canManageExamTimetable && (
+                            <td className="px-4 py-3 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  onClick={() => handleOpenExamTimetableModal(ett)}
+                                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold rounded-lg cursor-pointer"
+                                >
+                                  ✏️ Edit
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteExamTimetable(ett.id)}
+                                  className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-600 text-[10px] font-bold rounded-lg cursor-pointer"
+                                >
+                                  🗑️ Delete
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {examTimetables.map((ett) => {
+              {filteredFacultyExamTimetables.map((ett) => {
                 const assignedLecs = ett.assigned_lecturers_details || [];
                 return (
                   <div key={ett.id} className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 flex flex-col justify-between hover:shadow-md transition-all">

@@ -60,9 +60,17 @@ export default function ClassesPage() {
 
   // Filter assigned courses for Lecturers & Students
   const assignedCourses = user?.role === 'lecturer'
-    ? courses.filter(c => courseUnits.some(u => u.course_code === c.code && u.lecturer_details?.some(l => l.id === user.id)) || (user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code)))
+    ? courses.filter(c => {
+        const hasDirect = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+        const teaches = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+        if (hasDirect || teaches) return true;
+        if (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+          return user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code);
+        }
+        return false;
+      })
     : user?.role === 'student'
-    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (user?.course_id && c.id === user.course_id) || (user?.course_code && c.code === user.course_code) || (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !user?.course_id && !user?.course_code && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
     : courses;
 
   const filteredContents = user?.role === 'student'

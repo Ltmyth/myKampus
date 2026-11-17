@@ -235,6 +235,7 @@ class Question(models.Model):
     formula_data = models.TextField(blank=True, null=True, help_text="Mathematical/statistical/accounting formulas or reference equations")
     allow_student_table = models.BooleanField(default=False, help_text="Allow student to construct a table in their response")
     allow_student_calculation = models.BooleanField(default=False, help_text="Provide calculation working-steps workspace and formula bar to student")
+    allow_student_graph = models.BooleanField(default=False, help_text="Allow student to draw/plot graphs and curves in their response")
     order_index = models.IntegerField(default=0, help_text="Display order within section")
 
     def __str__(self):
@@ -451,6 +452,7 @@ class ClassTimetable(models.Model):
     end_time = models.TimeField()
     room = models.CharField(max_length=100)
     year_of_study = models.IntegerField(choices=((0, 'All Years'), (1, 'Year 1'), (2, 'Year 2'), (3, 'Year 3'), (4, 'Year 4')), default=0, help_text="Target academic year of study")
+    academic_year = models.CharField(max_length=20, default='2026/2027', blank=True, null=True, help_text="Target academic year (e.g. 2026/2027)")
     class_type = models.CharField(max_length=20, choices=CLASS_TYPE_CHOICES, default='lecture')
     created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_class_timetables')
     created_at = models.DateTimeField(auto_now_add=True)

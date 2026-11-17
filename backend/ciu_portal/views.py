@@ -463,10 +463,8 @@ def get_user_scoped_courses(user):
         assigned_facs = get_user_assigned_faculties(user)
         return Course.objects.filter(faculty__in=assigned_facs).distinct()
     if user.role == 'lecturer':
-        assigned_facs = get_user_assigned_faculties(user)
         assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
         return Course.objects.filter(
-            models.Q(faculty__in=assigned_facs) |
             models.Q(units__lecturers=user) |
             models.Q(id__in=assigned_course_ids)
         ).distinct()
@@ -475,6 +473,8 @@ def get_user_scoped_courses(user):
             models.Q(assigned_students=user) |
             models.Q(applications__student=user, applications__status='approved')
         ).distinct()
+        if getattr(user, 'course_id', None):
+            assigned = (assigned | Course.objects.filter(id=user.course_id)).distinct()
         if assigned.exists():
             return assigned
         if user.faculty_id:
@@ -491,11 +491,9 @@ def get_user_scoped_course_units(user):
         assigned_facs = get_user_assigned_faculties(user)
         return CourseUnit.objects.filter(course__faculty__in=assigned_facs).distinct()
     if user.role == 'lecturer':
-        assigned_facs = get_user_assigned_faculties(user)
         assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
         return CourseUnit.objects.filter(
             models.Q(lecturers=user) |
-            models.Q(course__faculty__in=assigned_facs) |
             models.Q(course__id__in=assigned_course_ids)
         ).distinct()
     if user.role == 'student':
@@ -3793,6 +3791,7 @@ def parse_rich_exam_txt(raw_text, image_map=None):
             'sub_parts': [],
             'allow_student_calculation': False,
             'allow_student_table': False,
+            'allow_student_graph': False,
         }
 
     curr_q = make_empty_q(current_section)
@@ -3825,6 +3824,7 @@ def parse_rich_exam_txt(raw_text, image_map=None):
     guidelines_re = re.compile(r'^(?:\[\s*)?(?:MARKING\s+GUIDE|MARKING\s+SCHEME|GUIDELINES|RUBRIC|EXPECTED\s+ANSWER)\s*:\s*(.*?)(?:\s*\])?$', re.IGNORECASE)
     allow_calc_re = re.compile(r'^(?:\[\s*)?ALLOW_STUDENT_CALCULATION\s*:\s*(YES|TRUE|1|NO|FALSE|0)(?:\s*\])?$', re.IGNORECASE)
     allow_table_re = re.compile(r'^(?:\[\s*)?ALLOW_STUDENT_TABLE\s*:\s*(YES|TRUE|1|NO|FALSE|0)(?:\s*\])?$', re.IGNORECASE)
+    allow_graph_re = re.compile(r'^(?:\[\s*)?(?:ALLOW_STUDENT_GRAPH|ALLOW_GRAPH|ENABLE_GRAPH)\s*:\s*(YES|TRUE|1|NO|FALSE|0)(?:\s*\])?$', re.IGNORECASE)
 
     def normalize_q_type(raw_t):
         t = (raw_t or '').strip().lower()
@@ -4150,6 +4150,11 @@ def parse_rich_exam_txt(raw_text, image_map=None):
             curr_q['allow_student_table'] = m_allow_t.group(1).upper() in ['YES', 'TRUE', '1']
             continue
 
+        m_allow_g = allow_graph_re.match(clean)
+        if m_allow_g:
+            curr_q['allow_student_graph'] = m_allow_g.group(1).upper() in ['YES', 'TRUE', '1']
+            continue
+
         # Check numbered question start (e.g. "1. Question text")
         m_num = q_header_numbered_re.match(clean)
         if m_num:
@@ -4243,6 +4248,8 @@ class ExamViewSet(viewsets.ModelViewSet):
 
             qs = Exam.objects.filter(
                 models.Q(is_active=True) | models.Q(is_published=True)
+            ).filter(
+                models.Q(is_approved_by_dean=True) | models.Q(review_status='approved')
             )
 
             course_match = (
@@ -4274,29 +4281,44 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(special_students=user)
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
-            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
+            assigned_course_ids = set(user.assigned_courses.values_list('id', flat=True))
+            assigned_units = CourseUnit.objects.filter(lecturers=user)
+            assigned_courses_from_units = set(Course.objects.filter(units__in=assigned_units).values_list('id', flat=True))
+            all_assigned_course_ids = assigned_course_ids | assigned_courses_from_units
             assigned_facs = get_user_assigned_faculties(user)
-            qs = Exam.objects.filter(
+
+            course_scope = (
+                models.Q(course__id__in=all_assigned_course_ids) |
+                models.Q(course_unit__in=assigned_units) |
+                models.Q(additional_courses__id__in=all_assigned_course_ids) |
+                models.Q(additional_course_units__in=assigned_units)
+            )
+            if assigned_facs.exists():
+                course_scope &= (models.Q(course__faculty__in=assigned_facs) | models.Q(course_unit__course__faculty__in=assigned_facs))
+
+            qs = Exam.objects.filter(course_scope).filter(
                 models.Q(lecturer=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
-                models.Q(course__id__in=assigned_course_ids) |
-                models.Q(additional_courses__id__in=assigned_course_ids) |
+                models.Q(course__id__in=all_assigned_course_ids) |
+                models.Q(additional_courses__id__in=all_assigned_course_ids) |
                 models.Q(timetables__lecturer=user)
-            )
-            if assigned_facs.exists():
-                qs = qs.filter(
-                    models.Q(course__faculty__in=assigned_facs) |
-                    models.Q(course_unit__course__faculty__in=assigned_facs) |
-                    models.Q(course_unit__lecturers=user) |
-                    models.Q(course__id__in=assigned_course_ids)
-                )
-            qs = qs.distinct().order_by('-created_at')
-        else:
+            ).distinct().order_by('-created_at')
+        elif user.role in ['vc', 'dvc', 'registrar', 'academic_registrar', 'rector', 'admin', 'platform_coordinator']:
             qs = Exam.objects.all().order_by('-created_at')
+        elif user.is_superuser:
+            qs = Exam.objects.all().order_by('-created_at')
+        else:
+            return Exam.objects.none()
 
-        if acad_param and acad_param not in ['All', 'ALL']:
-            qs = qs.filter(models.Q(academic_year__iexact=acad_param.strip()) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+        acad_param = self.request.query_params.get('academic_years') or self.request.query_params.get('academic_year') or self.request.query_params.get('acad')
+        if acad_param and str(acad_param).strip() and str(acad_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_clean = str(acad_param).strip()
+            if ',' in ay_clean:
+                ay_list = [x.strip() for x in ay_clean.split(',') if x.strip()]
+                qs = qs.filter(models.Q(academic_year__in=ay_list) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+            else:
+                qs = qs.filter(models.Q(academic_year__iexact=ay_clean) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
         if sem_param and sem_param not in ['All', 'ALL']:
             try:
                 s_int = int(sem_param)
@@ -4319,43 +4341,58 @@ class ExamViewSet(viewsets.ModelViewSet):
             elif s_clean in ['pending_approval', 'pending approval', 'pending_dean', 'pending dean', 'pending']:
                 qs = qs.filter(is_published=True, is_approved_by_dean=False)
 
-        course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
-        if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
-            if str(course_param).strip().isdigit():
-                c_id = int(course_param.strip())
-                qs = qs.filter(
-                    models.Q(course_id=c_id) |
-                    models.Q(course_unit__course_id=c_id) |
-                    models.Q(additional_courses__id=c_id) |
-                    models.Q(additional_course_units__course_id=c_id)
-                )
-            else:
-                c_code = str(course_param).strip()
-                qs = qs.filter(
-                    models.Q(course__code__iexact=c_code) |
-                    models.Q(course_unit__course__code__iexact=c_code) |
-                    models.Q(additional_courses__code__iexact=c_code) |
-                    models.Q(additional_course_units__course__code__iexact=c_code)
-                )
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
+        if course_param and str(course_param).strip() and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    c_id = int(item)
+                    c_q |= (
+                        models.Q(course_id=c_id) |
+                        models.Q(course_unit__course_id=c_id) |
+                        models.Q(additional_courses__id=c_id) |
+                        models.Q(additional_course_units__course_id=c_id)
+                    )
+                else:
+                    c_q |= (
+                        models.Q(course__code__iexact=item) |
+                        models.Q(course_unit__course__code__iexact=item) |
+                        models.Q(additional_courses__code__iexact=item) |
+                        models.Q(additional_course_units__course__code__iexact=item)
+                    )
+            qs = qs.filter(c_q)
 
-        faculty_param = self.request.query_params.get('faculty')
-        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
-            if str(faculty_param).strip().isdigit():
-                f_id = int(faculty_param.strip())
-                qs = qs.filter(
-                    models.Q(course__faculty_id=f_id) |
-                    models.Q(course_unit__course__faculty_id=f_id) |
-                    models.Q(additional_courses__faculty_id=f_id) |
-                    models.Q(additional_course_units__course__faculty_id=f_id)
-                )
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    f_id = int(item)
+                    f_q |= (
+                        models.Q(course__faculty_id=f_id) |
+                        models.Q(course_unit__course__faculty_id=f_id) |
+                        models.Q(additional_courses__faculty_id=f_id) |
+                        models.Q(additional_course_units__course__faculty_id=f_id)
+                    )
+                else:
+                    f_q |= (
+                        models.Q(course__faculty__code__iexact=item) |
+                        models.Q(course_unit__course__faculty__code__iexact=item) |
+                        models.Q(additional_courses__faculty__code__iexact=item) |
+                        models.Q(additional_course_units__course__faculty__code__iexact=item)
+                    )
+            qs = qs.filter(f_q)
+
+        course_unit_param = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
+        if course_unit_param and str(course_unit_param).strip() and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_clean = str(course_unit_param).strip()
+            if cu_clean.isdigit():
+                c_uid = int(cu_clean)
+                qs = qs.filter(models.Q(course_unit_id=c_uid) | models.Q(additional_course_units__id=c_uid))
             else:
-                f_code = str(faculty_param).strip()
-                qs = qs.filter(
-                    models.Q(course__faculty__code__iexact=f_code) |
-                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
-                    models.Q(additional_courses__faculty__code__iexact=f_code) |
-                    models.Q(additional_course_units__course__faculty__code__iexact=f_code)
-                )
+                qs = qs.filter(models.Q(course_unit__code__iexact=cu_clean) | models.Q(course_unit__name__icontains=cu_clean) | models.Q(additional_course_units__code__iexact=cu_clean))
 
         lecturer_param = self.request.query_params.get('lecturer') or self.request.query_params.get('lecturer_id')
         if lecturer_param and str(lecturer_param).strip() and str(lecturer_param).strip() != 'All':
@@ -4870,9 +4907,26 @@ class ExamViewSet(viewsets.ModelViewSet):
         user = request.user
 
         if request.method == 'GET':
-            questions = exam.questions.all().order_by('section', 'order_index', 'id')
+            questions = list(exam.questions.all().order_by('section', 'order_index', 'id'))
             if user.role == 'student':
-                serializer = QuestionStudentSerializer(questions, many=True)
+                # Shuffle exam questions for each student launch or attempt to have a different sequence of the same questions
+                attempt = ExamAttempt.objects.filter(student=user, exam=exam).order_by('-started_at').first()
+                seed_key = f"{attempt.id if attempt else user.id}_{user.id}_{exam.id}"
+                rng = random.Random(seed_key)
+
+                # Group questions by section, shuffle within each section, and flatten
+                sections = collections.OrderedDict()
+                for q in questions:
+                    sec = getattr(q, 'section', 'A') or 'A'
+                    sections.setdefault(sec, []).append(q)
+
+                shuffled_questions = []
+                for sec, q_list in sections.items():
+                    sec_copy = list(q_list)
+                    rng.shuffle(sec_copy)
+                    shuffled_questions.extend(sec_copy)
+
+                serializer = QuestionStudentSerializer(shuffled_questions, many=True)
             else:
                 serializer = QuestionLecturerSerializer(questions, many=True)
             return Response(serializer.data)
@@ -5032,6 +5086,7 @@ class ExamViewSet(viewsets.ModelViewSet):
                 formula_data=q.get('formula_data') or '',
                 allow_student_calculation=bool(q.get('allow_student_calculation') or q_type == 'calculation'),
                 allow_student_table=bool(q.get('allow_student_table') or q_type == 'tabular'),
+                allow_student_graph=bool(q.get('allow_student_graph') or any(k in (q.get('question_text') or '').lower() for k in ['plot', 'scatter plot', 'draw a graph', 'draw a normal', 'draw the curve', 'bell curve'])),
                 order_index=existing_count + idx
             ))
         Question.objects.bulk_create(created_objs)
@@ -5196,6 +5251,7 @@ class ExamViewSet(viewsets.ModelViewSet):
                 formula_data=q.get('formula_data') or '',
                 allow_student_calculation=bool(q.get('allow_student_calculation') or q_type == 'calculation'),
                 allow_student_table=bool(q.get('allow_student_table') or q_type == 'tabular'),
+                allow_student_graph=bool(q.get('allow_student_graph') or any(k in (q.get('question_text') or '').lower() for k in ['plot', 'scatter plot', 'draw a graph', 'draw a normal', 'draw the curve', 'bell curve'])),
                 order_index=idx
             ))
         Question.objects.bulk_create(created_objs)
@@ -5400,6 +5456,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 lines.append("ALLOW_STUDENT_CALCULATION: YES")
             if q.allow_student_table:
                 lines.append("ALLOW_STUDENT_TABLE: YES")
+            if getattr(q, 'allow_student_graph', False):
+                lines.append("ALLOW_STUDENT_GRAPH: YES")
             if q.question_type == 'mcq':
                 if q.option_a:
                     lines.append(f"A. {q.option_a.strip()}")
@@ -5694,30 +5752,57 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif user.role == 'lecturer':
             qs = qs.filter(exam__lecturer=user)
 
-        unit_id = self.request.query_params.get('course_unit')
+        unit_id = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
         lecturer_id = self.request.query_params.get('lecturer')
         exam_id = self.request.query_params.get('exam')
-        course_param = self.request.query_params.get('course')
-        faculty_param = self.request.query_params.get('faculty')
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        academic_year = self.request.query_params.get('academic_years') or self.request.query_params.get('academic_year')
+        status_param = self.request.query_params.get('status')
 
-        if unit_id:
-            qs = qs.filter(exam__course_unit_id=unit_id)
+        if unit_id and str(unit_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            u_str = str(unit_id).strip()
+            if u_str.isdigit():
+                qs = qs.filter(exam__course_unit_id=int(u_str))
+            else:
+                qs = qs.filter(models.Q(exam__course_unit__code__iexact=u_str) | models.Q(exam__course_unit__name__icontains=u_str))
         if lecturer_id:
             qs = qs.filter(exam__lecturer_id=lecturer_id)
         if exam_id:
             qs = qs.filter(exam_id=exam_id)
         if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            c_clean = str(course_param).strip()
-            if c_clean.isdigit():
-                qs = qs.filter(exam__course_id=int(c_clean))
-            else:
-                qs = qs.filter(exam__course__code__iexact=c_clean)
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    cid = int(item)
+                    c_q |= models.Q(exam__course_id=cid) | models.Q(exam__additional_courses__id=cid)
+                else:
+                    c_q |= models.Q(exam__course__code__iexact=item) | models.Q(exam__additional_courses__code__iexact=item)
+            qs = qs.filter(c_q)
         if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            f_clean = str(faculty_param).strip()
-            if f_clean.isdigit():
-                qs = qs.filter(models.Q(exam__course__faculty_id=int(f_clean)) | models.Q(student__faculty_id=int(f_clean)))
-            else:
-                qs = qs.filter(models.Q(exam__course__faculty__code__iexact=f_clean) | models.Q(student__faculty__code__iexact=f_clean))
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    fid = int(item)
+                    f_q |= models.Q(exam__course__faculty_id=fid) | models.Q(student__faculty_id=fid)
+                else:
+                    f_q |= models.Q(exam__course__faculty__code__iexact=item) | models.Q(student__faculty__code__iexact=item)
+            qs = qs.filter(f_q)
+        if academic_year and str(academic_year).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_items = [x.strip() for x in str(academic_year).split(',') if x.strip()]
+            qs = qs.filter(models.Q(exam__academic_year__in=ay_items) | models.Q(student__academic_year__in=ay_items))
+        if status_param and str(status_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            st = str(status_param).strip().lower()
+            if st == 'passed':
+                qs = qs.filter(score__gte=50.0)
+            elif st == 'failed':
+                qs = qs.filter(score__lt=50.0)
+            elif st == 'completed':
+                qs = qs.filter(completed_at__isnull=False)
+            elif st == 'in_progress':
+                qs = qs.filter(completed_at__isnull=True)
 
         # Auto-finalize unsubmitted attempts where the assessment and 3-minute grace period have ended
         auto_finalize_expired_attempts(student=user if user.role == 'student' else None)
@@ -6066,11 +6151,21 @@ class TestViewSet(viewsets.ModelViewSet):
                 models.Q(course__id__in=assigned_course_ids) |
                 models.Q(additional_courses__id__in=assigned_course_ids)
             ).distinct().order_by('-created_at')
-        else:
+        elif user.role in ['vc', 'dvc', 'registrar', 'academic_registrar', 'rector', 'admin', 'platform_coordinator']:
             qs = Test.objects.all().order_by('-created_at')
+        elif user.is_superuser:
+            qs = Test.objects.all().order_by('-created_at')
+        else:
+            return Test.objects.none()
 
-        if acad_param and acad_param not in ['All', 'ALL']:
-            qs = qs.filter(models.Q(academic_year__iexact=acad_param.strip()) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+        acad_param = self.request.query_params.get('academic_years') or self.request.query_params.get('academic_year') or self.request.query_params.get('acad')
+        if acad_param and str(acad_param).strip() and str(acad_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_clean = str(acad_param).strip()
+            if ',' in ay_clean:
+                ay_list = [x.strip() for x in ay_clean.split(',') if x.strip()]
+                qs = qs.filter(models.Q(academic_year__in=ay_list) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
+            else:
+                qs = qs.filter(models.Q(academic_year__iexact=ay_clean) | models.Q(academic_year='All') | models.Q(academic_year__isnull=True))
         if sem_param and sem_param not in ['All', 'ALL']:
             try:
                 s_int = int(sem_param)
@@ -6093,43 +6188,58 @@ class TestViewSet(viewsets.ModelViewSet):
             elif s_clean in ['pending_approval', 'pending approval', 'pending_dean', 'pending dean', 'pending']:
                 qs = qs.filter(is_published=True, is_approved_by_dean=False)
 
-        course_param = self.request.query_params.get('course') or self.request.query_params.get('course_id')
-        if course_param and str(course_param).strip() and str(course_param).strip() != 'All':
-            if str(course_param).strip().isdigit():
-                c_id = int(course_param.strip())
-                qs = qs.filter(
-                    models.Q(course_id=c_id) |
-                    models.Q(course_unit__course_id=c_id) |
-                    models.Q(additional_courses__id=c_id) |
-                    models.Q(additional_course_units__course_id=c_id)
-                )
-            else:
-                c_code = str(course_param).strip()
-                qs = qs.filter(
-                    models.Q(course__code__iexact=c_code) |
-                    models.Q(course_unit__course__code__iexact=c_code) |
-                    models.Q(additional_courses__code__iexact=c_code) |
-                    models.Q(additional_course_units__course__code__iexact=c_code)
-                )
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
+        if course_param and str(course_param).strip() and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    c_id = int(item)
+                    c_q |= (
+                        models.Q(course_id=c_id) |
+                        models.Q(course_unit__course_id=c_id) |
+                        models.Q(additional_courses__id=c_id) |
+                        models.Q(additional_course_units__course_id=c_id)
+                    )
+                else:
+                    c_q |= (
+                        models.Q(course__code__iexact=item) |
+                        models.Q(course_unit__course__code__iexact=item) |
+                        models.Q(additional_courses__code__iexact=item) |
+                        models.Q(additional_course_units__course__code__iexact=item)
+                    )
+            qs = qs.filter(c_q)
 
-        faculty_param = self.request.query_params.get('faculty')
-        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip() != 'All':
-            if str(faculty_param).strip().isdigit():
-                f_id = int(faculty_param.strip())
-                qs = qs.filter(
-                    models.Q(course__faculty_id=f_id) |
-                    models.Q(course_unit__course__faculty_id=f_id) |
-                    models.Q(additional_courses__faculty_id=f_id) |
-                    models.Q(additional_course_units__course__faculty_id=f_id)
-                )
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        if faculty_param and str(faculty_param).strip() and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    f_id = int(item)
+                    f_q |= (
+                        models.Q(course__faculty_id=f_id) |
+                        models.Q(course_unit__course__faculty_id=f_id) |
+                        models.Q(additional_courses__faculty_id=f_id) |
+                        models.Q(additional_course_units__course__faculty_id=f_id)
+                    )
+                else:
+                    f_q |= (
+                        models.Q(course__faculty__code__iexact=item) |
+                        models.Q(course_unit__course__faculty__code__iexact=item) |
+                        models.Q(additional_courses__faculty__code__iexact=item) |
+                        models.Q(additional_course_units__course__faculty__code__iexact=item)
+                    )
+            qs = qs.filter(f_q)
+
+        course_unit_param = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
+        if course_unit_param and str(course_unit_param).strip() and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_clean = str(course_unit_param).strip()
+            if cu_clean.isdigit():
+                c_uid = int(cu_clean)
+                qs = qs.filter(models.Q(course_unit_id=c_uid) | models.Q(additional_course_units__id=c_uid))
             else:
-                f_code = str(faculty_param).strip()
-                qs = qs.filter(
-                    models.Q(course__faculty__code__iexact=f_code) |
-                    models.Q(course_unit__course__faculty__code__iexact=f_code) |
-                    models.Q(additional_courses__faculty__code__iexact=f_code) |
-                    models.Q(additional_course_units__course__faculty__code__iexact=f_code)
-                )
+                qs = qs.filter(models.Q(course_unit__code__iexact=cu_clean) | models.Q(course_unit__name__icontains=cu_clean) | models.Q(additional_course_units__code__iexact=cu_clean))
 
         category_param = self.request.query_params.get('category')
         if category_param and str(category_param).strip() and str(category_param).strip() != 'All':
@@ -6490,9 +6600,15 @@ class TestViewSet(viewsets.ModelViewSet):
         user = request.user
 
         if request.method == 'GET':
-            questions = test_obj.questions.all()
+            questions = list(test_obj.questions.all().order_by('id'))
             if user.role == 'student':
-                serializer = TestQuestionStudentSerializer(questions, many=True)
+                # Shuffle test questions for each student launch or attempt to have a different sequence of the same questions
+                attempt = TestAttempt.objects.filter(student=user, test=test_obj).order_by('-started_at').first()
+                seed_key = f"{attempt.id if attempt else user.id}_{user.id}_{test_obj.id}"
+                rng = random.Random(seed_key)
+                shuffled_questions = list(questions)
+                rng.shuffle(shuffled_questions)
+                serializer = TestQuestionStudentSerializer(shuffled_questions, many=True)
             else:
                 serializer = TestQuestionLecturerSerializer(questions, many=True)
             return Response(serializer.data)
@@ -6882,30 +6998,57 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif user.role == 'lecturer':
             qs = qs.filter(test__lecturer=user)
 
-        unit_id = self.request.query_params.get('course_unit')
+        unit_id = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
         lecturer_id = self.request.query_params.get('lecturer')
         test_id = self.request.query_params.get('test')
-        course_param = self.request.query_params.get('course')
-        faculty_param = self.request.query_params.get('faculty')
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        academic_year = self.request.query_params.get('academic_years') or self.request.query_params.get('academic_year')
+        status_param = self.request.query_params.get('status')
 
-        if unit_id:
-            qs = qs.filter(test__course_unit_id=unit_id)
+        if unit_id and str(unit_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            u_str = str(unit_id).strip()
+            if u_str.isdigit():
+                qs = qs.filter(test__course_unit_id=int(u_str))
+            else:
+                qs = qs.filter(models.Q(test__course_unit__code__iexact=u_str) | models.Q(test__course_unit__name__icontains=u_str))
         if lecturer_id:
             qs = qs.filter(test__lecturer_id=lecturer_id)
         if test_id:
             qs = qs.filter(test_id=test_id)
         if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            c_clean = str(course_param).strip()
-            if c_clean.isdigit():
-                qs = qs.filter(test__course_id=int(c_clean))
-            else:
-                qs = qs.filter(test__course__code__iexact=c_clean)
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    cid = int(item)
+                    c_q |= models.Q(test__course_id=cid) | models.Q(test__additional_courses__id=cid)
+                else:
+                    c_q |= models.Q(test__course__code__iexact=item) | models.Q(test__additional_courses__code__iexact=item)
+            qs = qs.filter(c_q)
         if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            f_clean = str(faculty_param).strip()
-            if f_clean.isdigit():
-                qs = qs.filter(models.Q(test__course__faculty_id=int(f_clean)) | models.Q(student__faculty_id=int(f_clean)))
-            else:
-                qs = qs.filter(models.Q(test__course__faculty__code__iexact=f_clean) | models.Q(student__faculty__code__iexact=f_clean))
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    fid = int(item)
+                    f_q |= models.Q(test__course__faculty_id=fid) | models.Q(student__faculty_id=fid)
+                else:
+                    f_q |= models.Q(test__course__faculty__code__iexact=item) | models.Q(student__faculty__code__iexact=item)
+            qs = qs.filter(f_q)
+        if academic_year and str(academic_year).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_items = [x.strip() for x in str(academic_year).split(',') if x.strip()]
+            qs = qs.filter(models.Q(test__academic_year__in=ay_items) | models.Q(student__academic_year__in=ay_items))
+        if status_param and str(status_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            st = str(status_param).strip().lower()
+            if st == 'passed':
+                qs = qs.filter(score__gte=50.0)
+            elif st == 'failed':
+                qs = qs.filter(score__lt=50.0)
+            elif st == 'completed':
+                qs = qs.filter(completed_at__isnull=False)
+            elif st == 'in_progress':
+                qs = qs.filter(completed_at__isnull=True)
 
         # Auto-finalize unsubmitted attempts where the assessment and 3-minute grace period have ended
         auto_finalize_expired_attempts(student=user if user.role == 'student' else None)
@@ -7553,7 +7696,7 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         course_units_qs = get_user_scoped_course_units(user).select_related('course', 'course__faculty').distinct()
         student_qs = User.objects.filter(role='student').filter(
             models.Q(assigned_courses__in=courses_qs) |
-            models.Q(faculty__in=assigned_facs) |
+            models.Q(course__in=courses_qs) |
             models.Q(course_applications__course__in=courses_qs, course_applications__status='approved')
         ).distinct()
     else:
@@ -8313,29 +8456,35 @@ class ReportsViewSet(viewsets.ViewSet):
             ).distinct().count()
         elif user.role == 'student':
             student_facs = Faculty.objects.filter(id=user.faculty_id) if user.faculty_id else Faculty.objects.none()
-            if user.assigned_courses.exists():
-                student_courses = user.assigned_courses.all()
-            else:
-                student_courses = Course.objects.filter(
-                    models.Q(applications__student=user, applications__status='approved') |
-                    (models.Q(faculty=user.faculty) if user.faculty else models.Q())
-                ).distinct()
+            student_courses = get_user_scoped_courses(user)
+            student_units = get_user_scoped_course_units(user)
             student_qs = User.objects.filter(id=user.id)
             lecturer_qs = User.objects.filter(
                 role='lecturer',
-                assigned_course_units__course__in=student_courses
+                assigned_course_units__in=student_units
             ).distinct()
             total_students = 1
             total_lecturers = lecturer_qs.count()
             total_faculties = student_facs.count()
             total_courses = student_courses.count()
-            total_course_units = CourseUnit.objects.filter(course__in=student_courses).count()
-            total_exams = Exam.objects.filter(course__in=student_courses, is_published=True).count()
-            approved_exams = Exam.objects.filter(course__in=student_courses, is_approved_by_dean=True).count()
-            total_tests = Test.objects.filter(course__in=student_courses, is_published=True).count()
+            total_course_units = student_units.count()
+            total_exams = Exam.objects.filter(
+                models.Q(course__in=student_courses) | models.Q(course_unit__in=student_units),
+                is_published=True, is_approved_by_dean=True
+            ).distinct().count()
+            approved_exams = total_exams
+            total_tests = Test.objects.filter(
+                models.Q(course__in=student_courses) | models.Q(course_unit__in=student_units),
+                is_published=True
+            ).distinct().count()
             published_tests = total_tests
-            total_class_timetables = ClassTimetable.objects.filter(course__in=student_courses).count()
-            total_exam_timetables = ExamTimetable.objects.filter(course__in=student_courses).count()
+            total_class_timetables = ClassTimetable.objects.filter(
+                course__in=student_courses,
+                course_unit__in=student_units
+            ).distinct().count()
+            total_exam_timetables = ExamTimetable.objects.filter(
+                models.Q(course__in=student_courses) | models.Q(course_unit__in=student_units)
+            ).distinct().count()
         else:
             student_qs = User.objects.filter(role='student')
             total_students = student_qs.count()
@@ -8637,9 +8786,23 @@ class ReportsViewSet(viewsets.ViewSet):
             res_data['total_exams_count'] = total_exams
             res_data['completed_exams_count'] = res_data.get('exams_done', 0)
             res_data['pending_exams_count'] = max(0, total_exams - res_data.get('exams_done', 0))
+            res_data['exam_completion_rate'] = round((res_data['completed_exams_count'] / total_exams * 100), 1) if total_exams > 0 else (100.0 if res_data['completed_exams_count'] > 0 else 0.0)
+
             res_data['total_tests_count'] = total_tests
             res_data['completed_tests_count'] = res_data.get('tests_done', 0)
             res_data['pending_tests_count'] = max(0, total_tests - res_data.get('tests_done', 0))
+            res_data['test_completion_rate'] = round((res_data['completed_tests_count'] / total_tests * 100), 1) if total_tests > 0 else (100.0 if res_data['completed_tests_count'] > 0 else 0.0)
+
+            overall_total = total_exams + total_tests
+            overall_done = res_data['completed_exams_count'] + res_data['completed_tests_count']
+            res_data['overall_completion_rate'] = round((overall_done / overall_total * 100), 1) if overall_total > 0 else (100.0 if overall_done > 0 else 0.0)
+
+            scores = []
+            if ex_st_agg['avg'] is not None:
+                scores.append(float(ex_st_agg['avg']))
+            if ts_st_agg['avg'] is not None:
+                scores.append(float(ts_st_agg['avg']))
+            res_data['overall_grade_performance'] = round(sum(scores) / len(scores), 1) if scores else 0.0
 
             # Pre-index student attempts by unit and course for O(1) matching
             exam_by_unit = {}
@@ -8658,13 +8821,7 @@ class ReportsViewSet(viewsets.ViewSet):
                 if a.test and a.test.course_id and a.test.course_id not in test_by_course:
                     test_by_course[a.test.course_id] = a
 
-            registered_units = CourseUnit.objects.filter(
-                models.Q(course__applications__student=user, course__applications__status='approved') |
-                models.Q(course__assigned_students=user) |
-                models.Q(course__faculty=user.faculty)
-            ).select_related('course').distinct()
-            if not registered_units.exists():
-                registered_units = CourseUnit.objects.select_related('course').all()[:10]
+            registered_units = get_user_scoped_course_units(user).select_related('course').distinct()
 
             course_reports = []
             for unit in registered_units:
@@ -8906,38 +9063,103 @@ class ClassTimetableViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return qs.none()
 
-        course_id = self.request.query_params.get('course')
+        # Institutional Policy: Only authorised users (students, lecturers, deans, admins and executives) can see and filter class timetables
+        AUTHORIZED_TIMETABLE_ROLES = [
+            'student', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary',
+            'admin', 'platform_coordinator', 'vc', 'dvc', 'registrar', 'rector'
+        ]
+        if getattr(user, 'role', None) not in AUTHORIZED_TIMETABLE_ROLES and not user.is_superuser:
+            return qs.none()
+
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
         course_code = self.request.query_params.get('course_code')
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        course_unit_param = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
+        academic_year = self.request.query_params.get('academic_year') or self.request.query_params.get('academic_years')
 
-        if course_id and str(course_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            c_clean = str(course_id).strip()
-            if c_clean.isdigit():
-                qs = qs.filter(course_id=int(c_clean))
-            else:
-                qs = qs.filter(course__code__iexact=c_clean)
-        if course_code:
-            qs = qs.filter(course__code__iexact=course_code)
-
+        # Role Scoping
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
+            student_sem = getattr(user, 'semester', 1) or 1
             student_courses = get_user_scoped_courses(user)
-            qs = qs.filter(course__in=student_courses).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
-            return qs
-
-        if user.role == 'dean':
-            dean_faculty = user.faculty or (user.managed_faculties.first() if hasattr(user, 'managed_faculties') else None)
-            if dean_faculty:
-                return qs.filter(models.Q(faculty=dean_faculty) | models.Q(course__faculty=dean_faculty)).distinct()
-        elif user.role == 'faculty_admin':
-            sec_faculty = user.faculty or (user.administered_faculties.first() if hasattr(user, 'administered_faculties') else None)
-            if sec_faculty:
-                return qs.filter(models.Q(faculty=sec_faculty) | models.Q(course__faculty=sec_faculty)).distinct()
+            qs = qs.filter(course__in=student_courses).filter(
+                models.Q(year_of_study=student_year) | models.Q(year_of_study=0)
+            ).filter(
+                models.Q(course_unit__semester=student_sem) | models.Q(course_unit__semester=0) | models.Q(course_unit__isnull=True)
+            )
+        elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            qs = qs.filter(models.Q(faculty__in=assigned_facs) | models.Q(course__faculty__in=assigned_facs)).distinct()
         elif user.role == 'lecturer':
             assigned_units = CourseUnit.objects.filter(lecturers=user)
-            assigned_courses = Course.objects.filter(units__in=assigned_units).distinct()
-            return qs.filter(models.Q(lecturer=user) | models.Q(course_unit__in=assigned_units) | models.Q(course__in=assigned_courses)).distinct()
+            assigned_courses = Course.objects.filter(models.Q(units__in=assigned_units) | models.Q(id__in=user.assigned_courses.values_list('id', flat=True))).distinct()
+            qs = qs.filter(models.Q(lecturer=user) | models.Q(course_unit__in=assigned_units) | models.Q(course__in=assigned_courses)).distinct()
 
-        return qs
+        # Multi-course filtering
+        if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    c_q |= models.Q(course_id=int(item))
+                else:
+                    c_q |= models.Q(course__code__iexact=item)
+            qs = qs.filter(c_q)
+
+        if course_code:
+            qs = qs.filter(course__code__iexact=course_code.strip())
+
+        # Multi-faculty filtering
+        if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    f_q |= models.Q(faculty_id=int(item)) | models.Q(course__faculty_id=int(item))
+                else:
+                    f_q |= models.Q(faculty__code__iexact=item) | models.Q(course__faculty__code__iexact=item)
+            qs = qs.filter(f_q)
+
+        # Course unit filtering
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_clean = str(course_unit_param).strip()
+            if cu_clean.isdigit():
+                qs = qs.filter(course_unit_id=int(cu_clean))
+            else:
+                qs = qs.filter(models.Q(course_unit__code__iexact=cu_clean) | models.Q(course_unit__name__icontains=cu_clean))
+
+        # Academic year filtering
+        if academic_year and str(academic_year).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            ay_clean = str(academic_year).strip()
+            if ',' in ay_clean:
+                ay_list = [x.strip() for x in ay_clean.split(',') if x.strip()]
+                qs = qs.filter(academic_year__in=ay_list)
+            else:
+                qs = qs.filter(academic_year__iexact=ay_clean)
+
+        # Semester filtering
+        sem_param = self.request.query_params.get('semester') or self.request.query_params.get('sem')
+        if sem_param and str(sem_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            try:
+                s_int = int(sem_param)
+                qs = qs.filter(models.Q(course_unit__semester=s_int) | models.Q(course_unit__semester=0) | models.Q(course_unit__isnull=True))
+            except (ValueError, TypeError):
+                pass
+
+        # Lecturer filtering
+        lecturer_param = self.request.query_params.get('lecturer') or self.request.query_params.get('lecturer_id')
+        if lecturer_param and str(lecturer_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            lec_clean = str(lecturer_param).strip()
+            if lec_clean.isdigit():
+                qs = qs.filter(lecturer_id=int(lec_clean))
+            else:
+                qs = qs.filter(
+                    models.Q(lecturer__username__iexact=lec_clean) |
+                    models.Q(lecturer__first_name__icontains=lec_clean) |
+                    models.Q(lecturer__last_name__icontains=lec_clean)
+                )
+
+        return qs.distinct()
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -8965,35 +9187,34 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
             return qs.none()
 
         # Institutional Policy: Only authorised users (students, lecturers, deans, admins and executives) can see exam timetables
-        AUTHORIZED_TIMETABLE_ROLES = ['student', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary', 'admin', 'platform_coordinator', 'vc', 'dvc', 'registrar']
+        AUTHORIZED_TIMETABLE_ROLES = [
+            'student', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary',
+            'admin', 'platform_coordinator', 'vc', 'dvc', 'registrar', 'academic_registrar', 'rector'
+        ]
         if getattr(user, 'role', None) not in AUTHORIZED_TIMETABLE_ROLES and not user.is_superuser:
             return qs.none()
 
-        course_id = self.request.query_params.get('course')
+        course_id = self.request.query_params.get('courses') or self.request.query_params.get('course') or self.request.query_params.get('course_id')
         course_code = self.request.query_params.get('course_code')
         faculty_param = self.request.query_params.get('faculty')
         faculties_param = self.request.query_params.get('faculties')
-        course_unit_param = self.request.query_params.get('course_unit')
+        course_unit_param = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
         academic_year = self.request.query_params.get('academic_year') or self.request.query_params.get('academic_years')
 
         if user.role == 'student':
             student_year = getattr(user, 'year_of_study', 1) or 1
+            student_sem = getattr(user, 'semester', 1) or 1
             student_courses = get_user_scoped_courses(user)
             qs = qs.filter(
                 models.Q(course__in=student_courses) |
                 models.Q(additional_courses__in=student_courses)
-            ).filter(models.Q(year_of_study=student_year) | models.Q(year_of_study=0))
-            if course_id and str(course_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-                if str(course_id).strip().isdigit():
-                    c_int = int(str(course_id).strip())
-                    qs = qs.filter(models.Q(course_id=c_int) | models.Q(additional_courses__id=c_int))
-                else:
-                    qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
-            if course_code:
-                qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
-            return qs.distinct()
-
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            ).filter(
+                models.Q(year_of_study=student_year) | models.Q(year_of_study=0)
+            ).filter(
+                models.Q(semester=student_sem) | models.Q(semester=0) |
+                models.Q(course_unit__semester=student_sem) | models.Q(course_unit__semester=0)
+            )
+        elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
             qs = qs.filter(
                 models.Q(faculty__in=assigned_facs) |
@@ -9015,16 +9236,25 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 models.Q(additional_courses__in=assigned_courses)
             ).distinct()
 
-        if course_id and str(course_id).strip() and str(course_id).strip() != 'All':
-            if str(course_id).isdigit():
-                c_int = int(course_id)
-                qs = qs.filter(models.Q(course_id=c_int) | models.Q(course_unit__course_id=c_int) | models.Q(additional_courses__id=c_int))
-            else:
-                qs = qs.filter(models.Q(course__code__iexact=str(course_id).strip()) | models.Q(course_unit__course__code__iexact=str(course_id).strip()) | models.Q(additional_courses__code__iexact=str(course_id).strip()))
+        # Multi-course filtering
+        if course_id and str(course_id).strip() and str(course_id).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_items = [x.strip() for x in str(course_id).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    c_int = int(item)
+                    c_q |= models.Q(course_id=c_int) | models.Q(course_unit__course_id=c_int) | models.Q(additional_courses__id=c_int)
+                else:
+                    c_q |= models.Q(course__code__iexact=item) | models.Q(course_unit__course__code__iexact=item) | models.Q(additional_courses__code__iexact=item)
+            qs = qs.filter(c_q)
         if course_code:
             qs = qs.filter(models.Q(course__code__iexact=course_code) | models.Q(course_unit__course__code__iexact=course_code) | models.Q(additional_courses__code__iexact=course_code))
-        if course_unit_param and str(course_unit_param).isdigit():
-            qs = qs.filter(course_unit_id=int(course_unit_param))
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_clean = str(course_unit_param).strip()
+            if cu_clean.isdigit():
+                qs = qs.filter(course_unit_id=int(cu_clean))
+            else:
+                qs = qs.filter(models.Q(course_unit__code__iexact=cu_clean) | models.Q(course_unit__name__icontains=cu_clean))
         # Multi-faculty or single faculty filtering
         target_facs = faculties_param or faculty_param
         if target_facs and str(target_facs).strip() and str(target_facs).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
@@ -9056,6 +9286,40 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(academic_year__in=ay_list)
             else:
                 qs = qs.filter(academic_year__iexact=ay_clean)
+
+        # Semester filtering
+        sem_param = self.request.query_params.get('semester') or self.request.query_params.get('sem')
+        if sem_param and str(sem_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            try:
+                s_int = int(sem_param)
+                qs = qs.filter(
+                    models.Q(semester=s_int) | models.Q(semester=0) |
+                    models.Q(course_unit__semester=s_int) | models.Q(course_unit__semester=0)
+                )
+            except (ValueError, TypeError):
+                pass
+
+        # Lecturer filtering (Authorised users filtering by lecturer)
+        lecturer_param = self.request.query_params.get('lecturer') or self.request.query_params.get('lecturer_id') or self.request.query_params.get('assigned_lecturer')
+        if lecturer_param and str(lecturer_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            lec_clean = str(lecturer_param).strip()
+            if lec_clean.isdigit():
+                lec_id = int(lec_clean)
+                qs = qs.filter(
+                    models.Q(lecturer_id=lec_id) |
+                    models.Q(invigilator_id=lec_id) |
+                    models.Q(course_unit__lecturers__id=lec_id)
+                )
+            else:
+                qs = qs.filter(
+                    models.Q(lecturer__username__iexact=lec_clean) |
+                    models.Q(lecturer__first_name__icontains=lec_clean) |
+                    models.Q(lecturer__last_name__icontains=lec_clean) |
+                    models.Q(invigilator__username__iexact=lec_clean) |
+                    models.Q(course_unit__lecturers__username__iexact=lec_clean) |
+                    models.Q(course_unit__lecturers__first_name__icontains=lec_clean) |
+                    models.Q(course_unit__lecturers__last_name__icontains=lec_clean)
+                )
 
         return qs.distinct()
 
@@ -9668,6 +9932,51 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 models.Q(exam__course__faculty__in=assigned_facs) |
                 models.Q(student__faculty__in=assigned_facs)
             ).distinct()
+
+        # Faculty filtering
+        faculty_param = self.request.query_params.get('faculties') or self.request.query_params.get('faculty')
+        if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    fid = int(item)
+                    f_q |= models.Q(test__course__faculty_id=fid) | models.Q(exam__course__faculty_id=fid) | models.Q(student__faculty_id=fid)
+                else:
+                    f_q |= models.Q(test__course__faculty__code__iexact=item) | models.Q(exam__course__faculty__code__iexact=item) | models.Q(student__faculty__code__iexact=item)
+            qs = qs.filter(f_q)
+
+        # Course filtering
+        course_param = self.request.query_params.get('courses') or self.request.query_params.get('course')
+        if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    cid = int(item)
+                    c_q |= models.Q(exam__course_id=cid) | models.Q(test__course_id=cid) | models.Q(exam__additional_courses__id=cid)
+                else:
+                    c_q |= models.Q(exam__course__code__iexact=item) | models.Q(test__course__code__iexact=item) | models.Q(exam__additional_courses__code__iexact=item)
+            qs = qs.filter(c_q)
+
+        # Course Unit filtering
+        course_unit_param = self.request.query_params.get('course_units') or self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_items = [x.strip() for x in str(course_unit_param).split(',') if x.strip()]
+            cu_q = models.Q()
+            for item in cu_items:
+                if item.isdigit():
+                    c_uid = int(item)
+                    cu_q |= models.Q(exam__course_unit_id=c_uid) | models.Q(test__course_unit_id=c_uid)
+                else:
+                    cu_q |= (
+                        models.Q(exam__course_unit__code__iexact=item) |
+                        models.Q(exam__course_unit__name__icontains=item) |
+                        models.Q(test__course_unit__code__iexact=item) |
+                        models.Q(test__course_unit__name__icontains=item)
+                    )
+            qs = qs.filter(cu_q)
+
         return qs
 
     @action(detail=False, methods=['post'])
@@ -9714,6 +10023,9 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         if not is_camera_active or tab_switches >= 3:
             log_system_event(student, "PROCTORING_FLAGGED", level="WARNING", details=f"Candidate camera inactive or high tab switches ({tab_switches}) during test/exam.")
 
+        # Periodically enforce snapshot retention window
+        cleanup_expired_proctor_snapshots()
+
         return Response(ProctorSnapshotSerializer(snapshot).data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
@@ -9753,6 +10065,7 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def live_feeds(self, request):
+        cleanup_expired_proctor_snapshots()
         latest_snapshots = []
         candidates_seen = set()
         recent_cutoff = timezone.now() - timezone.timedelta(minutes=30)
@@ -9771,34 +10084,49 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             elif atype.lower() == 'test':
                 qs = qs.filter(test__isnull=False)
 
-        # Filter by course unit
-        course_unit_param = request.query_params.get('course_unit') or request.query_params.get('unit')
-        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            c_str = str(course_unit_param).strip()
-            if c_str.isdigit():
-                c_uid = int(c_str)
-                qs = qs.filter(models.Q(exam__course_unit_id=c_uid) | models.Q(test__course_unit_id=c_uid))
-            else:
-                qs = qs.filter(
-                    models.Q(exam__course_unit__code__iexact=c_str) |
-                    models.Q(exam__course_unit__name__icontains=c_str) |
-                    models.Q(test__course_unit__code__iexact=c_str) |
-                    models.Q(test__course_unit__name__icontains=c_str)
-                )
+        # Filter by faculty
+        faculty_param = request.query_params.get('faculties') or request.query_params.get('faculty')
+        if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_items = [x.strip() for x in str(faculty_param).split(',') if x.strip()]
+            f_q = models.Q()
+            for item in f_items:
+                if item.isdigit():
+                    fid = int(item)
+                    f_q |= models.Q(test__course__faculty_id=fid) | models.Q(exam__course__faculty_id=fid) | models.Q(student__faculty_id=fid)
+                else:
+                    f_q |= models.Q(test__course__faculty__code__iexact=item) | models.Q(exam__course__faculty__code__iexact=item) | models.Q(student__faculty__code__iexact=item)
+            qs = qs.filter(f_q)
 
         # Filter by course
-        course_param = request.query_params.get('course')
+        course_param = request.query_params.get('courses') or request.query_params.get('course')
         if course_param and str(course_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
-            c_str = str(course_param).strip()
-            if c_str.isdigit():
-                cid = int(c_str)
-                qs = qs.filter(models.Q(exam__course_id=cid) | models.Q(test__course_id=cid) | models.Q(exam__additional_courses__id=cid))
-            else:
-                qs = qs.filter(
-                    models.Q(exam__course__code__iexact=c_str) |
-                    models.Q(test__course__code__iexact=c_str) |
-                    models.Q(exam__additional_courses__code__iexact=c_str)
-                )
+            c_items = [x.strip() for x in str(course_param).split(',') if x.strip()]
+            c_q = models.Q()
+            for item in c_items:
+                if item.isdigit():
+                    cid = int(item)
+                    c_q |= models.Q(exam__course_id=cid) | models.Q(test__course_id=cid) | models.Q(exam__additional_courses__id=cid)
+                else:
+                    c_q |= models.Q(exam__course__code__iexact=item) | models.Q(test__course__code__iexact=item) | models.Q(exam__additional_courses__code__iexact=item)
+            qs = qs.filter(c_q)
+
+        # Filter by course unit
+        course_unit_param = request.query_params.get('course_units') or request.query_params.get('course_unit') or request.query_params.get('unit')
+        if course_unit_param and str(course_unit_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            cu_items = [x.strip() for x in str(course_unit_param).split(',') if x.strip()]
+            cu_q = models.Q()
+            for item in cu_items:
+                if item.isdigit():
+                    c_uid = int(item)
+                    cu_q |= models.Q(exam__course_unit_id=c_uid) | models.Q(test__course_unit_id=c_uid)
+                else:
+                    cu_q |= (
+                        models.Q(exam__course_unit__code__iexact=item) |
+                        models.Q(exam__course_unit__name__icontains=item) |
+                        models.Q(test__course_unit__code__iexact=item) |
+                        models.Q(test__course_unit__name__icontains=item)
+                    )
+            qs = qs.filter(cu_q)
 
         # Search parameter
         search = request.query_params.get('search')
@@ -9918,6 +10246,20 @@ class TestQuestionViewSet(viewsets.ModelViewSet):
     serializer_class = TestQuestionLecturerSerializer
     permission_classes = [permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin]
 
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return TestQuestion.objects.none()
+        test_id = self.request.query_params.get('test') or self.request.query_params.get('test_id')
+        qs = TestQuestion.objects.all().order_by('id')
+        if test_id:
+            qs = qs.filter(test_id=test_id)
+        elif user.role == 'student':
+            return TestQuestion.objects.none()
+        elif user.role == 'lecturer':
+            qs = qs.filter(test__lecturer=user)
+        return qs.distinct()
+
     def perform_create(self, serializer):
         user = self.request.user
         test_obj = serializer.validated_data.get('test')
@@ -9942,6 +10284,25 @@ class QuestionViewSet(viewsets.ModelViewSet):
     queryset = Question.objects.all().order_by('section', 'order_index', 'id')
     serializer_class = QuestionLecturerSerializer
     permission_classes = [permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return Question.objects.none()
+        exam_id = self.request.query_params.get('exam') or self.request.query_params.get('exam_id')
+        qs = Question.objects.all().order_by('section', 'order_index', 'id')
+        if exam_id:
+            qs = qs.filter(exam_id=exam_id)
+        elif user.role == 'student':
+            return Question.objects.none()
+        elif user.role == 'lecturer':
+            assigned_courses = user.assigned_courses.values_list('id', flat=True)
+            qs = qs.filter(
+                models.Q(exam__lecturer=user) |
+                models.Q(exam__course_unit__lecturers=user) |
+                models.Q(exam__course__id__in=assigned_courses)
+            )
+        return qs.distinct()
 
     def _check_question_permission(self, user, exam_obj, action_label="modify"):
         if user.role == 'lecturer' and exam_obj:

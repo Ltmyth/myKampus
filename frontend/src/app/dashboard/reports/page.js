@@ -444,7 +444,11 @@ export default function ReportsDashboardPage() {
                 <select
                   value={isLockedFacultyRole && userLockedFacultyId ? String(userLockedFacultyId) : selectedFaculty}
                   disabled={isLockedFacultyRole && Boolean(userLockedFacultyId)}
-                  onChange={(e) => setSelectedFaculty(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedFaculty(e.target.value);
+                    setSelectedCourse('ALL');
+                    setSelectedCourseUnit('ALL');
+                  }}
                   className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 disabled:opacity-85"
                 >
                   <option value="ALL">All Assigned Faculties</option>
@@ -466,9 +470,11 @@ export default function ReportsDashboardPage() {
                 className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
               >
                 <option value="ALL">All Assigned Courses</option>
-                {coursesList.map(c => (
-                  <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
-                ))}
+                {coursesList
+                  .filter(c => selectedFaculty === 'ALL' || String(c.faculty) === String(selectedFaculty) || String(c.faculty_id) === String(selectedFaculty) || String(c.faculty?.id) === String(selectedFaculty) || c.faculty_code === selectedFaculty)
+                  .map(c => (
+                    <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
+                  ))}
               </select>
 
               {/* Course Unit Filter */}
@@ -2519,35 +2525,50 @@ export default function ReportsDashboardPage() {
             
             {/* Assessment Completion Rate */}
             <div className="green-card rounded-2xl p-6 space-y-4">
-              <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Assessment Completion Rate</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Assessment Completion Rate</h3>
+                <span className="text-xs font-black text-brand-dark bg-brand-light/10 px-2 py-0.5 rounded border border-brand-light/20">
+                  {report.overall_completion_rate ?? (
+                    (report.total_exams_count + report.total_tests_count > 0)
+                      ? Math.round(((report.exams_done + report.tests_done) / (report.total_exams_count + report.total_tests_count)) * 100)
+                      : (report.exams_done + report.tests_done > 0 ? 100 : 0)
+                  )}% Overall Completed
+                </span>
+              </div>
               
               <div className="space-y-4">
                 <div>
                   <div className="flex justify-between text-xs font-semibold mb-1">
-                    <span className="text-slate-600">Examinations Pass Rate</span>
+                    <span className="text-slate-600">Examinations Completion &amp; Pass Rate</span>
                     <span className="text-emerald-700 font-bold">
-                      {report.exams_done > 0 ? Math.round((report.exams_passed / report.exams_done) * 100) : 100}%
+                      {report.exams_done > 0 ? Math.round((report.exams_passed / report.exams_done) * 100) : 0}% Pass
+                      <span className="text-slate-400 font-normal ml-1.5">
+                        ({report.exams_done || 0} of {report.total_exams_count || report.exams_done || 0} sat)
+                      </span>
                     </span>
                   </div>
                   <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
                     <div 
                       className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-                      style={{ width: `${report.exams_done > 0 ? (report.exams_passed / report.exams_done) * 100 : 100}%` }}
+                      style={{ width: `${Math.min(report.exam_completion_rate ?? (report.total_exams_count > 0 ? (report.exams_done / report.total_exams_count) * 100 : (report.exams_done > 0 ? 100 : 0)), 100)}%` }}
                     ></div>
                   </div>
                 </div>
 
                 <div>
                   <div className="flex justify-between text-xs font-semibold mb-1">
-                    <span className="text-slate-600">Tests &amp; Quizzes Pass Rate</span>
+                    <span className="text-slate-600">Tests &amp; Quizzes Completion &amp; Pass Rate</span>
                     <span className="text-brand-dark font-bold">
-                      {report.tests_done > 0 ? Math.round((report.tests_passed / report.tests_done) * 100) : 100}%
+                      {report.tests_done > 0 ? Math.round((report.tests_passed / report.tests_done) * 100) : 0}% Pass
+                      <span className="text-slate-400 font-normal ml-1.5">
+                        ({report.tests_done || 0} of {report.total_tests_count || report.tests_done || 0} sat)
+                      </span>
                     </span>
                   </div>
                   <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
                     <div 
                       className="h-full bg-brand-light rounded-full transition-all duration-500"
-                      style={{ width: `${report.tests_done > 0 ? (report.tests_passed / report.tests_done) * 100 : 100}%` }}
+                      style={{ width: `${Math.min(report.test_completion_rate ?? (report.total_tests_count > 0 ? (report.tests_done / report.total_tests_count) * 100 : (report.tests_done > 0 ? 100 : 0)), 100)}%` }}
                     ></div>
                   </div>
                 </div>
@@ -2556,7 +2577,12 @@ export default function ReportsDashboardPage() {
 
             {/* Overall Grade Gauge */}
             <div className="green-card rounded-2xl p-6 space-y-4 flex flex-col justify-between">
-              <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Overall Academic Grade Performance</h3>
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Overall Academic Grade Performance</h3>
+                <span className="text-xs font-bold text-slate-600">
+                  {report.exams_done + report.tests_done > 0 ? `${report.exams_done + report.tests_done} Graded Assessments` : 'No Submissions Yet'}
+                </span>
+              </div>
               <div className="flex items-center space-x-6">
                 <div className="relative w-28 h-28 flex items-center justify-center">
                   <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
@@ -2569,26 +2595,30 @@ export default function ReportsDashboardPage() {
                     <path
                       className="text-brand-emerald stroke-current"
                       strokeWidth="3.5"
-                      strokeDasharray={`${Math.min(report.average_test_score || 80, 100)}, 100`}
+                      strokeDasharray={`${Math.min(report.overall_grade_performance ?? report.average_test_score ?? 0, 100)}, 100`}
                       strokeLinecap="round"
                       fill="none"
                       d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
                     />
                   </svg>
                   <span className="absolute text-xl font-extrabold text-slate-850">
-                    {report.average_test_score || 80}%
+                    {report.overall_grade_performance ?? report.average_test_score ?? 0}%
                   </span>
                 </div>
                 <div className="space-y-1.5 text-xs">
                   <div className="flex items-center space-x-2">
                     <div className="w-3 h-3 rounded-full bg-brand-emerald"></div>
-                    <span className="text-slate-600 font-medium">Average Test Grade</span>
+                    <span className="text-slate-600 font-medium">Average Grade: <strong>{report.overall_grade_performance ?? report.average_test_score ?? 0}%</strong></span>
                   </div>
                   <div className="flex items-center space-x-2">
                     <div className="w-3 h-3 rounded-full bg-emerald-500"></div>
-                    <span className="text-slate-600 font-medium">Passed Assessments</span>
+                    <span className="text-slate-600 font-medium">Passed: <strong>{(report.exams_passed || 0) + (report.tests_passed || 0)}</strong> / {(report.exams_done || 0) + (report.tests_done || 0)}</span>
                   </div>
-                  <p className="text-[11px] text-slate-400 pt-2">Keep up consistent attendance and test submissions for top honors.</p>
+                  <p className="text-[11px] text-slate-400 pt-2">
+                    {report.exams_done + report.tests_done > 0
+                      ? 'Calculated from verified exam and test attempts.'
+                      : 'Pending completed assessment submissions to calculate live grade score.'}
+                  </p>
                 </div>
               </div>
             </div>

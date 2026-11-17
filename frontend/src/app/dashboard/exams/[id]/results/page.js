@@ -267,7 +267,9 @@ export default function ExamResultsPage() {
 
         <div className="space-y-6 divide-y divide-slate-150">
           {questions.map((q, idx) => {
-            const studentAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
+            const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
+            const studentAns = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+            const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
             const correctAns = q.correct_option;
             const qType = (q.question_type || 'mcq').toLowerCase();
             const isMCQ = qType === 'mcq';
@@ -429,13 +431,49 @@ export default function ExamResultsPage() {
                   /* Non-MCQ Structured / Written / Calculation / Tabular Answer Display */
                   <div className="space-y-2.5 pt-1">
                     <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
-                      <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">
-                        Candidate Submitted Answer / Workings:
-                      </span>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">
+                          Candidate Submitted Answer / Workings:
+                        </span>
+                        {studentGraph && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-black border border-emerald-300">
+                            ✓ Graph Attached
+                          </span>
+                        )}
+                      </div>
                       <p className="text-slate-850 font-medium whitespace-pre-wrap leading-relaxed text-xs">
                         {studentAns ? (typeof studentAns === 'object' ? JSON.stringify(studentAns, null, 2) : String(studentAns)) : <span className="italic text-slate-400">(No written answer provided)</span>}
                       </p>
                     </div>
+
+                    {/* Candidate Submitted Plotted Graph */}
+                    {studentGraph && (
+                      <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] text-sky-950 font-black uppercase tracking-wider flex items-center gap-1.5">
+                            <span>📈</span>
+                            <span>Candidate Submitted Graph / Curve:</span>
+                          </span>
+                          <span className="text-[9.5px] font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
+                            Candidate Drawing
+                          </span>
+                        </div>
+                        <div
+                          className="text-center group relative cursor-pointer inline-block"
+                          onClick={() => setLightboxImage({ src: studentGraph, caption: `Candidate Submitted Graph for Question ${q.question_number || idx + 1}` })}
+                          title="Click to view full size diagram"
+                        >
+                          <img
+                            src={studentGraph}
+                            alt="Candidate Submitted Graph"
+                            className="max-h-60 mx-auto rounded-lg object-contain border border-sky-300 bg-white p-1 hover:brightness-95 transition"
+                          />
+                          <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                            🔍 Enlarge Plot
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Candidate Submitted Table (if structured table or markdown pipe schedule) */}
                     {typeof studentAns === 'object' && studentAns?.headers ? (

@@ -11,6 +11,7 @@ import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 import AlertBanner from '@/components/AlertBanner';
 import ImageLightboxModal from '@/components/ImageLightboxModal';
 import QuestionTableViewer from '@/components/QuestionTableViewer';
+import StudentCalculationPad from '@/components/StudentCalculationPad';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -167,7 +168,10 @@ export default function ExamsPage() {
 
   // Submissions Tab Filter & Pagination States (Exams)
   const [selectedExamFilter, setSelectedExamFilter] = useState('All');
+  const [selectedExamFacultySubFilter, setSelectedExamFacultySubFilter] = useState('All');
   const [selectedExamCourseSubFilter, setSelectedExamCourseSubFilter] = useState('All');
+  const [selectedExamUnitSubFilter, setSelectedExamUnitSubFilter] = useState('All');
+  const [selectedExamAcadSubFilter, setSelectedExamAcadSubFilter] = useState('All');
   const [selectedSubStatusFilter, setSelectedSubStatusFilter] = useState('All');
   const [examSubmissionSearch, setExamSubmissionSearch] = useState('');
   const [examSubPage, setExamSubPage] = useState(1);
@@ -342,8 +346,10 @@ export default function ExamsPage() {
     image_caption: '',
     formula_data: '',
     allow_student_table: false,
-    allow_student_calculation: false
+    allow_student_calculation: false,
+    allow_student_graph: false
   });
+  const [showStudioCalcHelper, setShowStudioCalcHelper] = useState(false);
 
   // Structured Questions Grading Modal State (Lecturers & Authorized Users)
   const [gradingAttempt, setGradingAttempt] = useState(null);
@@ -386,7 +392,13 @@ export default function ExamsPage() {
   const [ttFacultyFilter, setTtFacultyFilter] = useState('All');
   const [ttCourseFilter, setTtCourseFilter] = useState('All');
   const [ttAcademicYearFilter, setTtAcademicYearFilter] = useState('All');
+  const [ttLecturerFilter, setTtLecturerFilter] = useState('All');
   const [ttSearchQuery, setTtSearchQuery] = useState('');
+  const [ttViewMode, setTtViewMode] = useState('cards'); // 'cards' | 'flat'
+
+  const [proctorFacultyFilter, setProctorFacultyFilter] = useState('All');
+  const [proctorCourseFilter, setProctorCourseFilter] = useState('All');
+  const [proctorUnitFilter, setProctorUnitFilter] = useState('All');
 
   const [snapshotHistoryModalOpen, setSnapshotHistoryModalOpen] = useState(false);
   const [candidateSnapshots, setCandidateSnapshots] = useState([]);
@@ -565,15 +577,26 @@ export default function ExamsPage() {
 
   // Filter assigned courses and course units based on user role
   const assignedCourses = isLecturer
-    ? courses.filter(c =>
-        (user?.assigned_courses || []).includes(c.id) ||
-        (user?.assigned_course_codes || []).includes(c.code) ||
-        courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) ||
-        (user?.assigned_faculties || []).includes(c.faculty) ||
-        (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)))
-      )
+    ? courses.filter(c => {
+        const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+        const teachesUnit = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+        if (hasDirectAssign || teachesUnit) return true;
+        const hasAnyAssignedCourseOrUnit = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id));
+        if (!hasAnyAssignedCourseOrUnit) {
+          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)));
+        }
+        return false;
+      })
     : user?.role === 'student'
-    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+    ? courses.filter(c => {
+        const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (user?.course_id && c.id === user.course_id) || (user?.course_code && c.code === user.course_code);
+        if (hasDirectAssign) return true;
+        const hasAnyAssigned = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || user?.course_id || user?.course_code;
+        if (!hasAnyAssigned) {
+          return c.faculty === user?.faculty || c.faculty_code === user?.faculty_code;
+        }
+        return false;
+      })
     : (isDean || isFacultyAdmin || isFacultySecretary)
     ? courses.filter(c =>
         (user?.assigned_faculties || []).includes(c.faculty) ||
@@ -585,6 +608,19 @@ export default function ExamsPage() {
 
   const studentYear = user?.year_of_study || 1;
   const studentSem = user?.semester || 1;
+
+  const effectiveFacultyFilter = (['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1))
+    ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty)))
+    : selectedFacultyFilter;
+
+  const filteredCoursesDropdown = assignedCourses.filter(c => {
+    if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
+      return c.faculty_code === effectiveFacultyFilter ||
+        String(c.faculty) === String(effectiveFacultyFilter) ||
+        String(c.faculty_id) === String(effectiveFacultyFilter);
+    }
+    return true;
+  });
 
   const assignedCourseUnits = isLecturer
     ? courseUnits.filter(u =>
@@ -601,6 +637,28 @@ export default function ExamsPage() {
         (u.semester === studentSem || u.semester === 0 || !u.semester)
       )
     : courseUnits.filter(u => (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course));
+
+  const filteredUnitsDropdown = assignedCourseUnits.filter(u => {
+    if (selectedCourseFilter !== 'All') {
+      return u.course_code === selectedCourseFilter || String(u.course) === String(selectedCourseFilter);
+    }
+    if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
+      const unitCourse = courses.find(c => c.id === u.course || c.code === u.course_code);
+      if (unitCourse) {
+        return unitCourse.faculty_code === effectiveFacultyFilter || String(unitCourse.faculty) === String(effectiveFacultyFilter);
+      }
+    }
+    return true;
+  });
+
+  const filteredTtCoursesDropdown = assignedCourses.filter(c => {
+    if (ttFacultyFilter !== 'All') {
+      return c.faculty_code === ttFacultyFilter ||
+        String(c.faculty) === String(ttFacultyFilter) ||
+        String(c.faculty_id) === String(ttFacultyFilter);
+    }
+    return true;
+  });
 
   const filteredAssignedCourseUnits = assignedCourseUnits.filter(u => {
     if (!unitSearchQuery.trim()) return true;
@@ -642,7 +700,21 @@ export default function ExamsPage() {
   // Filtered Exam Submissions Logic
   const filteredExamSubmissions = (isStaff ? allAttempts : attempts).filter((att) => {
     if (selectedExamFilter !== 'All' && String(att.exam) !== String(selectedExamFilter)) return false;
+    if (selectedExamFacultySubFilter !== 'All') {
+      const attFacCode = att.faculty_code || att.student_faculty_code;
+      const attFacId = att.faculty_id;
+      if (String(attFacId) !== String(selectedExamFacultySubFilter) && attFacCode !== selectedExamFacultySubFilter) return false;
+    }
     if (selectedExamCourseSubFilter !== 'All' && String(att.exam_course_id || att.course) !== String(selectedExamCourseSubFilter) && att.exam_course_code !== selectedExamCourseSubFilter) return false;
+    if (selectedExamUnitSubFilter !== 'All') {
+      const attUnitId = att.course_unit_id || att.exam_course_unit_id;
+      const attUnitCode = att.course_unit_code || att.exam_course_unit_code;
+      if (String(attUnitId) !== String(selectedExamUnitSubFilter) && attUnitCode !== selectedExamUnitSubFilter) return false;
+    }
+    if (selectedExamAcadSubFilter !== 'All') {
+      const attAcad = att.academic_year;
+      if (attAcad && attAcad !== selectedExamAcadSubFilter) return false;
+    }
     const isPassed = (att.score || 0) >= 50.0;
     if (selectedSubStatusFilter === 'passed' && !isPassed) return false;
     if (selectedSubStatusFilter === 'failed' && isPassed) return false;
@@ -661,6 +733,65 @@ export default function ExamsPage() {
   const examSubPassedCount = filteredExamSubmissions.filter(a => (a.score || 0) >= 50.0).length;
   const examSubPassRate = examSubTotalCount > 0 ? ((examSubPassedCount / examSubTotalCount) * 100).toFixed(1) : '0.0';
   const examSubAvgScore = examSubTotalCount > 0 ? (filteredExamSubmissions.reduce((acc, a) => acc + (a.score || 0), 0) / examSubTotalCount).toFixed(1) : '0.0';
+
+  // Unique Lecturers List for Timetables Filter
+  const timetableLecturersList = useMemo(() => {
+    const map = new Map();
+    lecturers.forEach(l => {
+      const name = l.name || `${l.first_name || ''} ${l.last_name || ''}`.trim() || l.username;
+      map.set(String(l.id), { id: String(l.id), name, username: l.username });
+    });
+    examTimetables.forEach(tt => {
+      if (tt.lecturer) {
+        const id = String(tt.lecturer);
+        if (!map.has(id)) {
+          map.set(id, { id, name: tt.lecturer_name || `Lecturer #${id}`, username: tt.lecturer_name || '' });
+        }
+      }
+      (tt.assigned_lecturers_details || []).forEach(al => {
+        const id = String(al.id);
+        if (!map.has(id)) {
+          map.set(id, { id, name: al.name || al.username, username: al.username });
+        }
+      });
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [lecturers, examTimetables]);
+
+  // Filtered Exam Timetables Logic
+  const filteredExamTimetables = examTimetables.filter(tt => {
+    if (ttFacultyFilter !== 'All') {
+      const ttFac = tt.faculty_code || tt.faculty || tt.faculty_id;
+      if (String(ttFac) !== String(ttFacultyFilter) && tt.faculty_code !== ttFacultyFilter) return false;
+    }
+    if (ttCourseFilter !== 'All') {
+      const ttCourse = tt.course_code || tt.course || tt.course_id;
+      const additional = (tt.additional_courses_details || []).map(c => c.code || String(c.id));
+      if (String(ttCourse) !== String(ttCourseFilter) && tt.course_code !== ttCourseFilter && !additional.includes(ttCourseFilter)) return false;
+    }
+    if (ttAcademicYearFilter !== 'All') {
+      if (tt.academic_year && tt.academic_year !== ttAcademicYearFilter) return false;
+    }
+    if (ttLecturerFilter !== 'All') {
+      const lecId = String(ttLecturerFilter);
+      const isDirectLec = String(tt.lecturer) === lecId || String(tt.invigilator) === lecId;
+      const isAssigned = (tt.assigned_lecturers_details || []).some(l => String(l.id) === lecId || l.username === ttLecturerFilter || l.name === ttLecturerFilter);
+      const isLecName = tt.lecturer_name && tt.lecturer_name.toLowerCase().includes(String(ttLecturerFilter).toLowerCase());
+      if (!isDirectLec && !isAssigned && !isLecName) return false;
+    }
+    if (ttSearchQuery) {
+      const q = ttSearchQuery.toLowerCase();
+      const title = (tt.title || '').toLowerCase();
+      const venue = (tt.venue || '').toLowerCase();
+      const cName = (tt.course_name || '').toLowerCase();
+      const cCode = (tt.course_code || '').toLowerCase();
+      const uName = (tt.course_unit_name || '').toLowerCase();
+      const lec = (tt.lecturer_name || '').toLowerCase();
+      const assignedNames = (tt.assigned_lecturers_details || []).map(l => (l.name || '').toLowerCase()).join(' ');
+      if (!title.includes(q) && !venue.includes(q) && !cName.includes(q) && !cCode.includes(q) && !uName.includes(q) && !lec.includes(q) && !assignedNames.includes(q)) return false;
+    }
+    return true;
+  });
 
   const applyTimetableSlotToExamForm = (tt) => {
     if (!tt) return;
@@ -741,12 +872,21 @@ export default function ExamsPage() {
     }
   };
 
-  const fetchLiveProctorFeeds = async (type = proctorFilterType, search = proctorSearch) => {
+  const fetchLiveProctorFeeds = async (
+    type = proctorFilterType,
+    search = proctorSearch,
+    faculty = proctorFacultyFilter,
+    course = proctorCourseFilter,
+    unit = proctorUnitFilter
+  ) => {
     setLoadingProctorFeeds(true);
     try {
       const params = new URLSearchParams();
       if (type && type !== 'ALL') params.append('type', type.toLowerCase());
       if (search && search.trim()) params.append('search', search.trim());
+      if (faculty && faculty !== 'All') params.append('faculty', faculty);
+      if (course && course !== 'All') params.append('course', course);
+      if (unit && unit !== 'All') params.append('course_unit', unit);
       const query = params.toString() ? `?${params.toString()}` : '';
       const res = await api.get(`/proctoring-monitor/live_feeds/${query}`);
       setLiveProctorFeeds(res || []);
@@ -948,7 +1088,8 @@ export default function ExamsPage() {
       image_caption: questionObj.image_caption || '',
       formula_data: questionObj.formula_data || '',
       allow_student_table: Boolean(questionObj.allow_student_table),
-      allow_student_calculation: Boolean(questionObj.allow_student_calculation)
+      allow_student_calculation: Boolean(questionObj.allow_student_calculation),
+      allow_student_graph: Boolean(questionObj.allow_student_graph)
     });
   };
 
@@ -1129,9 +1270,11 @@ export default function ExamsPage() {
       image_caption: '',
       formula_data: '',
       allow_student_table: false,
-      allow_student_calculation: false
+      allow_student_calculation: false,
+      allow_student_graph: false
     });
     setTablePasteText('');
+    setShowStudioCalcHelper(false);
   };
 
   const handlePreviewExamScorecard = async (examItem) => {
@@ -1268,7 +1411,8 @@ export default function ExamsPage() {
       image_caption: (examQEditForm.image_caption || '').trim(),
       formula_data: (examQEditForm.formula_data || '').trim(),
       allow_student_table: Boolean(examQEditForm.allow_student_table || qType === 'tabular'),
-      allow_student_calculation: Boolean(examQEditForm.allow_student_calculation || qType === 'calculation')
+      allow_student_calculation: Boolean(examQEditForm.allow_student_calculation || qType === 'calculation'),
+      allow_student_graph: Boolean(examQEditForm.allow_student_graph || qType === 'graph')
     };
 
     try {
@@ -1989,6 +2133,38 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
           (e.additional_course_unit_details && e.additional_course_unit_details.some(ud => assignedIds.includes(ud.course_id) || assignedCodes.includes(ud.course_code)));
         if (!matchesPrimaryOrExtra) return false;
       }
+      // Respective semester check
+      const sem = e.semester ?? e.course_unit_semester;
+      if (sem && sem !== 0 && studentSem && sem !== studentSem) {
+        return false;
+      }
+      // Year of study check
+      const yr = e.year_of_study ?? e.course_unit_year_of_study;
+      if (yr && yr !== 0 && studentYear && yr !== studentYear) {
+        return false;
+      }
+      // Academic year check
+      if (user?.academic_year && e.academic_year && e.academic_year !== 'All' && e.academic_year.toLowerCase() !== user.academic_year.toLowerCase()) {
+        return false;
+      }
+    }
+
+    if (isLecturer) {
+      const assignedIds = user?.assigned_courses || [];
+      const assignedCodes = user?.assigned_course_codes || [];
+      const isAuthor = e.lecturer === user?.id || e.lecturer_name === user?.username;
+      const isAssigned = (assignedIds.length > 0 || assignedCodes.length > 0) && (
+        assignedIds.includes(e.course) ||
+        assignedCodes.includes(e.course_code) ||
+        (e.additional_courses && e.additional_courses.some(id => assignedIds.includes(id))) ||
+        (e.additional_course_details && e.additional_course_details.some(cd => assignedIds.includes(cd.id) || assignedCodes.includes(cd.code))) ||
+        courseUnits.some(u => (u.id === e.course_unit || (e.additional_course_units && e.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)))
+      );
+      if (!isAuthor && !isAssigned) {
+        if (assignedIds.length > 0 || assignedCodes.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+          return false;
+        }
+      }
     }
     if (selectedFacultyFilter !== 'All') {
       if (fCode !== selectedFacultyFilter) return false;
@@ -2225,60 +2401,141 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
         />
       )}
 
-      {/* Navigation Tabs & Faculty Filter Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-3">
-        <div className="flex space-x-4">
+      {/* Navigation Tabs Bar */}
+      <div className="flex items-center space-x-2 sm:space-x-4 overflow-x-auto border-b border-slate-200 pb-0">
+        <button
+          type="button"
+          onClick={() => setActiveTab('exams')}
+          className={`pb-3 text-xs sm:text-sm font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+            activeTab === 'exams'
+              ? 'border-brand-light text-brand-dark'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <span>📝 Examination Papers</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+            activeTab === 'exams' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+          }`}>
+            {examsFiltered.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('timetables')}
+          className={`pb-3 text-xs sm:text-sm font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+            activeTab === 'timetables'
+              ? 'border-brand-light text-brand-dark'
+              : 'border-transparent text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <span>📅 Academic Registrar Exam Timetable</span>
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+            activeTab === 'timetables' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+          }`}>
+            {filteredExamTimetables.length}
+          </span>
+        </button>
+        {isStaff && (
           <button
-            onClick={() => setActiveTab('exams')}
-            className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'exams' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+            type="button"
+            onClick={() => setActiveTab('proctoring')}
+            className={`pb-3 text-xs sm:text-sm font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+              activeTab === 'proctoring'
+                ? 'border-brand-light text-brand-dark'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
           >
-            📝 Examination Papers ({exams.length})
+            <span>🎥 Live Proctoring Monitor</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+              activeTab === 'proctoring' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+            }`}>
+              {liveProctorFeeds.length}
+            </span>
           </button>
+        )}
+        {isStaff && (
           <button
-            onClick={() => setActiveTab('timetables')}
-            className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'timetables' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
+            type="button"
+            onClick={() => setActiveTab('submissions')}
+            className={`pb-3 text-xs sm:text-sm font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+              activeTab === 'submissions'
+                ? 'border-brand-light text-brand-dark'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
           >
-            📅 Academic Registrar Exam Timetable ({examTimetables.length})
+            <span>📊 Exam Submissions</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+              activeTab === 'submissions' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+            }`}>
+              {allAttempts.length}
+            </span>
           </button>
-          {isStaff && (
-            <button
-              onClick={() => setActiveTab('proctoring')}
-              className={`pb-3 text-xs font-bold border-b-2 transition-all cursor-pointer ${activeTab === 'proctoring' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
-            >
-              🎥 Live Proctoring Monitor ({liveProctorFeeds.length})
-            </button>
-          )}
-          {isStaff && (
-            <button
-              onClick={() => setActiveTab('submissions')}
-              className={`pb-3 text-xs font-bold border-b-2 transition-all ${activeTab === 'submissions' ? 'border-brand-light text-brand-dark' : 'border-transparent text-slate-400 hover:text-slate-600'}`}
-            >
-              📊 Exam Submissions ({allAttempts.length})
-            </button>
-          )}
-        </div>
+        )}
+      </div>
 
-        {/* Exam Filters Toolbar (Available for both Staff & Students) */}
-        {activeTab === 'exams' && (
-          <div className="flex flex-wrap items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-emerald-200/80 shadow-sm">
-            {/* Search */}
-            <div className="flex items-center space-x-1.5">
+      {/* Exam Filters Toolbar (Placed Below Tabs to Prevent Squeezed Buttons) */}
+      {activeTab === 'exams' && (
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Search Input */}
+            <div className="flex items-center space-x-2 flex-1 min-w-[240px] max-w-md">
+              <span className="text-slate-400 text-sm">🔍</span>
               <input
                 type="text"
                 placeholder="Search exams, courses, lecturers..."
                 value={examSearchQuery}
                 onChange={(e) => setExamSearchQuery(e.target.value)}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light w-44"
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand-light w-full font-medium"
               />
+              {examSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setExamSearchQuery('')}
+                  className="text-slate-400 hover:text-slate-600 font-bold text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
             </div>
 
+            {/* View Mode Toggle & Counter */}
+            <div className="flex items-center gap-3">
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setExamViewMode('flat')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  📋 Flat Table
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExamViewMode('grouped')}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${examViewMode === 'grouped' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  🏢 Grouped by Faculty &amp; Course
+                </button>
+              </div>
+
+              <span className="text-xs text-slate-400 font-medium whitespace-nowrap">
+                Showing <strong className="text-slate-700">{examsFiltered.length}</strong> of {exams.length} exams
+              </span>
+            </div>
+          </div>
+
+          {/* Sub-Filters: Faculty, Course, Course Unit, Semester, Year, Status, Date, Timetabling, Approval */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
             {isStaff && (
               <div className="flex items-center space-x-1.5">
                 <span className="text-[11px] font-extrabold text-slate-500 uppercase">Faculty:</span>
                 <select
-                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
-                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty)}
-                  onChange={(e) => setSelectedFacultyFilter(e.target.value)}
+                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
+                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1)}
+                  onChange={(e) => {
+                    setSelectedFacultyFilter(e.target.value);
+                    setSelectedCourseFilter('All');
+                    setSelectedCourseUnitFilter('All');
+                  }}
                   className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light disabled:opacity-85"
                 >
                   <option value="All">All Faculties ({activeFacultiesList.length})</option>
@@ -2286,11 +2543,73 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     <option key={f.id} value={f.code}>[{f.code}] {f.name}</option>
                   ))}
                 </select>
-                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && (
+                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) && (
                   <span className="text-[10px] text-amber-700 font-bold">🔒 Locked to Faculty</span>
                 )}
               </div>
             )}
+
+            {/* Course Filter */}
+            <div className="flex items-center space-x-1.5">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Course:</span>
+              <select
+                value={selectedCourseFilter}
+                onChange={(e) => {
+                  setSelectedCourseFilter(e.target.value);
+                  setSelectedCourseUnitFilter('All');
+                }}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light max-w-xs"
+              >
+                <option value="All">All Courses ({filteredCoursesDropdown.length})</option>
+                {filteredCoursesDropdown.map(c => (
+                  <option key={c.id} value={c.code}>[{c.code}] {c.name}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Course Unit Filter */}
+            <div className="flex items-center space-x-1.5">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Unit:</span>
+              <select
+                value={selectedCourseUnitFilter}
+                onChange={(e) => setSelectedCourseUnitFilter(e.target.value)}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light max-w-xs"
+              >
+                <option value="All">All Units ({filteredUnitsDropdown.length})</option>
+                {filteredUnitsDropdown.map(u => (
+                  <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
+                ))}
+              </select>
+            </div>
+
+            {/* Academic Year Filter */}
+            <div className="flex items-center space-x-1.5">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Year:</span>
+              <select
+                value={selectedAcademicYearFilter}
+                onChange={(e) => setSelectedAcademicYearFilter(e.target.value)}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
+              >
+                <option value="All">All Years</option>
+                <option value="2026/2027">2026/2027</option>
+                <option value="2025/2026">2025/2026</option>
+                <option value="2024/2025">2024/2025</option>
+              </select>
+            </div>
+
+            {/* Semester Filter */}
+            <div className="flex items-center space-x-1.5">
+              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Sem:</span>
+              <select
+                value={selectedSemesterFilter}
+                onChange={(e) => setSelectedSemesterFilter(e.target.value)}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
+              >
+                <option value="All">All Semesters</option>
+                <option value="1">Semester 1</option>
+                <option value="2">Semester 2</option>
+              </select>
+            </div>
 
             {/* Exam Status Filter */}
             <div className="flex items-center space-x-1.5">
@@ -2304,62 +2623,6 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 <option value="In Progress">🟢 In Progress</option>
                 <option value="Scheduled">⏳ Scheduled</option>
                 <option value="Ended">🔴 Ended</option>
-              </select>
-            </div>
-
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Course:</span>
-              <select
-                value={selectedCourseFilter}
-                onChange={(e) => setSelectedCourseFilter(e.target.value)}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
-              >
-                <option value="All">All Courses ({assignedCourses.length})</option>
-                {assignedCourses.map(c => (
-                  <option key={c.id} value={c.code}>[{c.code}] {c.name}</option>
-                ))}
-              </select>
-            </div>
-
-            {/* Course Unit Filter */}
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Unit:</span>
-              <select
-                value={selectedCourseUnitFilter}
-                onChange={(e) => setSelectedCourseUnitFilter(e.target.value)}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
-              >
-                <option value="All">All Units ({assignedCourseUnits.length})</option>
-                {assignedCourseUnits.map(u => (
-                  <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Semester:</span>
-              <select
-                value={selectedSemesterFilter}
-                onChange={(e) => setSelectedSemesterFilter(e.target.value)}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
-              >
-                <option value="All">All Semesters</option>
-                <option value="1">Semester 1</option>
-                <option value="2">Semester 2</option>
-              </select>
-            </div>
-
-            <div className="flex items-center space-x-1.5">
-              <span className="text-[11px] font-extrabold text-slate-500 uppercase">Year:</span>
-              <select
-                value={selectedAcademicYearFilter}
-                onChange={(e) => setSelectedAcademicYearFilter(e.target.value)}
-                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
-              >
-                <option value="All">All Years</option>
-                <option value="2026/2027">2026/2027</option>
-                <option value="2025/2026">2025/2026</option>
-                <option value="2024/2025">2024/2025</option>
               </select>
             </div>
 
@@ -2417,9 +2680,33 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 </select>
               </div>
             )}
+
+            {/* Reset Filters Button */}
+            {(examSearchQuery || selectedFacultyFilter !== 'All' || selectedCourseFilter !== 'All' || selectedCourseUnitFilter !== 'All' || selectedSemesterFilter !== 'All' || selectedAcademicYearFilter !== 'All' || selectedExamStatusFilter !== 'All' || selectedDateFilter || selectedTimetablingFilter !== 'All' || selectedApprovalFilter !== 'All') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setExamSearchQuery('');
+                  if (!(['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty))) {
+                    setSelectedFacultyFilter('All');
+                  }
+                  setSelectedCourseFilter('All');
+                  setSelectedCourseUnitFilter('All');
+                  setSelectedSemesterFilter('All');
+                  setSelectedAcademicYearFilter('All');
+                  setSelectedExamStatusFilter('All');
+                  setSelectedDateFilter('');
+                  setSelectedTimetablingFilter('All');
+                  setSelectedApprovalFilter('All');
+                }}
+                className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg text-xs font-bold border border-red-200 cursor-pointer transition-all ml-auto"
+              >
+                ✕ Reset All Filters
+              </button>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* TAB 1: EXAM PAPERS & MANAGEMENT */}
       {activeTab === 'exams' && (
@@ -2486,12 +2773,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 )}
 
                 {(() => {
-                  const studentFacCode = user?.faculty_code;
-                  const studentExams = exams.filter(e => {
-                    if (!studentFacCode) return true;
-                    const fCode = e.faculty_code || (courses.find(c => c.id === e.course)?.faculty_code);
-                    return !fCode || fCode === studentFacCode;
-                  });
+                  const studentExams = examsFiltered;
                   const studentTotalPages = Math.max(1, Math.ceil(studentExams.length / EXAMS_PER_PAGE));
                   const studentSafePage = Math.min(examCatalogPage, studentTotalPages);
                   const paginatedStudentExams = studentExams.slice((studentSafePage - 1) * EXAMS_PER_PAGE, studentSafePage * EXAMS_PER_PAGE);
@@ -4144,122 +4426,412 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {examTimetables.map((tt) => {
-              const isMySlot = isAdmin || (isLecturer && (
-                tt.lecturer === user?.id ||
-                tt.invigilator === user?.id ||
-                (tt.assigned_lecturers_details || []).some(l => l.id === user?.id)
-              ));
-              const linkedExam = exams.find(e => e.id === tt.linked_exam_id) ||
-                exams.find(e => tt.course_unit && e.course_unit === tt.course_unit && e.academic_year === (tt.academic_year || '2026/2027'));
+          {/* Academic Registrar Exam Timetable Filters Toolbar */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Search Input */}
+              <div className="flex items-center space-x-2 flex-1 min-w-[240px] max-w-md">
+                <span className="text-slate-400 text-sm">🔍</span>
+                <input
+                  type="text"
+                  placeholder="Search timetable slots, courses, venues, lecturers..."
+                  value={ttSearchQuery}
+                  onChange={(e) => setTtSearchQuery(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-2 focus:outline-none focus:ring-1 focus:ring-brand-light w-full font-medium"
+                />
+                {ttSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setTtSearchQuery('')}
+                    className="text-slate-400 hover:text-slate-600 font-bold text-xs cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
 
-              return (
-                <div key={tt.id} className="green-card rounded-2xl p-6 flex flex-col justify-between space-y-3">
-                  <div className="space-y-2">
-                    <div className="flex justify-between items-start gap-2">
-                      <span className="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
-                        📅 {tt.exam_date}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
-                          Yr {tt.year_of_study || 1} · Sem {tt.semester || 1}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-bold">{tt.faculty_code}</span>
-                      </div>
-                    </div>
-
-                    <h4 className="font-bold text-slate-850 text-base leading-tight">{tt.title}</h4>
-                    {tt.course_unit_name && (
-                      <p className="text-xs font-extrabold text-brand-dark">
-                        Course Unit: [{tt.course_unit_code}] {tt.course_unit_name}
-                      </p>
-                    )}
-                    <p className="text-xs text-slate-500">Course Program: <span className="font-bold text-slate-800">[{tt.course_code}] {tt.course_name}</span></p>
-                    {tt.additional_courses_details && tt.additional_courses_details.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                        <span className="text-[10px] text-indigo-900 font-extrabold uppercase">Shared with:</span>
-                        {tt.additional_courses_details.map(ac => (
-                          <span key={ac.id} className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
-                            [{ac.code}] {ac.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="pt-2 text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
-                      <p>⏰ Time: <strong className="text-slate-800">{String(tt.start_time || '').slice(0, 5)} - {String(tt.end_time || '').slice(0, 5)}</strong> <span className="text-[10px] text-slate-500">({tt.duration_minutes || 180} mins · {tt.academic_year || '2026/2027'})</span></p>
-                      <p>📍 Exam Hall / Venue: <strong className="text-slate-800">{tt.venue}</strong></p>
-                      <div className="pt-1 border-t border-slate-200/70">
-                        <span className="text-[10px] uppercase font-extrabold text-emerald-800 block mb-1">👨‍🏫 Assigned / Timetabled Lecturer(s):</span>
-                        {(tt.assigned_lecturers_details && tt.assigned_lecturers_details.length > 0) ? (
-                          <div className="flex flex-wrap gap-1">
-                            {tt.assigned_lecturers_details.map((l) => (
-                              <span key={l.id} className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10.5px] font-bold">
-                                {l.name} (@{l.username})
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          <strong className="text-slate-800">{tt.lecturer_name || tt.invigilator_name || 'Assigned Lecturer'}</strong>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                    {isMySlot && !isExecutiveReadOnly && (
-                      linkedExam ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedExam(linkedExam);
-                            handlePreviewExamScorecard(linkedExam);
-                          }}
-                          className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
-                        >
-                          ✏️ Edit Question Paper ({linkedExam.questions_count || 0} Qs)
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            applyTimetableSlotToExamForm(tt);
-                            setActiveTab('exams');
-                            setTimeout(() => {
-                              const el = document.getElementById('create-exam-studio-form');
-                              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                            }, 100);
-                          }}
-                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
-                        >
-                          ➕ Create Exam from Slot
-                        </button>
-                      )
-                    )}
-                    {canCreateTimetable && !isExecutiveReadOnly && (
-                      <div className="flex items-center gap-1.5 ml-auto">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditTimetable(tt)}
-                          className="px-2.5 py-1 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-bold rounded-lg cursor-pointer"
-                        >
-                          ✏️ Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteExamTimetable(tt.id)}
-                          className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    )}
-                  </div>
+              {/* View Mode Switcher and Result Count */}
+              <div className="flex items-center gap-3">
+                <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setTtViewMode('cards')}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${ttViewMode === 'cards' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    🃏 Cards
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTtViewMode('flat')}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${ttViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    📋 Flat Table
+                  </button>
                 </div>
-              );
-            })}
+
+                <span className="text-xs text-slate-400 font-medium whitespace-nowrap">
+                  Showing <strong className="text-slate-700">{filteredExamTimetables.length}</strong> of {examTimetables.length} slots
+                </span>
+              </div>
+            </div>
+
+            {/* Filter Dropdowns: Academic Year, Faculty, Course, Lecturer */}
+            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+              {/* Academic Year Filter */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-[11px] font-extrabold text-slate-500 uppercase">Year:</span>
+                <select
+                  value={ttAcademicYearFilter}
+                  onChange={(e) => setTtAcademicYearFilter(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="All">All Academic Years</option>
+                  <option value="2026/2027">2026/2027</option>
+                  <option value="2025/2026">2025/2026</option>
+                  <option value="2024/2025">2024/2025</option>
+                </select>
+              </div>
+
+              {/* Faculty Filter */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-[11px] font-extrabold text-slate-500 uppercase">Faculty:</span>
+                <select
+                  value={ttFacultyFilter}
+                  onChange={(e) => {
+                    setTtFacultyFilter(e.target.value);
+                    setTtCourseFilter('All');
+                  }}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="All">All Faculties ({activeFacultiesList.length})</option>
+                  {activeFacultiesList.map(f => (
+                    <option key={f.id} value={f.code || f.id}>[{f.code}] {f.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Course Filter */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-[11px] font-extrabold text-slate-500 uppercase">Course:</span>
+                <select
+                  value={ttCourseFilter}
+                  onChange={(e) => setTtCourseFilter(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light max-w-xs"
+                >
+                  <option value="All">All Courses ({filteredTtCoursesDropdown.length})</option>
+                  {filteredTtCoursesDropdown.map(c => (
+                    <option key={c.id} value={c.code || c.id}>[{c.code}] {c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Lecturer Filter */}
+              <div className="flex items-center space-x-1.5">
+                <span className="text-[11px] font-extrabold text-slate-500 uppercase">Lecturer:</span>
+                <select
+                  value={ttLecturerFilter}
+                  onChange={(e) => setTtLecturerFilter(e.target.value)}
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light max-w-xs"
+                >
+                  <option value="All">All Lecturers ({timetableLecturersList.length})</option>
+                  {timetableLecturersList.map(l => (
+                    <option key={l.id} value={l.id}>{l.name} (@{l.username})</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Reset Filters Button */}
+              {(ttSearchQuery || ttFacultyFilter !== 'All' || ttCourseFilter !== 'All' || ttAcademicYearFilter !== 'All' || ttLecturerFilter !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTtSearchQuery('');
+                    setTtFacultyFilter('All');
+                    setTtCourseFilter('All');
+                    setTtAcademicYearFilter('All');
+                    setTtLecturerFilter('All');
+                  }}
+                  className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 rounded-lg text-xs font-bold border border-red-200 cursor-pointer transition-all ml-auto"
+                >
+                  ✕ Reset All Filters
+                </button>
+              )}
+            </div>
           </div>
+
+          {filteredExamTimetables.length === 0 ? (
+            <div className="bg-white rounded-2xl p-12 text-center border border-slate-200 space-y-3">
+              <span className="text-3xl block">📅</span>
+              <h4 className="font-bold text-slate-850 text-sm">No Timetable Slots Found</h4>
+              <p className="text-slate-400 text-xs font-medium max-w-md mx-auto">
+                No exam timetable slots match the selected academic year, faculty, course, lecturer, or search query.
+              </p>
+              {(ttSearchQuery || ttFacultyFilter !== 'All' || ttCourseFilter !== 'All' || ttAcademicYearFilter !== 'All' || ttLecturerFilter !== 'All') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTtSearchQuery('');
+                    setTtFacultyFilter('All');
+                    setTtCourseFilter('All');
+                    setTtAcademicYearFilter('All');
+                    setTtLecturerFilter('All');
+                  }}
+                  className="px-3.5 py-1.5 bg-brand-light text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  Reset Timetable Filters
+                </button>
+              )}
+            </div>
+          ) : ttViewMode === 'flat' ? (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto custom-scrollbar">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-500 uppercase font-semibold">
+                      <th className="px-4 py-3">Exam Date &amp; Time</th>
+                      <th className="px-3 py-3">Faculty &amp; Year</th>
+                      <th className="px-4 py-3">Exam Title &amp; Course Program</th>
+                      <th className="px-3 py-3">Course Unit</th>
+                      <th className="px-3 py-3">Venue / Hall</th>
+                      <th className="px-3 py-3">Assigned Lecturer(s)</th>
+                      <th className="px-4 py-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-slate-700">
+                    {filteredExamTimetables.map((tt) => {
+                      const isMySlot = isAdmin || (isLecturer && (
+                        tt.lecturer === user?.id ||
+                        tt.invigilator === user?.id ||
+                        (tt.assigned_lecturers_details || []).some(l => l.id === user?.id)
+                      ));
+                      const linkedExam = exams.find(e => e.id === tt.linked_exam_id) ||
+                        exams.find(e => tt.course_unit && e.course_unit === tt.course_unit && e.academic_year === (tt.academic_year || '2026/2027'));
+                      const assignedLecs = tt.assigned_lecturers_details || [];
+
+                      return (
+                        <tr key={tt.id} className="hover:bg-slate-50 transition-all">
+                          <td className="px-4 py-3">
+                            <span className="font-bold text-slate-900 block">📅 {tt.exam_date}</span>
+                            <span className="text-[11px] text-slate-500 font-medium">⏰ {String(tt.start_time || '').slice(0, 5)} - {String(tt.end_time || '').slice(0, 5)} ({tt.duration_minutes || 180}m)</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 inline-block mb-0.5">
+                              {tt.faculty_code || 'CIU'} · {tt.academic_year || '2026/2027'}
+                            </span>
+                            <span className="block text-[10px] text-slate-500 font-medium">
+                              Yr {tt.year_of_study || 1} · Sem {tt.semester || 1}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-extrabold text-slate-900 block">{tt.title}</span>
+                            <span className="text-xs font-semibold text-brand-dark block">[{tt.course_code}] {tt.course_name}</span>
+                            {tt.additional_courses_details && tt.additional_courses_details.length > 0 && (
+                              <span className="text-[10px] text-indigo-700 font-semibold block pt-0.5">
+                                Shared: {tt.additional_courses_details.map(ac => ac.code).join(', ')}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            {tt.course_unit_name ? (
+                              <span className="text-xs font-semibold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 inline-block">
+                                [{tt.course_unit_code}] {tt.course_unit_name}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 italic">Core Program</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3">
+                            <span className="font-bold text-slate-800 block">📍 {tt.venue}</span>
+                          </td>
+                          <td className="px-3 py-3">
+                            {assignedLecs.length > 0 ? (
+                              <div className="flex flex-wrap gap-1 max-w-[200px]">
+                                {assignedLecs.map((l) => (
+                                  <span key={l.id} className="px-1.5 py-0.5 bg-emerald-100 text-emerald-900 rounded text-[10px] font-bold border border-emerald-300">
+                                    {l.name}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-slate-600 font-medium text-xs">{tt.lecturer_name || tt.invigilator_name || 'Assigned Lecturer'}</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {isMySlot && !isExecutiveReadOnly && (
+                                linkedExam ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedExam(linkedExam);
+                                      handlePreviewExamScorecard(linkedExam);
+                                    }}
+                                    className="px-2 py-1 bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                                  >
+                                    ✏️ Edit Paper
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      applyTimetableSlotToExamForm(tt);
+                                      setActiveTab('exams');
+                                      setTimeout(() => {
+                                        const el = document.getElementById('create-exam-studio-form');
+                                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                      }, 100);
+                                    }}
+                                    className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                                  >
+                                    ➕ Create Exam
+                                  </button>
+                                )
+                              )}
+                              {canCreateTimetable && !isExecutiveReadOnly && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditTimetable(tt)}
+                                    className="px-2 py-1 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-bold rounded-lg cursor-pointer"
+                                  >
+                                    ✏️ Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteExamTimetable(tt.id)}
+                                    className="px-2 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {filteredExamTimetables.map((tt) => {
+                const isMySlot = isAdmin || (isLecturer && (
+                  tt.lecturer === user?.id ||
+                  tt.invigilator === user?.id ||
+                  (tt.assigned_lecturers_details || []).some(l => l.id === user?.id)
+                ));
+                const linkedExam = exams.find(e => e.id === tt.linked_exam_id) ||
+                  exams.find(e => tt.course_unit && e.course_unit === tt.course_unit && e.academic_year === (tt.academic_year || '2026/2027'));
+
+                return (
+                  <div key={tt.id} className="green-card rounded-2xl p-6 flex flex-col justify-between space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex justify-between items-start gap-2">
+                        <span className="px-2.5 py-0.5 rounded text-[10px] font-extrabold uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          📅 {tt.exam_date}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200">
+                            Yr {tt.year_of_study || 1} · Sem {tt.semester || 1}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-bold">{tt.faculty_code}</span>
+                        </div>
+                      </div>
+
+                      <h4 className="font-bold text-slate-850 text-base leading-tight">{tt.title}</h4>
+                      {tt.course_unit_name && (
+                        <p className="text-xs font-extrabold text-brand-dark">
+                          Course Unit: [{tt.course_unit_code}] {tt.course_unit_name}
+                        </p>
+                      )}
+                      <p className="text-xs text-slate-500">Course Program: <span className="font-bold text-slate-800">[{tt.course_code}] {tt.course_name}</span></p>
+                      {tt.additional_courses_details && tt.additional_courses_details.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span className="text-[10px] text-indigo-900 font-extrabold uppercase">Shared with:</span>
+                          {tt.additional_courses_details.map(ac => (
+                            <span key={ac.id} className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              [{ac.code}] {ac.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="pt-2 text-xs space-y-1.5 bg-slate-50 p-3 rounded-xl border border-slate-100 font-medium">
+                        <p>⏰ Time: <strong className="text-slate-800">{String(tt.start_time || '').slice(0, 5)} - {String(tt.end_time || '').slice(0, 5)}</strong> <span className="text-[10px] text-slate-500">({tt.duration_minutes || 180} mins · {tt.academic_year || '2026/2027'})</span></p>
+                        <p>📍 Exam Hall / Venue: <strong className="text-slate-800">{tt.venue}</strong></p>
+                        <div className="pt-1 border-t border-slate-200/70">
+                          <span className="text-[10px] uppercase font-extrabold text-emerald-800 block mb-1">👨‍🏫 Assigned / Timetabled Lecturer(s):</span>
+                          {(tt.assigned_lecturers_details && tt.assigned_lecturers_details.length > 0) ? (
+                            <div className="flex flex-wrap gap-1">
+                              {tt.assigned_lecturers_details.map((l) => (
+                                <span key={l.id} className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10.5px] font-bold">
+                                  {l.name} (@{l.username})
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <strong className="text-slate-800">{tt.lecturer_name || tt.invigilator_name || 'Assigned Lecturer'}</strong>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      {isMySlot && !isExecutiveReadOnly && (
+                        linkedExam ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedExam(linkedExam);
+                              handlePreviewExamScorecard(linkedExam);
+                            }}
+                            className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
+                          >
+                            ✏️ Edit Question Paper ({linkedExam.questions_count || 0} Qs)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyTimetableSlotToExamForm(tt);
+                              setActiveTab('exams');
+                              setTimeout(() => {
+                                const el = document.getElementById('create-exam-studio-form');
+                                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              }, 100);
+                            }}
+                            className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
+                          >
+                            ➕ Create Exam from Slot
+                          </button>
+                        )
+                      )}
+                      {canCreateTimetable && !isExecutiveReadOnly && (
+                        <div className="flex items-center gap-1.5 ml-auto">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditTimetable(tt)}
+                            className="px-2.5 py-1 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-bold rounded-lg cursor-pointer"
+                          >
+                            ✏️ Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteExamTimetable(tt.id)}
+                            className="px-2.5 py-1 text-red-600 bg-red-50 hover:bg-red-100 text-[10px] font-bold rounded-lg cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -5354,15 +5926,18 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
         const FORMULA_SYMBOLS = ['±', '×', '÷', '√', '∑', '∏', 'Δ', 'μ', 'σ', 'σ²', 'χ²', 'β₀', 'β₁', 'R²', 'α', 'λ', '≤', '≥', '≠', '≈', '→', 'x̄', 'p̂'];
         const SAMPLE_FORMULAS = [
+          { label: 'Normal Z-Score', val: 'Z = (X - μ) / σ  |  X = μ + Z·σ' },
+          { label: 'Binomial P(X=k)', val: 'P(X = k) = (n! / (k!(n-k)!)) · p^k · (1-p)^(n-k)  |  E = n·p' },
+          { label: 'Sample Mean & Variance', val: 'x̄ = (∑x)/n  |  s² = ∑(x - x̄)² / (n - 1)  |  s = √s²' },
+          { label: 'Chi-Square (2×2)', val: 'E = (Row Total × Col Total) / Grand Total  |  χ² = ∑ [ (O - E)² / E ]  |  df = 1' },
+          { label: 'Pearson Correlation (r)', val: 'r = [ n∑XY - (∑X)(∑Y) ] / √{[n∑X² - (∑X)²][n∑Y² - (∑Y)²]}  |  R² = r²' },
+          { label: 'Two-Sample Pooled t-Test', val: 's_p² = [(n1-1)s1² + (n2-1)s2²] / (n1+n2-2)  |  t = (x̄1 - x̄2) / [s_p · √(1/n1 + 1/n2)]' },
           { label: 'Multiple Regression', val: 'Y = β₀ + β₁X₁ + β₂X₂ + ... + βₖXₖ + ε' },
           { label: '95% Confidence Interval', val: '95% CI = x̄ ± 1.96 × (s / √n)' },
           { label: 'Cochran Sample Size', val: 'n = (Z² × p × (1 - p)) / d²' },
-          { label: 'Chi-Square Statistic', val: 'χ² = ∑ [ (Oᵢ - Eᵢ)² / Eᵢ ]' },
           { label: 'Odds Ratio (2×2)', val: 'OR = (a × d) / (b × c)' },
           { label: 'Relative Risk (RR)', val: 'RR = [a / (a + b)] / [c / (c + d)]' },
-          { label: 'Sensitivity & Specificity', val: 'Sensitivity = TP / (TP + FN) × 100%  |  Specificity = TN / (TN + FP) × 100%' },
-          { label: 'FIFO Equivalent Units', val: 'Equivalent Units = Opening WIP Completed + Units Started & Completed + (Closing WIP × % Completion)' },
-          { label: 'Cost per Equivalent Unit', val: 'Cost per EU = Current Period Costs / Total Equivalent Units' }
+          { label: 'Sensitivity & Specificity', val: 'Sensitivity = TP / (TP + FN) × 100%  |  Specificity = TN / (TN + FP) × 100%' }
         ];
 
         const applyTableTemplate = (tplKey) => {
@@ -5738,16 +6313,60 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                       Insert statistical, epidemiological, or accounting formulas &amp; symbols into the question or formula reference box.
                     </span>
                   </div>
-                  <label className="flex items-center space-x-1.5 cursor-pointer bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(examQEditForm.allow_student_calculation || qType === 'calculation')}
-                      onChange={(e) => setExamQEditForm({ ...examQEditForm, allow_student_calculation: e.target.checked })}
-                      className="rounded text-blue-600"
-                    />
-                    <span className="text-[10.5px] font-bold text-blue-900">Enable Candidate Calculation Pad &amp; Symbol Toolbar</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center space-x-1.5 cursor-pointer bg-blue-50 px-2.5 py-1 rounded-lg border border-blue-200">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(examQEditForm.allow_student_calculation || qType === 'calculation')}
+                        onChange={(e) => setExamQEditForm({ ...examQEditForm, allow_student_calculation: e.target.checked })}
+                        className="rounded text-blue-600"
+                      />
+                      <span className="text-[10.5px] font-bold text-blue-900">Enable Candidate Calculation Pad &amp; Symbol Toolbar</span>
+                    </label>
+                    <label className="flex items-center space-x-1.5 cursor-pointer bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(examQEditForm.allow_student_graph || qType === 'calculation' || qType === 'structured')}
+                        onChange={(e) => setExamQEditForm({ ...examQEditForm, allow_student_graph: e.target.checked })}
+                        className="rounded text-indigo-600"
+                      />
+                      <span className="text-[10.5px] font-bold text-indigo-900">Enable Candidate Graph / Plotting Canvas</span>
+                    </label>
+                  </div>
                 </div>
+
+                {/* Studio Auto-Calculation Assistant Toggle */}
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowStudioCalcHelper(prev => !prev)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer flex items-center gap-1.5 ${
+                      showStudioCalcHelper ? 'bg-blue-600 text-white shadow-xs' : 'bg-blue-100 hover:bg-blue-200 text-blue-950 border-blue-300'
+                    }`}
+                  >
+                    <span>🧮</span>
+                    <span>{showStudioCalcHelper ? 'Hide Studio Expression & Auto-Calculator' : 'Open Studio Auto-Calculator & Formula Assistant'}</span>
+                  </button>
+                </div>
+
+                {showStudioCalcHelper && (
+                  <div className="space-y-1.5 pt-1">
+                    <span className="text-[10.5px] font-extrabold text-blue-900 uppercase block">
+                      Examiner Formula &amp; Auto-Calculation Tool (Insert calculated steps directly into question or rubric):
+                    </span>
+                    <StudentCalculationPad
+                      onInsertSteps={(steps) => {
+                        setExamQEditForm(prev => ({
+                          ...prev,
+                          guidelines: prev.guidelines ? `${prev.guidelines}\n${steps}` : steps,
+                          formula_data: prev.formula_data ? `${prev.formula_data}\n${steps.split('\n')[0]}` : steps.split('\n')[0],
+                          allow_student_calculation: true
+                        }));
+                        showToastSuccess('Auto-calculated steps inserted into question guidelines and formula box!');
+                      }}
+                    />
+                  </div>
+                )}
 
                 {/* Clickable Math / Stat Symbol Bar */}
                 <div className="flex flex-wrap gap-1 pt-0.5">
@@ -6490,6 +7109,11 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                           📊 Student Table Enabled
                                         </span>
                                       )}
+                                      {q.allow_student_graph && (
+                                        <span className="text-[9.5px] font-bold bg-indigo-50 text-indigo-900 px-2 py-0.5 rounded border border-indigo-200">
+                                          📈 Graph Canvas Enabled
+                                        </span>
+                                      )}
                                     </div>
                                     <span className="font-bold text-slate-900 text-xs block whitespace-pre-wrap leading-relaxed">
                                       Q{q.question_number || idx + 1}: {q.question_text}
@@ -6520,7 +7144,8 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                           image_caption: q.image_caption || '',
                                           formula_data: q.formula_data || '',
                                           allow_student_table: Boolean(q.allow_student_table),
-                                          allow_student_calculation: Boolean(q.allow_student_calculation)
+                                          allow_student_calculation: Boolean(q.allow_student_calculation),
+                                          allow_student_graph: Boolean(q.allow_student_graph)
                                         });
                                       }}
                                       className="px-2.5 py-1 bg-amber-100 text-amber-900 hover:bg-amber-200 text-[10px] font-extrabold rounded-lg border border-amber-300 cursor-pointer shrink-0"
@@ -7345,7 +7970,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     </div>
 
                     {structuredQuestions.map((q, idx) => {
-                      const studentAnswer = (gradingAttempt.answers || {})[String(q.id)] || (gradingAttempt.answers || {})[Number(q.id)] || '';
+                      const rawAns = (gradingAttempt.answers || {})[String(q.id)] ?? (gradingAttempt.answers || {})[Number(q.id)] ?? '';
+                      const studentAnswer = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.text || '') : (typeof rawAns === 'string' ? rawAns : '');
+                      const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (gradingAttempt.answers?.[`${q.id}_graph`] || null);
                       const wordCount = studentAnswer ? studentAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
                       const maxPts = q.points || 1.0;
                       const gradeItem = gradingForm.grades?.[String(q.id)] || { points_awarded: 0, comment: '', max_points: maxPts };
@@ -7452,7 +8079,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
                               <span>Candidate's Response:</span>
-                              <span className="font-mono text-slate-400">{wordCount} words</span>
+                              <span className="font-mono text-slate-400">
+                                {wordCount} words
+                                {studentGraph && <span className="ml-1.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-black border border-emerald-300">✓ Graph Attached</span>}
+                              </span>
                             </div>
                             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-800 font-normal leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto custom-scrollbar font-sans selection:bg-brand-light/20">
                               {studentAnswer ? (
@@ -7462,6 +8092,35 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                               )}
                             </div>
                           </div>
+
+                          {/* Candidate Submitted Plotted Graph */}
+                          {studentGraph && (
+                            <div className="p-3.5 bg-sky-50 border border-sky-300 rounded-xl space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10.5px] font-black text-sky-950 uppercase tracking-wide flex items-center gap-1.5">
+                                  <span>📈</span>
+                                  <span>Candidate Submitted Graph / Curve Plot</span>
+                                </span>
+                                <span className="text-[9.5px] font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
+                                  Plotted &amp; Attached by Candidate
+                                </span>
+                              </div>
+                              <div
+                                className="text-center group relative cursor-pointer inline-block"
+                                onClick={() => setLightboxImage({ src: studentGraph, caption: `Candidate Plotted Graph for Question ${q.question_number || idx + 1}` })}
+                                title="Click to view full-size diagram"
+                              >
+                                <img
+                                  src={studentGraph}
+                                  alt="Candidate Submitted Graph"
+                                  className="max-h-60 mx-auto rounded-lg object-contain border border-sky-300 bg-white p-1 hover:brightness-95 transition shadow-sm"
+                                />
+                                <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/75 text-white text-[9.5px] font-bold rounded flex items-center gap-1">
+                                  🔍 Enlarge Plot
+                                </div>
+                              </div>
+                            </div>
+                          )}
 
                           {/* Grade Input & Examiner Feedback */}
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">

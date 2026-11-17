@@ -154,6 +154,9 @@ export default function TestPortalPage() {
   // Submissions Tab Filter & Pagination States
   const [selectedTestFilter, setSelectedTestFilter] = useState('All');
   const [selectedCourseSubFilter, setSelectedCourseSubFilter] = useState('All');
+  const [selectedTestFacultySubFilter, setSelectedTestFacultySubFilter] = useState('All');
+  const [selectedTestUnitSubFilter, setSelectedTestUnitSubFilter] = useState('All');
+  const [selectedTestAcadSubFilter, setSelectedTestAcadSubFilter] = useState('All');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('All');
   const [submissionSearch, setSubmissionSearch] = useState('');
   const [subPage, setSubPage] = useState(1);
@@ -333,15 +336,26 @@ export default function TestPortalPage() {
 
   // Filter assigned courses and course units based on user role
   const assignedCourses = isLecturer
-    ? courses.filter(c =>
-        (user?.assigned_courses || []).includes(c.id) ||
-        (user?.assigned_course_codes || []).includes(c.code) ||
-        courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) ||
-        (user?.assigned_faculties || []).includes(c.faculty) ||
-        (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)))
-      )
+    ? courses.filter(c => {
+        const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+        const teachesUnit = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+        if (hasDirectAssign || teachesUnit) return true;
+        const hasAnyAssignedCourseOrUnit = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id));
+        if (!hasAnyAssignedCourseOrUnit) {
+          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)));
+        }
+        return false;
+      })
     : user?.role === 'student'
-    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (!user?.assigned_courses?.length && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+    ? courses.filter(c => {
+        const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (user?.course_id && c.id === user.course_id) || (user?.course_code && c.code === user.course_code);
+        if (hasDirectAssign) return true;
+        const hasAnyAssigned = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || user?.course_id || user?.course_code;
+        if (!hasAnyAssigned) {
+          return c.faculty === user?.faculty || c.faculty_code === user?.faculty_code;
+        }
+        return false;
+      })
     : (isDean || isFacultyAdmin || isFacultySecretary)
     ? courses.filter(c =>
         (user?.assigned_faculties || []).includes(c.faculty) ||
@@ -353,6 +367,19 @@ export default function TestPortalPage() {
 
   const studentYear = user?.year_of_study || 1;
   const studentSem = user?.semester || 1;
+
+  const effectiveFacultyFilter = (['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1))
+    ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty)))
+    : selectedFacultyFilter;
+
+  const filteredCoursesDropdown = assignedCourses.filter(c => {
+    if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
+      return c.faculty_code === effectiveFacultyFilter ||
+        String(c.faculty) === String(effectiveFacultyFilter) ||
+        String(c.faculty_id) === String(effectiveFacultyFilter);
+    }
+    return true;
+  });
 
   const assignedCourseUnits = isLecturer
     ? courseUnits.filter(u =>
@@ -369,6 +396,41 @@ export default function TestPortalPage() {
         (u.semester === studentSem || u.semester === 0 || !u.semester)
       )
     : courseUnits.filter(u => (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course));
+
+  const filteredUnitsDropdown = assignedCourseUnits.filter(u => {
+    if (selectedCourseFilter) {
+      return String(u.course) === String(selectedCourseFilter) || u.course_code === selectedCourseFilter;
+    }
+    if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
+      const unitCourse = courses.find(c => c.id === u.course || c.code === u.course_code);
+      if (unitCourse) {
+        return unitCourse.faculty_code === effectiveFacultyFilter || String(unitCourse.faculty) === String(effectiveFacultyFilter);
+      }
+    }
+    return true;
+  });
+
+  const filteredSubCourses = assignedCourses.filter(c => {
+    if (selectedTestFacultySubFilter !== 'All') {
+      return c.faculty_code === selectedTestFacultySubFilter ||
+        String(c.faculty) === String(selectedTestFacultySubFilter) ||
+        String(c.faculty_id) === String(selectedTestFacultySubFilter);
+    }
+    return true;
+  });
+
+  const filteredSubUnits = courseUnits.filter(u => {
+    if (selectedCourseSubFilter !== 'All') {
+      return u.course_code === selectedCourseSubFilter || String(u.course) === String(selectedCourseSubFilter);
+    }
+    if (selectedTestFacultySubFilter !== 'All') {
+      const c = courses.find(item => item.id === u.course || item.code === u.course_code);
+      if (c) {
+        return c.faculty_code === selectedTestFacultySubFilter || String(c.faculty) === String(selectedTestFacultySubFilter);
+      }
+    }
+    return true;
+  });
 
   const filteredAssignedCourseUnits = assignedCourseUnits.filter(u => {
     if (!unitSearchQuery.trim()) return true;
@@ -411,6 +473,18 @@ export default function TestPortalPage() {
   const filteredSubmissions = attempts.filter((att) => {
     if (selectedTestFilter !== 'All' && String(att.test) !== String(selectedTestFilter)) return false;
     if (selectedCourseSubFilter !== 'All' && String(att.test_course_id || att.course) !== String(selectedCourseSubFilter) && att.test_course_code !== selectedCourseSubFilter) return false;
+    if (selectedTestFacultySubFilter !== 'All') {
+      const attFac = att.faculty_code || att.faculty_id;
+      if (String(attFac) !== String(selectedTestFacultySubFilter) && att.faculty_code !== selectedTestFacultySubFilter) return false;
+    }
+    if (selectedTestUnitSubFilter !== 'All') {
+      const uId = parseInt(selectedTestUnitSubFilter);
+      const matchesUnit = att.course_unit_id === uId || att.test_course_unit_id === uId || String(att.course_unit_code) === String(selectedTestUnitSubFilter);
+      if (!matchesUnit) return false;
+    }
+    if (selectedTestAcadSubFilter !== 'All') {
+      if (att.academic_year && att.academic_year !== selectedTestAcadSubFilter) return false;
+    }
     if (selectedStatusFilter === 'passed' && !att.passed) return false;
     if (selectedStatusFilter === 'failed' && att.passed) return false;
     if (submissionSearch) {
@@ -1174,6 +1248,38 @@ ANSWER: C`;
           (t.additional_course_unit_details && t.additional_course_unit_details.some(ud => assignedIds.includes(ud.course_id) || assignedCodes.includes(ud.course_code)));
         if (!matchesPrimaryOrExtra) return false;
       }
+      // Semester check
+      const sem = t.semester ?? t.course_unit_semester;
+      if (sem && sem !== 0 && studentSem && sem !== studentSem) {
+        return false;
+      }
+      // Year of study check
+      const yr = t.year_of_study ?? t.course_unit_year_of_study;
+      if (yr && yr !== 0 && studentYear && yr !== studentYear) {
+        return false;
+      }
+      // Academic year check
+      if (user?.academic_year && t.academic_year && t.academic_year !== 'All' && t.academic_year.toLowerCase() !== user.academic_year.toLowerCase()) {
+        return false;
+      }
+    }
+
+    if (isLecturer) {
+      const assignedIds = user?.assigned_courses || [];
+      const assignedCodes = user?.assigned_course_codes || [];
+      const isAuthor = t.lecturer === user?.id || t.lecturer_name === user?.username;
+      const isAssigned = (assignedIds.length > 0 || assignedCodes.length > 0) && (
+        assignedIds.includes(t.course) ||
+        assignedCodes.includes(t.course_code) ||
+        (t.additional_courses && t.additional_courses.some(id => assignedIds.includes(id))) ||
+        (t.additional_course_details && t.additional_course_details.some(cd => assignedIds.includes(cd.id) || assignedCodes.includes(cd.code))) ||
+        courseUnits.some(u => (u.id === t.course_unit || (t.additional_course_units && t.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)))
+      );
+      if (!isAuthor && !isAssigned) {
+        if (assignedIds.length > 0 || assignedCodes.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+          return false;
+        }
+      }
     }
 
     const matchesSearch = t.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -1250,7 +1356,7 @@ ANSWER: C`;
 
   const testFacultyCourseTree = useMemo(() => {
     return activeFacultiesList.map(fac => {
-      const facCourses = courses.filter(c => c.faculty === fac.id || c.faculty_code === fac.code);
+      const facCourses = courses.filter(c => c.faculty === fac.id || c.faculty_id === fac.id || (c.faculty_code && fac.code && c.faculty_code.toLowerCase() === fac.code.toLowerCase()));
       const courseGroups = facCourses.map(course => {
         const courseTests = filteredTests.filter(t => {
           return t.course === course.id || t.course_code === course.code || (t.additional_courses && t.additional_courses.includes(course.id));
@@ -1260,13 +1366,16 @@ ANSWER: C`;
 
       const directFacTests = filteredTests.filter(t => {
         const fCode = t.faculty_code || (courses.find(c => c.id === t.course)?.faculty_code);
-        return fCode === fac.code;
+        return (fCode && fac.code && fCode.toLowerCase() === fac.code.toLowerCase()) || (t.faculty_id === fac.id);
       });
+
+      const totalCourseTests = courseGroups.reduce((acc, cg) => acc + cg.tests.length, 0);
+      const totalTests = Math.max(directFacTests.length, totalCourseTests);
 
       return {
         faculty: fac,
         courses: courseGroups,
-        totalTests: directFacTests.length
+        totalTests
       };
     }).filter(fg => fg.totalTests > 0 || !searchQuery);
   }, [activeFacultiesList, courses, filteredTests, searchQuery]);
@@ -1278,6 +1387,226 @@ ANSWER: C`;
   const totalTestPages = Math.max(1, Math.ceil(filteredTests.length / TESTS_PER_PAGE));
   const safeTestPage = Math.min(testCatalogPage, totalTestPages);
   const paginatedFilteredTests = filteredTests.slice((safeTestPage - 1) * TESTS_PER_PAGE, safeTestPage * TESTS_PER_PAGE);
+
+  const renderGroupedTestTree = () => {
+    return (
+      <div className="space-y-4">
+        {testFacultyCourseTree.length === 0 && unassignedTests.length === 0 ? (
+          <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
+            <span className="text-3xl block">📝</span>
+            <p className="text-slate-700 font-bold text-sm">No tests found under assigned faculties &amp; courses</p>
+          </div>
+        ) : (
+          <>
+            {testFacultyCourseTree.map(fGroup => (
+              <details key={fGroup.faculty.id} open className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden group">
+                <summary className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between cursor-pointer font-bold text-slate-900 text-xs select-none">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base">🏢</span>
+                    <span>{fGroup.faculty.name} ({fGroup.faculty.code})</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
+                    {fGroup.totalTests} Test{fGroup.totalTests === 1 ? '' : 's'}
+                  </span>
+                </summary>
+                <div className="p-4 space-y-3.5">
+                  {fGroup.courses.length === 0 ? (
+                    <p className="text-slate-400 text-xs italic py-2">No course-specific tests scheduled in this faculty.</p>
+                  ) : (
+                    fGroup.courses.map(cGroup => (
+                      <div key={cGroup.course.id} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <h4 className="font-extrabold text-xs text-slate-800 flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-brand-light/10 text-brand-dark font-mono text-[10px]">
+                              {cGroup.course.code}
+                            </span>
+                            <span>{cGroup.course.name}</span>
+                          </h4>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            {cGroup.tests.length} Test{cGroup.tests.length === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {cGroup.tests.map(t => {
+                            const myAttempt = attempts.find(a => a.test === t.id);
+                            return (
+                              <div key={t.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <span className="font-bold text-slate-900 block truncate" title={t.title}>{t.title}</span>
+                                  <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${t.is_published ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                    {t.is_published ? 'Published' : 'Draft'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500">
+                                  Unit: <strong className="text-slate-700">{t.course_unit_name || 'N/A'}</strong> · Lecturer: {t.lecturer_name || 'N/A'}
+                                </p>
+                                <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10.5px]">
+                                  <span className="text-slate-400">Duration: {t.duration_minutes}m · Pass: {t.pass_percentage}% · {t.academic_year || 'Current'}</span>
+                                  {user?.role === 'student' ? (
+                                    <div className="flex items-center gap-1.5">
+                                      {myAttempt ? (
+                                        myAttempt.status === 'completed' ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleViewStudentScorecard(myAttempt)}
+                                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                          >
+                                            📊 Scorecard
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() => router.push(`/dashboard/tests/${t.id}`)}
+                                            className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                          >
+                                            ▶ Resume
+                                          </button>
+                                        )
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => startTest(t.id)}
+                                          disabled={!t.is_active || t.questions_count === 0}
+                                          className={`px-2.5 py-1 text-white text-[10px] font-bold rounded-lg shadow-xs transition-all disabled:opacity-50 cursor-pointer ${
+                                            !isStudentTestCleared ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-light hover:bg-brand-medium'
+                                          }`}
+                                          title={!isStudentTestCleared ? '50% Tuition Clearance Required to sit for continuous assessment tests' : 'Launch Test'}
+                                        >
+                                          {!isStudentTestCleared ? '🔒 50% Req.' : '🚀 Launch'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      {canBuildTest && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectTestForQuestions(t)}
+                                          className="px-2 py-0.5 bg-brand-light/10 text-brand-dark hover:bg-brand-light/20 rounded font-bold cursor-pointer"
+                                        >
+                                          Builder
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedTestFilter(String(t.id));
+                                          setActiveTab('analytics');
+                                        }}
+                                        className="px-2 py-0.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded font-bold cursor-pointer text-[10px]"
+                                      >
+                                        Submissions ({attempts.filter(a => a.test === t.id).length})
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </details>
+            ))}
+            {unassignedTests.length > 0 && (
+              <details open className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden group">
+                <summary className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between cursor-pointer font-bold text-slate-900 text-xs select-none">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base">🌐</span>
+                    <span>General &amp; Cross-Faculty Continuous Assessment Tests</span>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-800">
+                    {unassignedTests.length} Test{unassignedTests.length === 1 ? '' : 's'}
+                  </span>
+                </summary>
+                <div className="p-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {unassignedTests.map(t => {
+                      const myAttempt = attempts.find(a => a.test === t.id);
+                      return (
+                        <div key={t.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="font-bold text-slate-900 block truncate" title={t.title}>{t.title}</span>
+                            <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${t.is_published ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                              {t.is_published ? 'Published' : 'Draft'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Unit: <strong className="text-slate-700">{t.course_unit_name || 'N/A'}</strong> · Lecturer: {t.lecturer_name || 'N/A'}
+                          </p>
+                          <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10.5px]">
+                            <span className="text-slate-400">Duration: {t.duration_minutes}m · {t.academic_year || 'Current'}</span>
+                            {user?.role === 'student' ? (
+                              <div className="flex items-center gap-1.5">
+                                {myAttempt ? (
+                                  myAttempt.status === 'completed' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleViewStudentScorecard(myAttempt)}
+                                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                    >
+                                      📊 Scorecard
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => router.push(`/dashboard/tests/${t.id}`)}
+                                      className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold rounded-lg transition-all shadow-xs cursor-pointer"
+                                    >
+                                      ▶ Resume
+                                    </button>
+                                  )
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => startTest(t.id)}
+                                    disabled={!t.is_active || t.questions_count === 0}
+                                    className={`px-2.5 py-1 text-white text-[10px] font-bold rounded-lg shadow-xs transition-all disabled:opacity-50 cursor-pointer ${
+                                      !isStudentTestCleared ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-light hover:bg-brand-medium'
+                                    }`}
+                                  >
+                                    {!isStudentTestCleared ? '🔒 50% Req.' : '🚀 Launch'}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {canBuildTest && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSelectTestForQuestions(t)}
+                                    className="px-2 py-0.5 bg-brand-light/10 text-brand-dark hover:bg-brand-light/20 rounded font-bold cursor-pointer"
+                                  >
+                                    Builder
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTestFilter(String(t.id));
+                                    setActiveTab('analytics');
+                                  }}
+                                  className="px-2 py-0.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded font-bold cursor-pointer text-[10px]"
+                                >
+                                  Submissions ({attempts.filter(a => a.test === t.id).length})
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </details>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
@@ -1327,24 +1656,22 @@ ANSWER: C`;
           </div>
 
           {/* View Mode Toggle: Flat Catalog vs Grouped by Faculty & Course */}
-          {user?.role !== 'student' && (
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => setTestViewMode('flat')}
-                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                📋 Flat Table
-              </button>
-              <button
-                type="button"
-                onClick={() => setTestViewMode('grouped')}
-                className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'grouped' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                🏢 Grouped by Faculty &amp; Course
-              </button>
-            </div>
-          )}
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+            <button
+              type="button"
+              onClick={() => setTestViewMode('flat')}
+              className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'flat' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+              📋 Flat Table
+            </button>
+            <button
+              type="button"
+              onClick={() => setTestViewMode('grouped')}
+              className={`px-2.5 py-1 rounded-lg font-bold text-xs transition cursor-pointer ${testViewMode === 'grouped' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'}`}
+            >
+              🏢 Grouped by Faculty &amp; Course
+            </button>
+          </div>
 
           <div className="green-card px-3.5 py-1.5 rounded-xl text-center">
             <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Active Tests</span>
@@ -1515,9 +1842,13 @@ ANSWER: C`;
               <div className="flex items-center space-x-1">
                 <span className="text-[11px] font-extrabold text-slate-500 uppercase">Faculty:</span>
                 <select
-                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
-                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty)}
-                  onChange={(e) => setSelectedFacultyFilter(e.target.value)}
+                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
+                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1)}
+                  onChange={(e) => {
+                    setSelectedFacultyFilter(e.target.value);
+                    setSelectedCourseFilter('');
+                    setSelectedCourseUnitFilter('');
+                  }}
                   className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-light disabled:opacity-85"
                 >
                   <option value="All">All Faculties ({activeFacultiesList.length})</option>
@@ -1525,7 +1856,7 @@ ANSWER: C`;
                     <option key={f.id} value={f.code}>[{f.code}] {f.name}</option>
                   ))}
                 </select>
-                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && (
+                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) && (
                   <span className="text-[10px] text-amber-700 font-bold">🔒 Locked</span>
                 )}
               </div>
@@ -1551,11 +1882,14 @@ ANSWER: C`;
               <span className="text-[11px] font-extrabold text-slate-500 uppercase">Course:</span>
               <select
                 value={selectedCourseFilter}
-                onChange={(e) => setSelectedCourseFilter(e.target.value)}
+                onChange={(e) => {
+                  setSelectedCourseFilter(e.target.value);
+                  setSelectedCourseUnitFilter('');
+                }}
                 className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-brand-light max-w-[180px] truncate"
               >
-                <option value="">All Courses ({assignedCourses.length})</option>
-                {assignedCourses.map((c) => (
+                <option value="">All Courses ({filteredCoursesDropdown.length})</option>
+                {filteredCoursesDropdown.map((c) => (
                   <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
                 ))}
               </select>
@@ -1569,8 +1903,8 @@ ANSWER: C`;
                 onChange={(e) => setSelectedCourseUnitFilter(e.target.value)}
                 className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-brand-light max-w-[180px] truncate"
               >
-                <option value="">All Units ({assignedCourseUnits.length})</option>
-                {assignedCourseUnits.map((u) => (
+                <option value="">All Units ({filteredUnitsDropdown.length})</option>
+                {filteredUnitsDropdown.map((u) => (
                   <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
                 ))}
               </select>
@@ -1708,7 +2042,21 @@ ANSWER: C`;
               </div>
             )}
 
-            {/* List Header Summary */}
+            {testViewMode === 'grouped' ? (
+              loading ? (
+                <TableSkeleton rows={8} cols={8} />
+              ) : filteredTests.length === 0 ? (
+                <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
+                  <span className="text-3xl block">📝</span>
+                  <p className="text-slate-700 font-bold text-sm">No tests match your active filter criteria</p>
+                  <p className="text-slate-500 text-xs">There are currently no active tests scheduled for your units.</p>
+                </div>
+              ) : (
+                renderGroupedTestTree()
+              )
+            ) : (
+              <div className="space-y-4">
+                {/* List Header Summary */}
             <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
               <div className="flex items-center space-x-2">
                 <span className="font-extrabold text-slate-800 uppercase tracking-wider">
@@ -2039,6 +2387,8 @@ ANSWER: C`;
                 )}
               </div>
             )}
+              </div>
+            )}
           </div>
         ) : (
           /* STAFF HIGH-DENSITY TESTS LIST FORMAT WITH BULK ACTIONS, EDIT, DELETE, AND EXPAND/PREVIEW */
@@ -2138,78 +2488,7 @@ ANSWER: C`;
                 <p className="text-slate-500 text-xs">Try selecting a different faculty or clearing your search term.</p>
               </div>
             ) : testViewMode === 'grouped' ? (
-              <div className="space-y-4">
-                {testFacultyCourseTree.length === 0 ? (
-                  <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center space-y-2">
-                    <span className="text-3xl block">📝</span>
-                    <p className="text-slate-700 font-bold text-sm">No tests found under assigned faculties &amp; courses</p>
-                  </div>
-                ) : (
-                  testFacultyCourseTree.map(fGroup => (
-                    <details key={fGroup.faculty.id} open className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden group">
-                      <summary className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between cursor-pointer font-bold text-slate-900 text-xs select-none">
-                        <div className="flex items-center gap-2">
-                          <span className="text-base">🏢</span>
-                          <span>{fGroup.faculty.name} ({fGroup.faculty.code})</span>
-                        </div>
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800">
-                          {fGroup.totalTests} Test{fGroup.totalTests === 1 ? '' : 's'}
-                        </span>
-                      </summary>
-                      <div className="p-4 space-y-3.5">
-                        {fGroup.courses.length === 0 ? (
-                          <p className="text-slate-400 text-xs italic py-2">No course-specific tests scheduled in this faculty.</p>
-                        ) : (
-                          fGroup.courses.map(cGroup => (
-                            <div key={cGroup.course.id} className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200 space-y-2.5">
-                              <div className="flex items-center justify-between">
-                                <h4 className="font-extrabold text-xs text-slate-800 flex items-center gap-2">
-                                  <span className="px-2 py-0.5 rounded bg-brand-light/10 text-brand-dark font-mono text-[10px]">
-                                    {cGroup.course.code}
-                                  </span>
-                                  <span>{cGroup.course.name}</span>
-                                </h4>
-                                <span className="text-[10px] font-bold text-slate-500">
-                                  {cGroup.tests.length} Test{cGroup.tests.length === 1 ? '' : 's'}
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                {cGroup.tests.map(t => (
-                                  <div key={t.id} className="p-3 bg-white rounded-xl border border-slate-200 shadow-2xs space-y-2 text-xs">
-                                    <div className="flex items-start justify-between gap-1.5">
-                                      <span className="font-bold text-slate-900 block truncate" title={t.title}>{t.title}</span>
-                                      <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${t.is_published ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                                        {t.is_published ? 'Published' : 'Draft'}
-                                      </span>
-                                    </div>
-                                    <p className="text-[11px] text-slate-500">
-                                      Unit: <strong className="text-slate-700">{t.course_unit_name || 'N/A'}</strong> · Lecturer: {t.lecturer_name || 'N/A'}
-                                    </p>
-                                    <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10.5px]">
-                                      <span className="text-slate-400">Duration: {t.duration_minutes}m · Pass: {t.pass_percentage}%</span>
-                                      <div className="flex items-center gap-1.5">
-                                        {canCreateTest && (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSelectTestForQuestions(t)}
-                                            className="px-2 py-0.5 bg-brand-light/10 text-brand-dark hover:bg-brand-light/20 rounded font-bold cursor-pointer"
-                                          >
-                                            Builder
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </details>
-                  ))
-                )}
-              </div>
+              renderGroupedTestTree()
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                 <div className="overflow-x-auto custom-scrollbar">
@@ -3432,15 +3711,18 @@ ANSWER: C`;
                 Student Assessment Attempt Audit ({filteredSubmissions.length})
               </h3>
               
-              {(selectedTestFilter !== 'All' || selectedCourseSubFilter !== 'All' || selectedStatusFilter !== 'All' || submissionSearch) && (
+              {(selectedTestFilter !== 'All' || selectedCourseSubFilter !== 'All' || selectedTestFacultySubFilter !== 'All' || selectedTestUnitSubFilter !== 'All' || selectedTestAcadSubFilter !== 'All' || selectedStatusFilter !== 'All' || submissionSearch) && (
                 <button
                   onClick={() => {
                     setSelectedTestFilter('All');
                     setSelectedCourseSubFilter('All');
+                    setSelectedTestFacultySubFilter('All');
+                    setSelectedTestUnitSubFilter('All');
+                    setSelectedTestAcadSubFilter('All');
                     setSelectedStatusFilter('All');
                     setSubmissionSearch('');
                   }}
-                  className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-3 py-1 rounded-lg transition-all"
+                  className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-3 py-1 rounded-lg transition-all cursor-pointer"
                 >
                   ✕ Reset All Filters
                 </button>
@@ -3448,31 +3730,80 @@ ANSWER: C`;
             </div>
 
             {/* Filter Dropdowns & Search Input */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3 text-xs">
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Filter by Test Paper</label>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Faculty</label>
                 <select
-                  value={selectedTestFilter}
-                  onChange={(e) => setSelectedTestFilter(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-brand-light"
+                  value={selectedTestFacultySubFilter}
+                  onChange={(e) => {
+                    setSelectedTestFacultySubFilter(e.target.value);
+                    setSelectedCourseSubFilter('All');
+                    setSelectedTestUnitSubFilter('All');
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
                 >
-                  <option value="All">All Test Papers ({tests.length})</option>
-                  {tests.map(t => (
-                    <option key={t.id} value={t.id}>[{t.course_code}] {t.title}</option>
+                  <option value="All">All Faculties ({faculties.length})</option>
+                  {faculties.map(f => (
+                    <option key={f.id} value={f.code || f.id}>{f.name} ({f.code})</option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Filter by Course Program</label>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Course Program</label>
                 <select
                   value={selectedCourseSubFilter}
-                  onChange={(e) => setSelectedCourseSubFilter(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-brand-light"
+                  onChange={(e) => {
+                    setSelectedCourseSubFilter(e.target.value);
+                    setSelectedTestUnitSubFilter('All');
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
                 >
-                  <option value="All">All Course Programs ({assignedCourses.length})</option>
-                  {assignedCourses.map(c => (
+                  <option value="All">All Courses ({filteredSubCourses.length})</option>
+                  {filteredSubCourses.map(c => (
                     <option key={c.id} value={c.code}>[{c.code}] {c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Course Unit</label>
+                <select
+                  value={selectedTestUnitSubFilter}
+                  onChange={(e) => setSelectedTestUnitSubFilter(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="All">All Units ({filteredSubUnits.length})</option>
+                  {filteredSubUnits.map(u => (
+                    <option key={u.id} value={u.code || u.id}>[{u.code}] {u.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Academic Year</label>
+                <select
+                  value={selectedTestAcadSubFilter}
+                  onChange={(e) => setSelectedTestAcadSubFilter(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="All">All Years</option>
+                  <option value="2026/2027">2026/2027</option>
+                  <option value="2025/2026">2025/2026</option>
+                  <option value="2024/2025">2024/2025</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Test Paper</label>
+                <select
+                  value={selectedTestFilter}
+                  onChange={(e) => setSelectedTestFilter(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
+                >
+                  <option value="All">All Papers ({tests.length})</option>
+                  {tests.map(t => (
+                    <option key={t.id} value={t.id}>[{t.course_code}] {t.title}</option>
                   ))}
                 </select>
               </div>
@@ -3482,22 +3813,22 @@ ANSWER: C`;
                 <select
                   value={selectedStatusFilter}
                   onChange={(e) => setSelectedStatusFilter(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-brand-light"
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
                 >
-                  <option value="All">All Attempts (Passed & Failed)</option>
-                  <option value="passed">Passed Submissions Only</option>
-                  <option value="failed">Failed Submissions Only</option>
+                  <option value="All">All Attempts</option>
+                  <option value="passed">Passed Only</option>
+                  <option value="failed">Failed Only</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Search Student / Title</label>
+                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">Search Student</label>
                 <input
                   type="text"
-                  placeholder="Student name, reg no, or title..."
+                  placeholder="Student name, reg no..."
                   value={submissionSearch}
                   onChange={(e) => setSubmissionSearch(e.target.value)}
-                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-medium rounded-lg px-3 py-1.5 focus:ring-1 focus:ring-brand-light"
+                  className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-medium rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-brand-light"
                 />
               </div>
             </div>
