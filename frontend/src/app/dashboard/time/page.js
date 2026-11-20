@@ -196,7 +196,7 @@ export default function SystemTimeSyncPage() {
   const simResult = calculateSimulatedLocalTime();
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto animate-fade-in p-2 sm:p-4">
+    <div className="space-y-6 w-full animate-fade-in p-2 sm:p-4">
       
       {/* 1. Header Banner */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200 shadow-sm space-y-4">

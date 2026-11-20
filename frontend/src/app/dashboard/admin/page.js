@@ -169,11 +169,19 @@ export default function AdminPage() {
   const [staffGender, setStaffGender] = useState('other');
   const [staffPhone, setStaffPhone] = useState('');
   const [staffPasswordMode, setStaffPasswordMode] = useState('auto');
+  const [staffCustomPassword, setStaffCustomPassword] = useState('');
   const [createdStaffCredentials, setCreatedStaffCredentials] = useState(null);
   const [createdStudentCredentials, setCreatedStudentCredentials] = useState(null);
   const [submittingStaff, setSubmittingStaff] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [loadingInvites, setLoadingInvites] = useState(false);
+
+  // Institutional Clearance Gate Settings (50% Tests & 100% Exams Requirements)
+  const [clearanceGateSetting, setClearanceGateSetting] = useState({
+    is_test_50_gate_enabled: true,
+    is_exam_100_gate_enabled: true
+  });
+  const [togglingGate, setTogglingGate] = useState(false);
 
   // System Notice & Pre-Login Maintenance Broadcast State
   const [noticeData, setNoticeData] = useState(null);
@@ -273,13 +281,14 @@ export default function AdminPage() {
   async function loadAdminData() {
     try {
       setLoading(true);
-      const [usersData, facsData, crsData, unitsData, procData, noticeRes] = await Promise.all([
+      const [usersData, facsData, crsData, unitsData, procData, noticeRes, gateRes] = await Promise.all([
         api.get('/admin/users/').catch(() => []),
         api.get('/faculties/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
         api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true })),
-        api.get('/system-notice/').catch(() => null)
+        api.get('/system-notice/').catch(() => null),
+        api.get('/clearance-gate-settings/').catch(() => ({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true }))
       ]);
       setUsers(Array.isArray(usersData) ? usersData : (usersData?.results || []));
       setFaculties(Array.isArray(facsData) ? facsData : (facsData?.results || []));
@@ -288,6 +297,9 @@ export default function AdminPage() {
       setProctoringSetting(procData || { is_proctoring_enabled: true });
       if (procData?.snapshot_retention_days) {
         setRetentionDaysInput(procData.snapshot_retention_days);
+      }
+      if (gateRes) {
+        setClearanceGateSetting(gateRes);
       }
       if (noticeRes) {
         setNoticeData(noticeRes);
@@ -575,11 +587,12 @@ export default function AdminPage() {
       const payload = {
         full_name: staffFullName.trim(),
         email: staffEmail.trim(),
-        role: staffRole,
+        role: staffRole === 'secretary' ? 'faculty_admin' : staffRole,
         faculty: staffFacultyId || (staffAssignedFaculties.length > 0 ? staffAssignedFaculties[0] : undefined),
         assigned_faculties: staffAssignedFaculties.map(id => parseInt(id)),
         assigned_course_units: staffAssignedCourseUnits.map(id => parseInt(id)),
         gender: staffGender,
+        phone: staffPhone.trim() || undefined,
         phone_number: staffPhone.trim() || undefined,
         initial_password: staffPasswordMode === 'custom' ? staffCustomPassword : undefined
       };
@@ -587,9 +600,10 @@ export default function AdminPage() {
       const res = await api.post('/admin/users/onboard_single_staff/', payload);
       setSuccessMsg(res.detail || 'Staff member onboarded successfully!');
       const creds = res.credentials || {};
+      const initialPass = creds.one_time_password || creds.temporary_password || creds.initial_password || res.one_time_password || res.initial_password || (staffPasswordMode === 'custom' ? staffCustomPassword : 'Kampus@2026');
       setCreatedStaffCredentials({
         user: res.staff || res.user,
-        initial_password: creds.temporary_password || creds.initial_password || res.initial_password || (staffPasswordMode === 'custom' ? staffCustomPassword : 'Kampus@2026'),
+        initial_password: initialPass,
         role: staffRole,
         full_name: staffFullName.trim(),
         email: creds.email || staffEmail.trim(),
@@ -896,12 +910,13 @@ export default function AdminPage() {
         intake: singleIntake,
         year_of_study: singleYearOfStudy || 1,
         semester: singleSemester || 1,
-        password: singleInitialPassword.trim() || 'Kampus@2026'
+        password: singleInitialPassword.trim() || undefined
       };
 
       const res = await api.post('/admin/users/onboard_single_student/', payload);
       setSuccessMsg(`Single student '${singleFullName}' onboarded successfully!`);
       const creds = res.credentials || {};
+      const generatedPass = creds.one_time_password || creds.temporary_password || creds.initial_password || res.one_time_password || res.initial_password || singleInitialPassword.trim() || 'CIU-TEMP';
       setCreatedStudentCredentials({
         student: res.student || {},
         full_name: singleFullName.trim(),
@@ -911,7 +926,7 @@ export default function AdminPage() {
         faculty: creds.faculty || singleFaculty || 'N/A',
         year_of_study: singleYearOfStudy || 1,
         semester: singleSemester || 1,
-        initial_password: creds.temporary_password || creds.initial_password || payload.password
+        initial_password: generatedPass
       });
 
       setSingleRegNumber('');
@@ -997,6 +1012,54 @@ export default function AdminPage() {
       loadAdminData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to toggle tab switch auto-submission.');
+    }
+  };
+
+  const handleToggle50TestGate = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle the 50% tuition clearance gate for tests.');
+      return;
+    }
+    setErrorMsg('');
+    setSuccessMsg('');
+    setTogglingGate(true);
+    try {
+      const res = await api.post('/clearance-gate-settings/toggle_50_test_gate/');
+      const newGateState = res.setting || {
+        ...clearanceGateSetting,
+        is_test_50_gate_enabled: res.is_test_50_gate_enabled
+      };
+      setClearanceGateSetting(newGateState);
+      setSuccessMsg(res.detail || '50% Test Tuition Gate setting updated successfully.');
+      loadAdminData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to toggle 50% test tuition gate.');
+    } finally {
+      setTogglingGate(false);
+    }
+  };
+
+  const handleToggle100ExamGate = async () => {
+    if (user?.role !== 'admin' && !user?.is_superuser) {
+      setErrorMsg('Institutional Policy: Only system administrators are authorized to toggle the 100% tuition clearance gate for final exams.');
+      return;
+    }
+    setErrorMsg('');
+    setSuccessMsg('');
+    setTogglingGate(true);
+    try {
+      const res = await api.post('/clearance-gate-settings/toggle_100_exam_gate/');
+      const newGateState = res.setting || {
+        ...clearanceGateSetting,
+        is_exam_100_gate_enabled: res.is_exam_100_gate_enabled
+      };
+      setClearanceGateSetting(newGateState);
+      setSuccessMsg(res.detail || '100% Exam Tuition Gate setting updated successfully.');
+      loadAdminData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to toggle 100% exam tuition gate.');
+    } finally {
+      setTogglingGate(false);
     }
   };
 
@@ -1095,6 +1158,7 @@ export default function AdminPage() {
       setSuccessMsg(`Invitation code generated and automated email dispatched to ${inviteEmail}! Code: ${newInvite.id}`);
       setInviteEmail('');
       setInviteRole('student');
+      loadInvitations();
       loadAdminData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to create invitation.');
@@ -1580,7 +1644,7 @@ export default function AdminPage() {
   });
 
   return (
-    <div className="space-y-8 animate-fade-in max-w-6xl mx-auto pb-12">
+    <div className="space-y-8 animate-fade-in w-full pb-12">
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
@@ -1626,6 +1690,48 @@ export default function AdminPage() {
               >
                 {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Turn OFF' : 'Turn ON'}
               </button>
+            )}
+          </div>
+
+          {/* 50% Test Clearance Gate Toggle Switch */}
+          <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-amber-50 text-amber-900 border-amber-300 animate-pulse'}`}>
+            <span className={`w-2.5 h-2.5 rounded-full ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-emerald-600' : 'bg-amber-600'}`}></span>
+            <span className="text-xs font-extrabold uppercase">
+              50% Test Gate: {clearanceGateSetting.is_test_50_gate_enabled !== false ? 'ACTIVE' : 'BYPASS (OFF)'}
+            </span>
+            {(user?.role === 'admin' || user?.is_superuser) ? (
+              <button
+                type="button"
+                onClick={handleToggle50TestGate}
+                disabled={togglingGate}
+                className={`ml-2 px-2.5 py-0.5 text-white text-[10px] font-bold rounded transition-all cursor-pointer ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-amber-700 hover:bg-amber-800' : 'bg-emerald-700 hover:bg-emerald-800'}`}
+                title={clearanceGateSetting.is_test_50_gate_enabled !== false ? 'Turn OFF 50% gate so all students can take tests without fee restriction' : 'Turn ON 50% fee gate enforcement for tests'}
+              >
+                {clearanceGateSetting.is_test_50_gate_enabled !== false ? 'Turn OFF' : 'Turn ON'}
+              </button>
+            ) : (
+              <span className="text-[10px] text-slate-400 font-bold ml-1" title="Only System Administrators can toggle tuition clearance gates">🔒 Admin Only</span>
+            )}
+          </div>
+
+          {/* 100% Exam Clearance Gate Toggle Switch */}
+          <div className={`px-3 py-1.5 rounded-xl border flex items-center space-x-2 ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-amber-50 text-amber-900 border-amber-300 animate-pulse'}`}>
+            <span className={`w-2.5 h-2.5 rounded-full ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-emerald-600' : 'bg-amber-600'}`}></span>
+            <span className="text-xs font-extrabold uppercase">
+              100% Exam Gate: {clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'ACTIVE' : 'BYPASS (OFF)'}
+            </span>
+            {(user?.role === 'admin' || user?.is_superuser) ? (
+              <button
+                type="button"
+                onClick={handleToggle100ExamGate}
+                disabled={togglingGate}
+                className={`ml-2 px-2.5 py-0.5 text-white text-[10px] font-bold rounded transition-all cursor-pointer ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-amber-700 hover:bg-amber-800' : 'bg-emerald-700 hover:bg-emerald-800'}`}
+                title={clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'Turn OFF 100% gate so all students can take final exams without fee restriction' : 'Turn ON 100% fee gate enforcement for final exams'}
+              >
+                {clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'Turn OFF' : 'Turn ON'}
+              </button>
+            ) : (
+              <span className="text-[10px] text-slate-400 font-bold ml-1" title="Only System Administrators can toggle tuition clearance gates">🔒 Admin Only</span>
             )}
           </div>
         </div>
@@ -1722,8 +1828,7 @@ export default function AdminPage() {
 
       {/* TAB 1: USERS DIRECTORY WITH USER GROUPS, SEARCH & ROLE FILTERS, PAGINATION & BULK DELETE */}
       {activeTab === 'users' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 space-y-6">
+        <div className="space-y-6 w-full animate-fade-in">
             
             {/* Group Navigation Segmented Pills */}
             <div className="flex items-center justify-between bg-slate-100/80 p-1.5 rounded-2xl border border-slate-200/80">
@@ -2185,42 +2290,48 @@ export default function AdminPage() {
                               </span>
                             ) : (
                               <>
+                              <div className="inline-flex items-center gap-1.5 flex-nowrap">
                                 <button
+                                  type="button"
                                   onClick={() => handleStartEdit(u)}
-                                  className="px-2.5 py-1 bg-white border border-emerald-200 hover:bg-emerald-50 text-slate-800 text-[11px] font-bold rounded-lg transition-all shadow-2xs"
+                                  className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[74px] bg-white border border-emerald-200 hover:bg-emerald-50 text-slate-800 text-[11px] font-bold rounded-xl transition-all shadow-2xs cursor-pointer"
                                   title="Edit user details and credentials"
                                 >
-                                  ✏️ Edit
+                                  <span>✏️ Edit</span>
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => { setResetUserObj(u); setNewPasswordInput(''); setShowResetPassVisibility(false); }}
-                                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-lg border border-amber-200 transition-all shadow-2xs"
+                                  className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[74px] bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold rounded-xl border border-amber-200 transition-all shadow-2xs cursor-pointer"
                                   title="Quick reset user password"
                                 >
-                                  🔑 Reset Pass
+                                  <span>🔑 Reset</span>
                                 </button>
                                 {user?.role === 'admin' && user?.id !== u.id && (
                                   <button
+                                    type="button"
                                     onClick={() => handleToggleSuspendUser(u)}
-                                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all shadow-2xs ${
+                                    className={`inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[85px] text-[11px] font-bold rounded-xl border transition-all shadow-2xs cursor-pointer ${
                                       u.is_active === false
                                         ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
                                         : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
                                     }`}
                                     title={u.is_active === false ? "Reactivate user account" : "Suspend user account"}
                                   >
-                                    {u.is_active === false ? '✅ Reactivate' : '⛔ Suspend'}
+                                    <span>{u.is_active === false ? '✅ Active' : '⛔ Suspend'}</span>
                                   </button>
                                 )}
                                 {user?.id !== u.id && (
                                   <button
+                                    type="button"
                                     onClick={() => handleDeleteUser(u.id)}
-                                    className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold rounded-lg border border-red-200 transition-all shadow-2xs"
+                                    className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[74px] bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold rounded-xl border border-red-200 transition-all shadow-2xs cursor-pointer"
                                     title="Delete user account"
                                   >
-                                    🗑️ Delete
+                                    <span>🗑️ Delete</span>
                                   </button>
                                 )}
+                              </div>
                               </>
                             )}
                           </td>
@@ -2273,54 +2384,7 @@ export default function AdminPage() {
               </div>
             </div>
           </div>
-
-          <div className="space-y-6">
-            <div className="green-card rounded-2xl p-6 space-y-4">
-              <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Generate User Invitation</h3>
-              <form onSubmit={handleCreateInvite} className="space-y-3 text-xs">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Invitee Email Address</label>
-                  <input
-                    type="email"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                    placeholder="user@ciu.ac.ug"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Role</label>
-                  <select
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
-                  >
-                    <option value="student">Student</option>
-                    <option value="lecturer">Lecturer</option>
-                    <option value="faculty_admin">Faculty Secretary</option>
-                    <option value="registrar">Academic Registrar</option>
-                    <option value="dean">School Dean</option>
-                    <option value="dvc">Chancellor (DVC)</option>
-                    <option value="vc">Vice-Chancellor (VC)</option>
-                    <option value="platform_coordinator">Platform Coordinator</option>
-                    <option value="admin">System Admin</option>
-                  </select>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-sm transition-all"
-                >
-                  {submitting ? 'Sending...' : 'Generate & Send Invite'}
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
 
       {/* TAB 2: TEMPORARY EXAM / TEST CLEARANCE MANAGER WITH EXCEL BULK UPLOAD */}
       {activeTab === 'temp_clearance' && (
@@ -2347,6 +2411,87 @@ export default function AdminPage() {
               </div>
             </div>
           )}
+
+          {/* Institutional Tuition Clearance Requirement Gates Panel */}
+          <div className="bg-white border-2 border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="font-extrabold text-slate-850 text-sm flex items-center gap-2">
+                  <span>🏛️ Institutional Tuition Clearance Gate Requirements</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                    System Admin Switches
+                  </span>
+                </h4>
+                <p className="text-slate-500 text-xs mt-0.5">
+                  Institutional policy controls governing whether students must satisfy 50% tuition clearance for continuous assessment tests and 100% tuition clearance for final examinations. When turned OFF, all enrolled students can access assessments without fee blocks.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* 50% Test Gate Card */}
+              <div className={`p-4 rounded-2xl border-2 transition-all ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-emerald-50/50 border-emerald-300' : 'bg-amber-50/50 border-amber-300'}`}>
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base">{clearanceGateSetting.is_test_50_gate_enabled !== false ? '🟢' : '🟡'}</span>
+                      <h5 className="font-bold text-slate-900 text-xs">50% Tuition Gate (Tests & Quizzes)</h5>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {clearanceGateSetting.is_test_50_gate_enabled !== false
+                        ? 'Enforced: Students must satisfy at least 50% tuition fee clearance (via CIU TESTS API, Accounts Temporary Clearance, or manual record) to access continuous assessment tests.'
+                        : 'Bypassed (OFF): All enrolled students are permitted to attempt quizzes and continuous assessment tests without tuition fee clearance requirements.'}
+                    </p>
+                  </div>
+                  {(user?.role === 'admin' || user?.is_superuser) ? (
+                    <button
+                      type="button"
+                      onClick={handleToggle50TestGate}
+                      disabled={togglingGate}
+                      className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer shrink-0 ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
+                    >
+                      {clearanceGateSetting.is_test_50_gate_enabled !== false ? 'Switch OFF' : 'Switch ON'}
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 bg-slate-100 text-slate-500 text-[10px] font-bold rounded-lg border border-slate-200 shrink-0" title="Only System Administrators can toggle tuition clearance gates">
+                      🔒 Admin Controlled
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 100% Exam Gate Card */}
+              <div className={`p-4 rounded-2xl border-2 transition-all ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-emerald-50/50 border-emerald-300' : 'bg-amber-50/50 border-amber-300'}`}>
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base">{clearanceGateSetting.is_exam_100_gate_enabled !== false ? '🟢' : '🟡'}</span>
+                      <h5 className="font-bold text-slate-900 text-xs">100% Tuition Gate (Final Examinations)</h5>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {clearanceGateSetting.is_exam_100_gate_enabled !== false
+                        ? 'Enforced: Students must satisfy 100% full tuition fee clearance (via CIU EXAMS API, Accounts Temporary Clearance, or manual record) to sit for final examinations.'
+                        : 'Bypassed (OFF): All enrolled students are permitted to attempt final examinations without tuition fee clearance requirements.'}
+                    </p>
+                  </div>
+                  {(user?.role === 'admin' || user?.is_superuser) ? (
+                    <button
+                      type="button"
+                      onClick={handleToggle100ExamGate}
+                      disabled={togglingGate}
+                      className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer shrink-0 ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
+                    >
+                      {clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'Switch OFF' : 'Switch ON'}
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 bg-slate-100 text-slate-500 text-[10px] font-bold rounded-lg border border-slate-200 shrink-0" title="Only System Administrators can toggle tuition clearance gates">
+                      🔒 Admin Controlled
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
 
           {(user?.role === 'admin' || user?.role === 'accounts') && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2596,7 +2741,7 @@ export default function AdminPage() {
 
       {/* TAB 3: STUDENT ONBOARDING (SINGLE & BATCH EXCEL) */}
       {activeTab === 'excel_onboarding' && (
-        <div className="space-y-6 max-w-4xl mx-auto">
+        <div className="space-y-6 w-full">
           <div className="green-card rounded-2xl p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-emerald-100 pb-3">
               <div>
@@ -3015,16 +3160,22 @@ export default function AdminPage() {
                   When enabled, candidates with 3 tab switches are automatically locked down and auto-submitted with audit logs.
                 </p>
               </div>
-              <button
-                onClick={handleToggleAutoSubmit}
-                className={`self-start px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer ${
-                  proctoringSetting.auto_submit_on_tab_switch !== false
-                    ? 'bg-amber-700 hover:bg-amber-800 text-white'
-                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                }`}
-              >
-                {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Disable Auto-Submit' : 'Enable Auto-Submit'}
-              </button>
+              {(user?.role === 'admin' || user?.is_superuser) ? (
+                <button
+                  onClick={handleToggleAutoSubmit}
+                  className={`self-start px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer ${
+                    proctoringSetting.auto_submit_on_tab_switch !== false
+                      ? 'bg-amber-700 hover:bg-amber-800 text-white'
+                      : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                  }`}
+                >
+                  {proctoringSetting.auto_submit_on_tab_switch !== false ? 'Disable Auto-Submit' : 'Enable Auto-Submit'}
+                </button>
+              ) : (
+                <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200 self-start flex items-center gap-1">
+                  🔒 System Admin Only
+                </span>
+              )}
             </div>
 
             <div className="p-4 rounded-2xl flex flex-col justify-between gap-3 bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-200">
@@ -3041,32 +3192,40 @@ export default function AdminPage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <div className="flex items-center space-x-1.5 bg-white px-2 py-1 rounded-xl border border-blue-200 text-xs">
-                  <span className="text-[11px] font-bold text-slate-600">Keep:</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="365"
-                    value={retentionDaysInput}
-                    onChange={(e) => setRetentionDaysInput(e.target.value)}
-                    className="w-14 px-1 py-0.5 border border-slate-300 rounded font-bold text-center text-xs"
-                  />
-                  <span className="text-[11px] font-bold text-slate-600">days</span>
-                  <button
-                    type="button"
-                    onClick={handleUpdateRetentionDays}
-                    className="px-2.5 py-1 bg-brand-light hover:bg-brand-medium text-white text-[10.5px] font-bold rounded-lg cursor-pointer"
-                  >
-                    Save
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleDeleteExpiredSnapshots}
-                  className="px-3 py-1.5 bg-red-100 hover:bg-red-200 text-red-800 text-xs font-bold rounded-xl transition cursor-pointer border border-red-200"
-                >
-                  🧹 Auto-Prune Expired
-                </button>
+                {(user?.role === 'admin' || user?.is_superuser) ? (
+                  <>
+                    <div className="flex items-center space-x-1.5 bg-white px-2 py-1 rounded-xl border border-blue-200 text-xs">
+                      <span className="text-[11px] font-bold text-slate-600">Keep:</span>
+                      <input
+                        type="number"
+                        min="1"
+                        max="365"
+                        value={retentionDaysInput}
+                        onChange={(e) => setRetentionDaysInput(e.target.value)}
+                        className="w-14 px-1 py-0.5 border border-slate-300 rounded font-bold text-center text-xs"
+                      />
+                      <span className="text-[11px] font-bold text-slate-600">days</span>
+                      <button
+                        type="button"
+                        onClick={handleUpdateRetentionDays}
+                        className="px-2.5 py-1 bg-brand-light hover:bg-brand-medium text-white text-[10.5px] font-bold rounded-lg cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDeleteExpiredSnapshots}
+                      className="px-3 py-1.5 bg-red-100 hover:bg-red-200 text-red-800 text-xs font-bold rounded-xl transition cursor-pointer border border-red-200"
+                    >
+                      🧹 Auto-Prune Expired
+                    </button>
+                  </>
+                ) : (
+                  <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200 flex items-center gap-1">
+                    🔒 System Admin Only
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -3306,6 +3465,87 @@ export default function AdminPage() {
       {/* TAB 5: CLEARED STUDENTS */}
       {activeTab === 'ciu_cleared' && (
         <div className="space-y-6">
+          {/* Institutional Tuition Clearance Requirement Gates Panel */}
+          <div className="bg-white border-2 border-slate-200 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h4 className="font-extrabold text-slate-850 text-sm flex items-center gap-2">
+                  <span>🏛️ Institutional Tuition Clearance Gate Requirements</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                    System Admin Switches
+                  </span>
+                </h4>
+                <p className="text-slate-500 text-xs mt-0.5">
+                  Institutional policy controls governing whether students must satisfy 50% tuition clearance for continuous assessment tests and 100% tuition clearance for final examinations. When turned OFF, all enrolled students can access assessments without fee blocks.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* 50% Test Gate Card */}
+              <div className={`p-4 rounded-2xl border-2 transition-all ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-emerald-50/50 border-emerald-300' : 'bg-amber-50/50 border-amber-300'}`}>
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base">{clearanceGateSetting.is_test_50_gate_enabled !== false ? '🟢' : '🟡'}</span>
+                      <h5 className="font-bold text-slate-900 text-xs">50% Tuition Gate (Tests & Quizzes)</h5>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {clearanceGateSetting.is_test_50_gate_enabled !== false
+                        ? 'Enforced: Students must satisfy at least 50% tuition fee clearance (via CIU TESTS API, Accounts Temporary Clearance, or manual record) to access continuous assessment tests.'
+                        : 'Bypassed (OFF): All enrolled students are permitted to attempt quizzes and continuous assessment tests without tuition fee clearance requirements.'}
+                    </p>
+                  </div>
+                  {(user?.role === 'admin' || user?.is_superuser) ? (
+                    <button
+                      type="button"
+                      onClick={handleToggle50TestGate}
+                      disabled={togglingGate}
+                      className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer shrink-0 ${clearanceGateSetting.is_test_50_gate_enabled !== false ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
+                    >
+                      {clearanceGateSetting.is_test_50_gate_enabled !== false ? 'Switch OFF' : 'Switch ON'}
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 bg-slate-100 text-slate-500 text-[10px] font-bold rounded-lg border border-slate-200 shrink-0" title="Only System Administrators can toggle tuition clearance gates">
+                      🔒 Admin Controlled
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 100% Exam Gate Card */}
+              <div className={`p-4 rounded-2xl border-2 transition-all ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-emerald-50/50 border-emerald-300' : 'bg-amber-50/50 border-amber-300'}`}>
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base">{clearanceGateSetting.is_exam_100_gate_enabled !== false ? '🟢' : '🟡'}</span>
+                      <h5 className="font-bold text-slate-900 text-xs">100% Tuition Gate (Final Examinations)</h5>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {clearanceGateSetting.is_exam_100_gate_enabled !== false
+                        ? 'Enforced: Students must satisfy 100% full tuition fee clearance (via CIU EXAMS API, Accounts Temporary Clearance, or manual record) to sit for final examinations.'
+                        : 'Bypassed (OFF): All enrolled students are permitted to attempt final examinations without tuition fee clearance requirements.'}
+                    </p>
+                  </div>
+                  {(user?.role === 'admin' || user?.is_superuser) ? (
+                    <button
+                      type="button"
+                      onClick={handleToggle100ExamGate}
+                      disabled={togglingGate}
+                      className={`px-3.5 py-1.5 text-xs font-bold rounded-xl transition-all shadow-xs cursor-pointer shrink-0 ${clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-white'}`}
+                    >
+                      {clearanceGateSetting.is_exam_100_gate_enabled !== false ? 'Switch OFF' : 'Switch ON'}
+                    </button>
+                  ) : (
+                    <span className="px-2 py-1 bg-slate-100 text-slate-500 text-[10px] font-bold rounded-lg border border-slate-200 shrink-0" title="Only System Administrators can toggle tuition clearance gates">
+                      🔒 Admin Controlled
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="green-card p-5 rounded-2xl space-y-4">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
               <div>
@@ -3568,27 +3808,88 @@ export default function AdminPage() {
         const paginatedInvites = filteredInvites.slice((safeInvitePage - 1) * invitePageSize, safeInvitePage * invitePageSize);
 
         return (
-          <div className="green-card rounded-2xl p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider flex items-center space-x-2">
-                  <span>Dispatched User Invitations</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-light/10 text-brand-dark">
-                    {filteredInvites.length} of {invitations.length}
-                  </span>
-                </h3>
-                <p className="text-slate-500 text-xs">Manage sent invitations, filter active registration tokens, or revoke pending invites.</p>
+          <div className="space-y-6">
+            {/* Generate & Dispatch User Invitation Card */}
+            <div className="bg-white rounded-2xl p-6 border-2 border-slate-200 shadow-xs space-y-4 animate-fade-in">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-850 uppercase tracking-wider flex items-center space-x-2">
+                    <span>✉️ Generate &amp; Dispatch User Invitation</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                      Automated Registration Token
+                    </span>
+                  </h3>
+                  <p className="text-slate-500 text-xs mt-0.5">
+                    Generate an official registration invitation token and automated invite link for prospective students, lecturers, deans, or administrators.
+                  </p>
+                </div>
               </div>
 
-              <button
-                type="button"
-                onClick={loadInvitations}
-                disabled={loadingInvites}
-                className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all self-start sm:self-auto flex items-center space-x-1"
-              >
-                <span>{loadingInvites ? '🔄 Refreshing...' : '🔄 Refresh Invites'}</span>
-              </button>
+              <form onSubmit={handleCreateInvite} className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs items-end">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Invitee Email Address</label>
+                  <input
+                    type="email"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                    placeholder="e.g. colleague@ciu.ac.ug"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold focus:bg-white focus:ring-1 focus:ring-brand-light"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Assigned Role</label>
+                  <select
+                    value={inviteRole}
+                    onChange={(e) => setInviteRole(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white"
+                  >
+                    <option value="student">Student</option>
+                    <option value="lecturer">Lecturer</option>
+                    <option value="faculty_admin">Faculty Secretary</option>
+                    <option value="registrar">Academic Registrar</option>
+                    <option value="dean">School Dean</option>
+                    <option value="dvc">Chancellor (DVC)</option>
+                    <option value="vc">Vice-Chancellor (VC)</option>
+                    <option value="platform_coordinator">Platform Coordinator</option>
+                    <option value="admin">System Admin</option>
+                  </select>
+                </div>
+
+                <div>
+                  <button
+                    type="submit"
+                    disabled={submitting || !inviteEmail.trim()}
+                    className="w-full py-2 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-xl shadow-xs transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center space-x-1"
+                  >
+                    <span>{submitting ? 'Generating...' : '➕ Send Invite'}</span>
+                  </button>
+                </div>
+              </form>
             </div>
+
+            <div className="green-card rounded-2xl p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-850 uppercase tracking-wider flex items-center space-x-2">
+                    <span>Dispatched User Invitations</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-brand-light/10 text-brand-dark">
+                      {filteredInvites.length} of {invitations.length}
+                    </span>
+                  </h3>
+                  <p className="text-slate-500 text-xs">Manage sent invitations, filter active registration tokens, or revoke pending invites.</p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={loadInvitations}
+                  disabled={loadingInvites}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all self-start sm:self-auto flex items-center space-x-1"
+                >
+                  <span>{loadingInvites ? '🔄 Refreshing...' : '🔄 Refresh Invites'}</span>
+                </button>
+              </div>
 
             {/* Filters Toolbar */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs">
@@ -3674,13 +3975,28 @@ export default function AdminPage() {
                           </td>
                           <td className="px-4 py-3 text-slate-500">{new Date(inv.created_at).toLocaleString()}</td>
                           <td className="px-4 py-3 text-center">
-                            <button
-                              onClick={() => handleDeleteInvite(inv.id)}
-                              className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded border border-red-200 transition-all"
-                              title="Delete invitation token"
-                            >
-                              🗑️ Delete Invite
-                            </button>
+                            <div className="inline-flex items-center justify-center gap-1.5 flex-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const link = `${window.location.origin}/register?token=${inv.id}`;
+                                  navigator.clipboard?.writeText(link);
+                                  setSuccessMsg(`Copied registration invitation link for ${inv.email} to clipboard!`);
+                                }}
+                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[85px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold rounded-xl border border-emerald-200 transition-all cursor-pointer shadow-2xs"
+                                title="Copy registration link with token to clipboard"
+                              >
+                                <span>📋 Copy Link</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteInvite(inv.id)}
+                                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 min-w-[85px] bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold rounded-xl border border-red-200 transition-all cursor-pointer shadow-2xs"
+                                title="Revoke / delete invitation token"
+                              >
+                                <span>🗑️ Revoke</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -3717,7 +4033,8 @@ export default function AdminPage() {
               </>
             )}
           </div>
-        );
+        </div>
+      );
       })()}
 
       {/* TAB 7: AUDIT LOGS */}
@@ -4851,7 +5168,7 @@ export default function AdminPage() {
       {/* MODAL: BULK ONBOARD STAFF (EXCEL .XLS / .XLSX / CSV) */}
       {showBulkStaffModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto custom-scrollbar">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl p-6 md:p-8 space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2">
                 <span className="text-xl">📥</span>
@@ -4979,6 +5296,35 @@ export default function AdminPage() {
                     </span>
                   </div>
 
+                  {bulkStaffResult.created_users?.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto custom-scrollbar border border-emerald-200 bg-emerald-50/40 rounded-lg p-2 text-[11px] space-y-1">
+                      <div className="flex justify-between items-center pb-1 border-b border-emerald-200">
+                        <p className="font-bold text-emerald-900">Onboarded Staff Credentials ({bulkStaffResult.created_users.length}):</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const list = bulkStaffResult.created_users.map(u => `Username: ${u.username} | Name: ${u.name} | Role: ${u.role} | OTP: ${u.one_time_password || u.temporary_password}`).join('\n');
+                            navigator.clipboard?.writeText(list);
+                            setSuccessMsg('Copied all onboarded staff credentials to clipboard.');
+                          }}
+                          className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold cursor-pointer"
+                        >
+                          📋 Copy All Credentials
+                        </button>
+                      </div>
+                      {bulkStaffResult.created_users.map((cu, idx) => (
+                        <div key={idx} className="flex justify-between items-center text-slate-700 py-0.5 border-b border-emerald-100 last:border-0">
+                          <div>
+                            <strong className="text-slate-900">{cu.username}</strong> ({cu.name}) - <span className="uppercase text-[10px] text-brand-dark font-bold">{cu.role}</span>
+                          </div>
+                          <span className="font-mono font-black text-emerald-800 bg-white px-1.5 py-0.5 rounded border border-emerald-200 text-[10.5px]">
+                            {cu.one_time_password || cu.temporary_password}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {bulkStaffResult.skipped_users?.length > 0 && (
                     <div className="max-h-28 overflow-y-auto custom-scrollbar border border-amber-200 bg-amber-50/40 rounded-lg p-2 text-[11px] space-y-1">
                       <p className="font-bold text-amber-900">Skipped Entries / Duplicates:</p>
@@ -5020,7 +5366,7 @@ export default function AdminPage() {
       {/* MODAL: BULK COURSE UNITS ONBOARDING */}
       {showBulkCourseUnitsModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-5 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 md:p-8 space-y-5 shadow-2xl border border-slate-100">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
               <div className="flex items-center space-x-2">
                 <span className="text-2xl">📚</span>
@@ -5184,7 +5530,7 @@ export default function AdminPage() {
           onClick={() => !submittingStaff && setShowSingleStaffModal(false)}
         >
           <div
-            className="bg-white rounded-3xl p-6 max-w-lg w-full space-y-4 shadow-2xl border border-slate-200"
+            className="bg-white rounded-3xl p-6 md:p-8 max-w-3xl w-full space-y-4 shadow-2xl border border-slate-200"
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
@@ -5244,10 +5590,12 @@ export default function AdminPage() {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-900 focus:bg-white focus:ring-2 focus:ring-brand-light/20"
                   >
                     <option value="lecturer">Lecturer</option>
-                    <option value="secretary">Secretary</option>
-                    <option value="dean">Dean</option>
+                    <option value="faculty_admin">Faculty Secretary</option>
+                    <option value="dean">Faculty Dean</option>
                     <option value="registrar">Academic Registrar</option>
                     <option value="accounts">Accounts Personnel</option>
+                    <option value="dvc">Deputy Vice-Chancellor (DVC)</option>
+                    <option value="vc">Vice-Chancellor (VC)</option>
                     {user?.role === 'admin' && (
                       <option value="platform_coordinator">Platform Coordinator</option>
                     )}
@@ -5272,61 +5620,66 @@ export default function AdminPage() {
               </div>
 
               {staffRole === 'lecturer' && (
-                <div className="space-y-3 p-3 bg-slate-50 border border-slate-200 rounded-2xl">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl">
                   <div>
-                    <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">
-                      🏛️ Assigned Faculties (Multiple)
+                    <label className="block text-slate-700 font-bold uppercase mb-1.5 text-[10px]">
+                      🏛️ Assigned Faculties ({staffAssignedFaculties.length})
                     </label>
-                    <div className="max-h-24 overflow-y-auto custom-scrollbar border border-slate-200 rounded-xl p-2 bg-white space-y-1">
+                    <div className="flex flex-wrap gap-1.5 p-2 bg-white rounded-xl border border-slate-200 min-h-[42px]">
                       {faculties.map(f => {
                         const isChecked = staffAssignedFaculties.includes(f.id);
                         return (
-                          <label key={f.id} className="flex items-center space-x-2 p-1 hover:bg-slate-50 rounded cursor-pointer text-xs">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setStaffAssignedFaculties(prev => [...prev, f.id]);
-                                  if (!staffFacultyId) setStaffFacultyId(String(f.id));
-                                } else {
-                                  setStaffAssignedFaculties(prev => prev.filter(id => id !== f.id));
-                                }
-                              }}
-                              className="rounded text-brand-dark focus:ring-brand-light cursor-pointer"
-                            />
-                            <span className="font-bold text-slate-800">{f.code}</span>
-                            <span className="text-slate-600">({f.name})</span>
-                          </label>
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => {
+                              if (isChecked) {
+                                setStaffAssignedFaculties(prev => prev.filter(id => id !== f.id));
+                              } else {
+                                setStaffAssignedFaculties(prev => [...prev, f.id]);
+                                if (!staffFacultyId) setStaffFacultyId(String(f.id));
+                              }
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer border ${
+                              isChecked
+                                ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border-slate-200'
+                            }`}
+                          >
+                            {isChecked ? '✓ ' : '+ '}{f.code}
+                          </button>
                         );
                       })}
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">
-                      📚 Assigned Teaching Course Units
+                    <label className="block text-slate-700 font-bold uppercase mb-1.5 text-[10px]">
+                      📚 Assigned Course Units ({staffAssignedCourseUnits.length})
                     </label>
-                    <div className="max-h-24 overflow-y-auto custom-scrollbar border border-slate-200 rounded-xl p-2 bg-white space-y-1">
-                      {courseUnits.map(u => {
+                    <div className="flex flex-wrap gap-1.5 p-2 bg-white rounded-xl border border-slate-200 min-h-[42px]">
+                      {(staffFacultyId ? courseUnits.filter(u => !u.course || String(u.course.faculty) === String(staffFacultyId)) : courseUnits.slice(0, 16)).map(u => {
                         const isChecked = staffAssignedCourseUnits.includes(u.id);
                         return (
-                          <label key={u.id} className="flex items-center space-x-2 p-1 hover:bg-slate-50 rounded cursor-pointer text-xs">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setStaffAssignedCourseUnits(prev => [...prev, u.id]);
-                                } else {
-                                  setStaffAssignedCourseUnits(prev => prev.filter(id => id !== u.id));
-                                }
-                              }}
-                              className="rounded text-brand-dark focus:ring-brand-light cursor-pointer"
-                            />
-                            <span className="font-mono font-bold text-slate-800">[{u.code}]</span>
-                            <span className="text-slate-700 font-medium">{u.name}</span>
-                          </label>
+                          <button
+                            key={u.id}
+                            type="button"
+                            onClick={() => {
+                              if (isChecked) {
+                                setStaffAssignedCourseUnits(prev => prev.filter(id => id !== u.id));
+                              } else {
+                                setStaffAssignedCourseUnits(prev => [...prev, u.id]);
+                              }
+                            }}
+                            className={`px-2 py-0.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
+                              isChecked
+                                ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                                : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border-slate-200'
+                            }`}
+                            title={u.name}
+                          >
+                            {isChecked ? '✓ ' : '+ '}{u.code}
+                          </button>
                         );
                       })}
                     </div>

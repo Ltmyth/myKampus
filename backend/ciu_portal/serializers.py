@@ -4,7 +4,8 @@ from .models import (
     User, Faculty, Invitation, Course, CourseUnit, Application, Exam, Question, ExamAttempt, 
     Test, TestQuestion, TestAttempt, ClassContent, AttendanceSession, AttendanceRecord,
     ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting, SystemNoticeSetting,
-    TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot
+    TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot,
+    Notification, ProctorMessage, ClearanceGateSetting
 )
 
 
@@ -87,11 +88,13 @@ class UserSerializer(serializers.ModelSerializer):
     temp_clearance_info = serializers.SerializerMethodField()
     effective_tuition_percentage = serializers.SerializerMethodField()
     clearance_level = serializers.SerializerMethodField()
+    is_test_50_gate_enabled = serializers.SerializerMethodField()
+    is_exam_100_gate_enabled = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         list_serializer_class = UserListSerializer
-        fields = ('id', 'username', 'email', 'first_name', 'last_name', 'role', 'phone', 'gender', 'gender_display', 'tuition_paid_percentage', 'effective_tuition_percentage', 'faculty', 'faculty_name', 'faculty_code', 'assigned_faculties', 'assigned_faculty_details', 'assigned_courses', 'assigned_course_codes', 'assigned_course_unit_details', 'reg_number', 'registration_number', 'year_of_study', 'semester', 'academic_year', 'entry_year', 'intake', 'must_change_password', 'is_active', 'is_test_cleared', 'is_exam_cleared', 'is_temp_cleared', 'clearance_source', 'clearance_mode', 'temp_clearance_info', 'clearance_level')
+        fields = ('id', 'username', 'email', 'first_name', 'last_name', 'role', 'phone', 'gender', 'gender_display', 'tuition_paid_percentage', 'effective_tuition_percentage', 'faculty', 'faculty_name', 'faculty_code', 'assigned_faculties', 'assigned_faculty_details', 'assigned_courses', 'assigned_course_codes', 'assigned_course_unit_details', 'reg_number', 'registration_number', 'year_of_study', 'semester', 'academic_year', 'entry_year', 'intake', 'must_change_password', 'is_active', 'is_test_cleared', 'is_exam_cleared', 'is_temp_cleared', 'clearance_source', 'clearance_mode', 'temp_clearance_info', 'clearance_level', 'is_test_50_gate_enabled', 'is_exam_100_gate_enabled')
         read_only_fields = ('role', 'registration_number', 'is_active')
 
     def get_faculty_name(self, obj):
@@ -192,6 +195,12 @@ class UserSerializer(serializers.ModelSerializer):
     def get_effective_tuition_percentage(self, obj):
         return self._get_clearance(obj).get('tuition_paid_percentage', float(obj.tuition_paid_percentage or 0.0))
 
+    def get_is_test_50_gate_enabled(self, obj):
+        return self._get_clearance(obj).get('is_test_50_gate_enabled', True)
+
+    def get_is_exam_100_gate_enabled(self, obj):
+        return self._get_clearance(obj).get('is_exam_100_gate_enabled', True)
+
     def get_clearance_level(self, obj):
         if obj.role != 'student':
             return 100
@@ -221,11 +230,13 @@ class AdminUserSerializer(serializers.ModelSerializer):
     temp_clearance_info = serializers.SerializerMethodField()
     effective_tuition_percentage = serializers.SerializerMethodField()
     clearance_level = serializers.SerializerMethodField()
+    is_test_50_gate_enabled = serializers.SerializerMethodField()
+    is_exam_100_gate_enabled = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         list_serializer_class = UserListSerializer
-        fields = ('id', 'username', 'email', 'password', 'first_name', 'last_name', 'role', 'phone', 'gender', 'gender_display', 'tuition_paid_percentage', 'effective_tuition_percentage', 'faculty', 'faculty_name', 'faculty_code', 'assigned_faculties', 'assigned_faculty_details', 'assigned_courses', 'assigned_course_codes', 'assigned_course_unit_details', 'reg_number', 'registration_number', 'year_of_study', 'semester', 'academic_year', 'entry_year', 'intake', 'must_change_password', 'is_active', 'is_test_cleared', 'is_exam_cleared', 'is_temp_cleared', 'clearance_source', 'clearance_mode', 'temp_clearance_info', 'clearance_level')
+        fields = ('id', 'username', 'email', 'password', 'first_name', 'last_name', 'role', 'phone', 'gender', 'gender_display', 'tuition_paid_percentage', 'effective_tuition_percentage', 'faculty', 'faculty_name', 'faculty_code', 'assigned_faculties', 'assigned_faculty_details', 'assigned_courses', 'assigned_course_codes', 'assigned_course_unit_details', 'reg_number', 'registration_number', 'year_of_study', 'semester', 'academic_year', 'entry_year', 'intake', 'must_change_password', 'is_active', 'is_test_cleared', 'is_exam_cleared', 'is_temp_cleared', 'clearance_source', 'clearance_mode', 'temp_clearance_info', 'clearance_level', 'is_test_50_gate_enabled', 'is_exam_100_gate_enabled')
 
     def get_faculty_name(self, obj):
         fac = resolve_user_faculty(obj)
@@ -371,6 +382,12 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
     def get_effective_tuition_percentage(self, obj):
         return self._get_clearance(obj).get('tuition_paid_percentage', float(obj.tuition_paid_percentage or 0.0))
+
+    def get_is_test_50_gate_enabled(self, obj):
+        return self._get_clearance(obj).get('is_test_50_gate_enabled', True)
+
+    def get_is_exam_100_gate_enabled(self, obj):
+        return self._get_clearance(obj).get('is_exam_100_gate_enabled', True)
 
     def get_clearance_level(self, obj):
         if obj.role != 'student':
@@ -580,6 +597,25 @@ class ExamSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'course': {'required': False}
         }
+
+    def validate(self, attrs):
+        start = attrs.get('scheduled_start')
+        due = attrs.get('due_date')
+        if start or due:
+            eff_start = start or (self.instance.scheduled_start if self.instance else None)
+            eff_due = due or (self.instance.due_date if self.instance else None)
+            if eff_start and eff_due and eff_due > eff_start:
+                attrs['duration_minutes'] = max(1, int(round((eff_due - eff_start).total_seconds() / 60)))
+        elif not self.instance:
+            eff_start = attrs.get('scheduled_start')
+            eff_due = attrs.get('due_date')
+            if eff_start and eff_due and eff_due > eff_start:
+                attrs['duration_minutes'] = max(1, int(round((eff_due - eff_start).total_seconds() / 60)))
+        if 'pass_mark' in attrs:
+            val = attrs['pass_mark']
+            if val is not None and (val < 0.0 or val > 100.0):
+                raise serializers.ValidationError({"pass_mark": "Pass mark must be a percentage score between 0 and 100."})
+        return attrs
 
     def get_approved_by_name(self, obj):
         if obj.approved_by:
@@ -838,7 +874,7 @@ class TestQuestionLecturerSerializer(serializers.ModelSerializer):
 class TestQuestionStudentSerializer(serializers.ModelSerializer):
     class Meta:
         model = TestQuestion
-        fields = ('id', 'test', 'question_text', 'question_type', 'option_a', 'option_b', 'option_c', 'option_d', 'points')
+        fields = ('id', 'test', 'section', 'question_number', 'order_index', 'question_text', 'question_type', 'option_a', 'option_b', 'option_c', 'option_d', 'points')
 
 class TestSerializer(serializers.ModelSerializer):
     course_name = serializers.CharField(source='course.name', read_only=True)
@@ -890,6 +926,21 @@ class TestSerializer(serializers.ModelSerializer):
         model = Test
         fields = '__all__'
         read_only_fields = ('lecturer',)
+
+    def validate(self, attrs):
+        start = attrs.get('scheduled_start')
+        due = attrs.get('due_date')
+        if start or due:
+            eff_start = start or (self.instance.scheduled_start if self.instance else None)
+            eff_due = due or (self.instance.due_date if self.instance else None)
+            if eff_start and eff_due and eff_due > eff_start:
+                attrs['duration_minutes'] = max(1, int(round((eff_due - eff_start).total_seconds() / 60)))
+        elif not self.instance:
+            eff_start = attrs.get('scheduled_start')
+            eff_due = attrs.get('due_date')
+            if eff_start and eff_due and eff_due > eff_start:
+                attrs['duration_minutes'] = max(1, int(round((eff_due - eff_start).total_seconds() / 60)))
+        return attrs
 
     def get_special_students_details(self, obj):
         return [
@@ -1311,6 +1362,23 @@ class SystemNoticeSettingSerializer(serializers.ModelSerializer):
         model = SystemNoticeSetting
         fields = '__all__'
 
+class ClearanceGateSettingSerializer(serializers.ModelSerializer):
+    updated_by_username = serializers.CharField(source='updated_by.username', read_only=True, allow_null=True)
+    updated_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ClearanceGateSetting
+        fields = (
+            'id', 'is_test_50_gate_enabled', 'is_exam_100_gate_enabled',
+            'updated_by', 'updated_by_username', 'updated_by_name', 'updated_at'
+        )
+        read_only_fields = ('id', 'updated_by', 'updated_at')
+
+    def get_updated_by_name(self, obj):
+        if obj.updated_by:
+            return obj.updated_by.get_full_name() or obj.updated_by.username
+        return None
+
 
 class TemporaryClearanceSerializer(serializers.ModelSerializer):
     student_name = serializers.CharField(source='student.get_full_name', read_only=True)
@@ -1492,4 +1560,53 @@ class ProctorSnapshotSerializer(serializers.ModelSerializer):
         if obj.test:
             return obj.test.due_date
         return None
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    sender_name = serializers.SerializerMethodField()
+    recipient_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            'id', 'recipient', 'recipient_name', 'sender', 'sender_name',
+            'title', 'message', 'notification_type', 'action_url',
+            'is_read', 'metadata', 'created_at'
+        ]
+        read_only_fields = ['id', 'created_at']
+
+    def get_sender_name(self, obj):
+        if obj.sender:
+            return obj.sender.get_full_name() or obj.sender.username
+        return 'System Notification'
+
+    def get_recipient_name(self, obj):
+        if obj.recipient:
+            return obj.recipient.get_full_name() or obj.recipient.username
+        return ''
+
+
+class ProctorMessageSerializer(serializers.ModelSerializer):
+    proctor_name = serializers.SerializerMethodField()
+    student_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProctorMessage
+        fields = [
+            'id', 'student', 'student_name', 'proctor', 'proctor_name',
+            'exam', 'test', 'action_type', 'message',
+            'is_acknowledged', 'acknowledged_at', 'created_at'
+        ]
+        read_only_fields = ['id', 'created_at']
+
+    def get_proctor_name(self, obj):
+        if obj.proctor:
+            return obj.proctor.get_full_name() or obj.proctor.username
+        return 'Exam Proctor Officer'
+
+    def get_student_name(self, obj):
+        if obj.student:
+            return obj.student.get_full_name() or obj.student.username
+        return ''
+
 

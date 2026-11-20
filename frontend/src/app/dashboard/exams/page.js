@@ -12,6 +12,7 @@ import AlertBanner from '@/components/AlertBanner';
 import ImageLightboxModal from '@/components/ImageLightboxModal';
 import QuestionTableViewer from '@/components/QuestionTableViewer';
 import StudentCalculationPad from '@/components/StudentCalculationPad';
+import StudentGraphCanvas from '@/components/StudentGraphCanvas';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -165,6 +166,7 @@ export default function ExamsPage() {
   };
 
   const [examSearchQuery, setExamSearchQuery] = useState('');
+  const [clearanceGateSetting, setClearanceGateSetting] = useState({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true });
 
   // Submissions Tab Filter & Pagination States (Exams)
   const [selectedExamFilter, setSelectedExamFilter] = useState('All');
@@ -190,6 +192,7 @@ export default function ExamsPage() {
   const [unitSearchQuery, setUnitSearchQuery] = useState('');
   const [targetCourseUnitIds, setTargetCourseUnitIds] = useState([]);
   const [duration, setDuration] = useState(60);
+  const [passMark, setPassMark] = useState(50);
   const [examYearOfStudy, setExamYearOfStudy] = useState(0); // 0 = All Years, 1-4 = Year X
   const [scheduledStart, setScheduledStart] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -200,6 +203,7 @@ export default function ExamsPage() {
   const [editingExamModal, setEditingExamModal] = useState(null);
   const [editExamTitle, setEditExamTitle] = useState('');
   const [editExamDuration, setEditExamDuration] = useState(60);
+  const [editExamPassMark, setEditExamPassMark] = useState(50);
   const [editExamScheduledStart, setEditExamScheduledStart] = useState('');
   const [editExamDueDate, setEditExamDueDate] = useState('');
   const [editExamSemester, setEditExamSemester] = useState('0');
@@ -207,6 +211,52 @@ export default function ExamsPage() {
   const [editExamAcademicYear, setEditExamAcademicYear] = useState('2026/2027');
   const [editAdditionalCourseUnits, setEditAdditionalCourseUnits] = useState([]);
   const [editExamIsActive, setEditExamIsActive] = useState(true);
+  const [showStudioGraphCanvas, setShowStudioGraphCanvas] = useState(false);
+
+  // Autocalculate duration from scheduled start and stop/due dates
+  const handleScheduledStartChange = (val) => {
+    setScheduledStart(val);
+    if (val && dueDate) {
+      const s = new Date(val).getTime();
+      const d = new Date(dueDate).getTime();
+      if (d > s) {
+        setDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleDueDateChange = (val) => {
+    setDueDate(val);
+    if (scheduledStart && val) {
+      const s = new Date(scheduledStart).getTime();
+      const d = new Date(val).getTime();
+      if (d > s) {
+        setDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleEditScheduledStartChange = (val) => {
+    setEditExamScheduledStart(val);
+    if (val && editExamDueDate) {
+      const s = new Date(val).getTime();
+      const d = new Date(editExamDueDate).getTime();
+      if (d > s) {
+        setEditExamDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleEditDueDateChange = (val) => {
+    setEditExamDueDate(val);
+    if (editExamScheduledStart && val) {
+      const s = new Date(editExamScheduledStart).getTime();
+      const d = new Date(val).getTime();
+      if (d > s) {
+        setEditExamDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
 
   // Live Attempting Students Modal State
   const [liveStudentsModal, setLiveStudentsModal] = useState({
@@ -453,7 +503,7 @@ export default function ExamsPage() {
   async function loadExamData() {
     try {
       setLoading(true);
-      const [examsData, coursesData, unitsData, attemptsData, timetablesData, facsData, usersData, procData] = await Promise.all([
+      const [examsData, coursesData, unitsData, attemptsData, timetablesData, facsData, usersData, procData, gateData] = await Promise.all([
         api.get('/exams/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
@@ -461,7 +511,8 @@ export default function ExamsPage() {
         api.get('/exam-timetables/').catch(() => []),
         api.get('/faculties/').catch(() => []),
         user?.role !== 'student' ? api.get('/admin/users/?role=lecturer').catch(() => []) : Promise.resolve([]),
-        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true }))
+        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true })),
+        api.get('/clearance-gate-settings/').catch(() => ({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true }))
       ]);
 
       setExams(examsData || []);
@@ -471,6 +522,7 @@ export default function ExamsPage() {
       setFaculties(facsData || []);
       setLecturers((usersData || []).filter(u => u.role === 'lecturer'));
       setProctoringSetting(procData || { is_proctoring_enabled: true });
+      if (gateData) setClearanceGateSetting(gateData);
       
       if (user.role === 'student') {
         setAttempts(attemptsData || []);
@@ -1140,6 +1192,7 @@ export default function ExamsPage() {
     setEditingExamModal(exam);
     setEditExamTitle(exam.title);
     setEditExamDuration(exam.duration_minutes || 60);
+    setEditExamPassMark(exam.pass_mark !== undefined && exam.pass_mark !== null ? exam.pass_mark : 50);
     setEditExamScheduledStart(toUgandanDatetimeLocal(exam.scheduled_start));
     setEditExamDueDate(toUgandanDatetimeLocal(exam.due_date));
     setEditExamSemester(String(exam.semester ?? 0));
@@ -1158,18 +1211,21 @@ export default function ExamsPage() {
       setErrorMsg('Permission Denied: Approved exams cannot be edited by the lecturer.');
       return;
     }
-    if (editExamScheduledStart && new Date(editExamScheduledStart).getTime() < Date.now() - 60000) {
-      setErrorMsg('Validation Error: Exam start date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
-      return;
-    }
-    if (editExamDueDate) {
-      if (new Date(editExamDueDate).getTime() < Date.now() - 60000) {
-        setErrorMsg('Validation Error: Exam stop date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
+    const isStrictAdmin = (user?.role === 'admin' || user?.is_superuser);
+    if (isStrictAdmin) {
+      if (editExamScheduledStart && new Date(editExamScheduledStart).getTime() < Date.now() - 60000) {
+        setErrorMsg('Validation Error: Exam start date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
         return;
       }
-      if (editExamScheduledStart && new Date(editExamDueDate).getTime() <= new Date(editExamScheduledStart).getTime()) {
-        setErrorMsg('Validation Error: Stop date & time must be strictly after the start date & time.');
-        return;
+      if (editExamDueDate) {
+        if (new Date(editExamDueDate).getTime() < Date.now() - 60000) {
+          setErrorMsg('Validation Error: Exam stop date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
+          return;
+        }
+        if (editExamScheduledStart && new Date(editExamDueDate).getTime() <= new Date(editExamScheduledStart).getTime()) {
+          setErrorMsg('Validation Error: Stop date & time must be strictly after the start date & time.');
+          return;
+        }
       }
     }
     setErrorMsg('');
@@ -1179,10 +1235,8 @@ export default function ExamsPage() {
     try {
       const payload = {
         title: editExamTitle,
-        duration_minutes: parseInt(editExamDuration),
+        pass_mark: parseFloat(editExamPassMark || 50.0),
         is_active: editExamIsActive,
-        scheduled_start: getUgandanISOString(editExamScheduledStart),
-        due_date: getUgandanISOString(editExamDueDate),
         semester: parseInt(editExamSemester || 0),
         year_of_study: parseInt(editExamYearOfStudy || 0),
         academic_year: (editExamAcademicYear || '2026/2027').trim(),
@@ -1190,6 +1244,12 @@ export default function ExamsPage() {
         is_special: editExamIsSpecial,
         special_students: editExamIsSpecial ? editExamSpecialStudents.map(id => parseInt(id)) : []
       };
+
+      if (isStrictAdmin) {
+        payload.duration_minutes = parseInt(editExamDuration);
+        payload.scheduled_start = getUgandanISOString(editExamScheduledStart);
+        payload.due_date = getUgandanISOString(editExamDueDate);
+      }
 
       await api.patch(`/exams/${editingExamModal.id}/`, payload);
       setSuccessMsg(`Exam paper '${editExamTitle}' updated successfully!`);
@@ -1514,6 +1574,7 @@ export default function ExamsPage() {
         course_unit: selectedCourseUnit ? parseInt(selectedCourseUnit) : null,
         additional_course_units: [],
         duration_minutes: parseInt(duration || 180),
+        pass_mark: parseFloat(passMark || 50.0),
         year_of_study: parseInt(examYearOfStudy || 1),
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(examYearOfStudy || 1)],
         semester: parseInt(examSemester || 1),
@@ -1766,6 +1827,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
   const handleSelectExamForQuestions = async (exam) => {
     setSelectedExam(exam);
+    setActiveTab('studio');
     setErrorMsg('');
     setSuccessMsg('');
     try {
@@ -2044,8 +2106,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
     setErrorMsg('');
     
     // Tuition Fee Gate Check: Must have 100% full tuition clearance (EXAMS API, active Temp Override, or manual >= 100%)!
+    const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false || user?.is_exam_100_gate_enabled === false;
     const tuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-    const isExamCleared = Boolean(user?.is_exam_cleared) || (tuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
+    const isExamCleared = isExamGateOff || Boolean(user?.is_exam_cleared) || (tuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
     
     if (user?.role === 'student' && !isExamCleared) {
       setFeeGateMessage(`Exam Access Barred: 100% tuition clearance or CIU Cleared Students API verification is required to sit for final examinations. Your current clearance level is ${tuitionPaid}%. Please visit the Bursar / Finance Office to clear your outstanding fees balance.`);
@@ -2260,8 +2323,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
     }).filter(fg => fg.totalExams > 0 || !examSearchQuery);
   }, [activeFacultiesList, courses, examsFiltered, examSearchQuery]);
 
+  const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false || user?.is_exam_100_gate_enabled === false;
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-  const isStudentExamCleared = Boolean(user?.is_exam_cleared) || (studentTuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
+  const isStudentExamCleared = isExamGateOff || Boolean(user?.is_exam_cleared) || (studentTuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
   const EXAMS_PER_PAGE = 20;
   const totalExamPages = Math.max(1, Math.ceil(examsFiltered.length / EXAMS_PER_PAGE));
@@ -2269,7 +2333,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
   const paginatedFilteredExams = examsFiltered.slice((safeExamPage - 1) * EXAMS_PER_PAGE, safeExamPage * EXAMS_PER_PAGE);
 
   return (
-    <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
+    <div className="space-y-8 animate-fade-in w-full">
       
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
@@ -2334,16 +2398,25 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             </div>
           )}
 
-          {canBuildExam && !isExecutiveReadOnly && (
+          {activeTab === 'studio' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('exams')}
+              className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl border border-slate-200 transition-all flex items-center space-x-1.5 cursor-pointer"
+              title="Return to Examination Papers list"
+            >
+              <span>← View Examination Papers</span>
+            </button>
+          )}
+
+          {canBuildExam && !isExecutiveReadOnly && activeTab !== 'studio' && (
             <button
               type="button"
               onClick={() => {
-                setActiveTab('exams');
+                setActiveTab('studio');
                 if (myTimetableSlots.length > 0 && !selectedTimetableId) {
                   applyTimetableSlotToExamForm(myTimetableSlots[0]);
                 }
-                const formEl = document.getElementById('create-exam-studio-form');
-                if (formEl) formEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
               }}
               className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
             >
@@ -2351,19 +2424,19 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             </button>
           )}
 
-          {canEditExamStudio && !isExecutiveReadOnly && examsFiltered.length > 0 && (
+          {canEditExamStudio && !isExecutiveReadOnly && examsFiltered.length > 0 && activeTab !== 'studio' && (
             <button
               type="button"
               onClick={() => {
                 const targetExam = selectedExam || examsFiltered.find(e => !isLecturer || e.lecturer === user?.id || e.lecturer_name === user?.username) || examsFiltered[0];
                 if (targetExam) {
                   setSelectedExam(targetExam);
-                  handlePreviewExamScorecard(targetExam);
                 }
+                setActiveTab('studio');
               }}
               className="px-4 py-2 bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
             >
-              <span>✏️ Edit Question Paper</span>
+              <span>✍️ Exam Studio</span>
             </button>
           )}
 
@@ -2419,6 +2492,28 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             {examsFiltered.length}
           </span>
         </button>
+        {(canBuildExam || canEditExamStudio) && !isExecutiveReadOnly && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('studio')}
+            className={`pb-3 text-xs sm:text-sm font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+              activeTab === 'studio'
+                ? 'border-brand-light text-brand-dark'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <span>✍️ Exam Studio</span>
+            {selectedExam ? (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200 truncate max-w-[140px]">
+                {selectedExam.course_code || selectedExam.code || selectedExam.title}
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                New
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveTab('timetables')}
@@ -2710,17 +2805,39 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
       {/* TAB 1: EXAM PAPERS & MANAGEMENT */}
       {activeTab === 'exams' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          
-          {/* Main List Organized Under Faculties */}
-          <div className="lg:col-span-2 space-y-6">
+        <div className="space-y-6 w-full">
             
             {user.role === 'student' ? (
               /* Student Well-Presented High-Density Exams List View */
               <div className="space-y-4">
                 
                 {/* Student Clearance Status Banner */}
-                {isStudentExamCleared ? (
+                {isExamGateOff ? (
+                  <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-100/50 p-4 rounded-2xl border border-blue-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="flex items-center space-x-3">
+                      <span className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center text-lg font-bold shadow-sm">
+                        ✓
+                      </span>
+                      <div>
+                        <h4 className="font-extrabold text-slate-850 text-xs uppercase tracking-wider flex items-center space-x-2">
+                          <span>100% Tuition Fee Clearance Gate Bypassed</span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-800 border border-blue-300">
+                            Gate Turned Off by Admin
+                          </span>
+                        </h4>
+                        <p className="text-[11px] text-slate-600 font-medium">
+                          Institutional Administration has turned off the 100% tuition clearance gate. You are permitted to sit for all scheduled final examinations.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Exams Clearance Gate</span>
+                      <span className="font-extrabold text-xs text-blue-800 bg-white px-2.5 py-1 rounded-xl border border-blue-200 shadow-2xs inline-block">
+                        Gate Disabled (Open)
+                      </span>
+                    </div>
+                  </div>
+                ) : isStudentExamCleared ? (
                   <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100/50 p-4 rounded-2xl border border-emerald-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div className="flex items-center space-x-3">
                       <span className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-lg font-bold shadow-sm">
@@ -2826,7 +2943,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                   const isExpanded = expandedExamIds.includes(examItem.id);
                                   const isApproved = Boolean(examItem.is_approved_by_dean);
                                   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-                                  const isExamCleared = (studentTuitionPaid >= 100.0) || Boolean(user?.is_exam_cleared) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
+                                  const isExamCleared = isExamGateOff || (studentTuitionPaid >= 100.0) || Boolean(user?.is_exam_cleared) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
                                   return (
                                     <Fragment key={examItem.id}>
@@ -3485,11 +3602,11 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                     </div>
                                   </td>
                                   <td className="px-4 py-3 text-center">
-                                    <div className="flex flex-wrap items-center justify-center gap-1">
+                                    <div className="flex flex-wrap items-center justify-center gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() => openLiveStudentsModal(examItem)}
-                                        className="px-2 py-1 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[78px] bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                         title="View attempting candidates live status (Started, Pending, Submitted)"
                                       >
                                         <span>👥 Candidates</span>
@@ -3497,9 +3614,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                       <button
                                         type="button"
                                         onClick={() => toggleExpandExam(examItem.id)}
-                                        className={`px-2 py-1 text-[10px] font-bold rounded-lg border transition-all cursor-pointer ${
+                                        className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] text-[10.5px] font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
                                           isExpanded
-                                            ? 'bg-brand-dark text-white border-brand-dark shadow-xs'
+                                            ? 'bg-brand-dark text-white border-brand-dark'
                                             : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                                         }`}
                                         title="Expand details and preview drawer"
@@ -3509,10 +3626,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                       <button
                                         type="button"
                                         onClick={() => handlePreviewExamScorecard(examItem)}
-                                        className="px-2.5 py-1 bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-extrabold rounded-lg transition-all cursor-pointer shadow-2xs"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[82px] bg-purple-700 hover:bg-purple-800 text-white text-[10.5px] font-extrabold rounded-xl transition-all cursor-pointer shadow-2xs"
                                         title={canManageThisExam ? 'Open Exam Building Studio to edit sections, questions, calculations, images & tables' : 'Preview Question Paper & Scorecard'}
                                       >
-                                        {canManageThisExam ? '✏️ Edit Question Paper' : '👁️ View Paper'}
+                                        <span>{canManageThisExam ? '✏️ Paper Qs' : '👁️ View Paper'}</span>
                                       </button>
                                       {!isExecutiveReadOnly && (
                                         <>
@@ -3521,30 +3638,30 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                               <button
                                                 type="button"
                                                 onClick={() => handleToggleExamPublish(examItem)}
-                                                className={`px-2 py-1 text-[10px] font-extrabold rounded-lg transition-all cursor-pointer ${
+                                                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] text-[10.5px] font-extrabold rounded-xl transition-all cursor-pointer shadow-2xs ${
                                                   examItem.is_active || examItem.is_published
                                                     ? 'bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100'
-                                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs'
+                                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                                 }`}
                                                 title={examItem.is_active || examItem.is_published ? 'Revert exam to Draft' : 'Publish exam and submit for Faculty Dean approval'}
                                               >
-                                                {examItem.is_active || examItem.is_published ? '📁 Revert to Draft' : '🚀 Publish'}
+                                                <span>{examItem.is_active || examItem.is_published ? '📁 Revert' : '🚀 Publish'}</span>
                                               </button>
                                               <button
                                                 type="button"
                                                 onClick={() => handleOpenEditExamModal(examItem)}
-                                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-lg transition-all border border-emerald-200 cursor-pointer"
+                                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[72px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10.5px] font-bold rounded-xl transition-all border border-emerald-300 cursor-pointer shadow-2xs"
                                                 title="Edit exam schedule & details"
                                               >
-                                                ⚙️
+                                                <span>⚙️ Edit</span>
                                               </button>
                                               <button
                                                 type="button"
                                                 onClick={() => handleDeleteExam(examItem)}
-                                                className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg transition-all border border-red-200 cursor-pointer"
+                                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[72px] bg-red-50 hover:bg-red-100 text-red-700 text-[10.5px] font-bold rounded-xl transition-all border border-red-300 cursor-pointer shadow-2xs"
                                                 title="Delete exam paper"
                                               >
-                                                🗑️
+                                                <span>🗑️ Delete</span>
                                               </button>
                                             </>
                                           )}
@@ -3553,10 +3670,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                               type="button"
                                               onClick={() => handleToggleDeanApproval(examItem)}
                                               disabled={!examItem.is_published && !examItem.is_active && !isApproved}
-                                              className={`px-2.5 py-1 text-[10px] font-extrabold rounded-lg transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[82px] text-[10.5px] font-extrabold rounded-xl transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-2xs ${
                                                 isApproved
                                                   ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                                                  : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-2xs'
+                                                  : 'bg-emerald-700 hover:bg-emerald-800 text-white'
                                               }`}
                                               title={
                                                 !examItem.is_published && !examItem.is_active && !isApproved
@@ -3566,21 +3683,21 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                                   : 'Approve Published Examination Paper (Faculty Dean)'
                                               }
                                             >
-                                              {isApproved ? '↩️ Revoke Approval' : '✅ Approve Exam'}
+                                              <span>{isApproved ? '↩️ Revoke' : '✅ Approve'}</span>
                                             </button>
                                           )}
                                           {isRegistrarOrStaff && (
                                             <button
                                               type="button"
                                               onClick={() => handleReleaseExamResults(examItem.id)}
-                                              className={`px-2 py-1 text-[10px] font-bold rounded-lg transition-all cursor-pointer ${
+                                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs ${
                                                 examItem.is_results_released
-                                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                                  : 'bg-brand-light text-white'
+                                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200'
+                                                  : 'bg-brand-light hover:bg-brand-medium text-white'
                                               }`}
                                               title={examItem.is_results_released ? 'Withhold exam results' : 'Release exam results to students'}
                                             >
-                                              {examItem.is_results_released ? '🔒' : '📢'}
+                                              <span>{examItem.is_results_released ? '🔒 Withhold' : '📢 Release'}</span>
                                             </button>
                                           )}
                                         </>
@@ -3588,18 +3705,18 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                       <button
                                         type="button"
                                         onClick={() => handleDownloadExamTxt(examItem)}
-                                        className="px-1.5 py-1 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-0.5"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                         title="Download Exam Question Paper (.txt format)"
                                       >
-                                        <span>📄 TXT</span>
+                                        <span>📄 Aiken TXT</span>
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => downloadResultsCSV(examItem.id)}
-                                        className="p-1 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-bold rounded-lg cursor-pointer"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                         title="Export Results CSV"
                                       >
-                                        📊
+                                        <span>📊 Results CSV</span>
                                       </button>
                                     </div>
                                   </td>
@@ -3772,9 +3889,41 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
               </div>
             )}
           </div>
+      )}
 
-          {/* Right Column Form: Create Exam / Question Editor */}
-          <div id="create-exam-studio-form" className="space-y-6">
+      {/* DEDICATED TAB: EXAM STUDIO (Question Studio, Exam Creator & .TXT Studio) */}
+      {(canBuildExam || canEditExamStudio) && !isExecutiveReadOnly && activeTab === 'studio' && (
+        <div id="create-exam-studio-form" className="space-y-6 w-full animate-fade-in">
+          {/* Exam Studio Top Navigation & Status Bar */}
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center space-x-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-purple-700 to-indigo-600 flex items-center justify-center text-white text-lg shadow-sm shrink-0">
+                ✍️
+              </div>
+              <div>
+                <h3 className="font-extrabold text-slate-850 text-sm flex items-center gap-2">
+                  <span>CIU Examination Authoring Studio</span>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
+                    Dedicated Workspace
+                  </span>
+                </h3>
+                <p className="text-slate-500 text-xs">
+                  Create examination papers, author Section A/B/C/D questions, format tabular data, and configure pass marks.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center space-x-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('exams')}
+                className="px-3.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center space-x-1"
+                title="Return to Examination Papers list"
+              >
+                <span>← View Examination Papers</span>
+              </button>
+            </div>
+          </div>
             
             {isLecturer && !isTimetabledLecturer && (
               <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-5 space-y-2.5 text-xs text-amber-950 shadow-xs">
@@ -4000,15 +4149,32 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Duration (Minutes — Auto-Picked from Timetable)</label>
-                    <input
-                      type="number"
-                      value={duration}
-                      onChange={(e) => setDuration(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
-                      required
-                    />
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Duration (Mins — Autocalculated)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        value={duration}
+                        onChange={(e) => setDuration(e.target.value)}
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-900"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Pass Mark (%) *</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={passMark}
+                        onChange={(e) => setPassMark(e.target.value)}
+                        placeholder="50"
+                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-900 focus:ring-1 focus:ring-brand-light"
+                        required
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -4053,7 +4219,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         <input
                           type="datetime-local"
                           value={scheduledStart}
-                          onChange={(e) => setScheduledStart(e.target.value)}
+                          onChange={(e) => handleScheduledStartChange(e.target.value)}
                           className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
                         />
                       </div>
@@ -4065,7 +4231,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         <input
                           type="datetime-local"
                           value={dueDate}
-                          onChange={(e) => setDueDate(e.target.value)}
+                          onChange={(e) => handleDueDateChange(e.target.value)}
                           className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
                         />
                       </div>
@@ -4252,6 +4418,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                       <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${selectedExam.is_approved_by_dean ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-slate-100 text-slate-700 border border-slate-300'}`}>
                         {selectedExam.is_approved_by_dean ? '✅ Dean Approved' : '⏳ Pending Dean Approval'}
                       </span>
+                      <span className="px-2 py-0.5 rounded text-[9.5px] font-black uppercase bg-blue-100 text-blue-900 border border-blue-300">
+                        🎯 Pass Mark: {selectedExam.pass_mark ?? 50}%
+                      </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -4401,8 +4570,6 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 )}
               </div>
             )}
-
-          </div>
 
         </div>
       )}
@@ -4664,7 +4831,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                     type="button"
                                     onClick={() => {
                                       setSelectedExam(linkedExam);
-                                      handlePreviewExamScorecard(linkedExam);
+                                      setActiveTab('studio');
                                     }}
                                     className="px-2 py-1 bg-purple-700 hover:bg-purple-800 text-white text-[10px] font-bold rounded-lg cursor-pointer"
                                   >
@@ -4675,11 +4842,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                     type="button"
                                     onClick={() => {
                                       applyTimetableSlotToExamForm(tt);
-                                      setActiveTab('exams');
-                                      setTimeout(() => {
-                                        const el = document.getElementById('create-exam-studio-form');
-                                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                                      }, 100);
+                                      setActiveTab('studio');
                                     }}
                                     className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold rounded-lg cursor-pointer"
                                   >
@@ -4785,7 +4948,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                             type="button"
                             onClick={() => {
                               setSelectedExam(linkedExam);
-                              handlePreviewExamScorecard(linkedExam);
+                              setActiveTab('studio');
                             }}
                             className="px-3 py-1.5 bg-purple-700 hover:bg-purple-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
                           >
@@ -4796,11 +4959,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                             type="button"
                             onClick={() => {
                               applyTimetableSlotToExamForm(tt);
-                              setActiveTab('exams');
-                              setTimeout(() => {
-                                const el = document.getElementById('create-exam-studio-form');
-                                if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                              }, 100);
+                              setActiveTab('studio');
                             }}
                             className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs cursor-pointer"
                           >
@@ -6452,6 +6611,41 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                   />
                 </div>
 
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowStudioGraphCanvas(prev => !prev)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer flex items-center gap-1.5 ${
+                      showStudioGraphCanvas
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border-indigo-300'
+                    }`}
+                  >
+                    <span>📈</span>
+                    <span>{showStudioGraphCanvas ? 'Hide Graph & Diagram Canvas' : 'Open Graph Canvas (Plot / Draw Diagram with Editable Axes & Coordinates)'}</span>
+                  </button>
+                </div>
+
+                {showStudioGraphCanvas && (
+                  <div className="pt-2 animate-slide-up">
+                    <StudentGraphCanvas
+                      initialImage={examQEditForm.image_data || null}
+                      title="Author / Plot Question Graph & Curves"
+                      onSaveGraph={(dataUrl) => {
+                        setExamQEditForm(prev => ({
+                          ...prev,
+                          image_data: dataUrl,
+                          allow_student_graph: true,
+                          image_caption: prev.image_caption || 'Figure: Plotted Graph / Coordinate Diagram'
+                        }));
+                        setShowStudioGraphCanvas(false);
+                        showToastSuccess('Plotted graph attached to question!');
+                      }}
+                      onCancel={() => setShowStudioGraphCanvas(false)}
+                    />
+                  </div>
+                )}
+
                 {examQEditForm.image_data && (
                   <div className="p-2.5 bg-slate-50 border border-teal-200 rounded-xl text-center space-y-1">
                     <img
@@ -6772,7 +6966,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-black/20 p-3.5 rounded-xl border border-white/10 text-xs">
                   <div>
                     <span className="text-white/60 text-[10px] uppercase font-bold block">Pass Grade Target</span>
-                    <span className="font-extrabold text-emerald-300">50.0%</span>
+                    <span className="font-extrabold text-emerald-300">{examScorecardPreviewData.pass_mark ?? 50.0}%</span>
                   </div>
                   <div>
                     <span className="text-white/60 text-[10px] uppercase font-bold block">Exam Duration</span>

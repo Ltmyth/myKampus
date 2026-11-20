@@ -21,7 +21,8 @@ from .models import (
     User, Faculty, Invitation, Course, CourseUnit, Application, Exam, Question, 
     ExamAttempt, Test, TestQuestion, TestAttempt, ClassContent, AttendanceSession, AttendanceRecord,
     ClassTimetable, ExamTimetable, SystemLog, ProctoringSetting, SystemNoticeSetting, log_system_event,
-    TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot
+    TemporaryClearance, QuestionBank, QuestionBankItem, ProctorSnapshot,
+    Notification, ProctorMessage, ClearanceGateSetting
 )
 from .serializers import (
     resolve_user_faculty,
@@ -31,8 +32,9 @@ from .serializers import (
     TestSerializer, TestQuestionLecturerSerializer, TestQuestionStudentSerializer, TestAttemptSerializer,
     ClassContentSerializer, AttendanceSessionSerializer, AttendanceRecordSerializer,
     ClassTimetableSerializer, ExamTimetableSerializer, SystemLogSerializer, ProctoringSettingSerializer,
-    SystemNoticeSettingSerializer,
-    TemporaryClearanceSerializer, QuestionBankSerializer, QuestionBankItemSerializer, ProctorSnapshotSerializer
+    SystemNoticeSettingSerializer, ClearanceGateSettingSerializer,
+    TemporaryClearanceSerializer, QuestionBankSerializer, QuestionBankItemSerializer, ProctorSnapshotSerializer,
+    NotificationSerializer, ProctorMessageSerializer
 )
 
 from .permissions import (
@@ -54,6 +56,24 @@ def authenticate_token_param(request):
                 request.user = user
             except Exception:
                 pass
+
+
+def create_notification(recipient, title, message, notification_type='system', sender=None, action_url=None, metadata=None):
+    try:
+        if not recipient:
+            return None
+        return Notification.objects.create(
+            recipient=recipient,
+            sender=sender,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            action_url=action_url,
+            metadata=metadata or {}
+        )
+    except Exception as e:
+        logger.error(f"Error creating notification: {e}")
+        return None
 
 # 1. Custom JWT Token Auth to return role & profile info directly on login
 class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
@@ -146,6 +166,8 @@ class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
             'tuition_paid_percentage': clearance_info['tuition_paid_percentage'],
             'is_exam_cleared': clearance_info['is_exam_cleared'],
             'is_test_cleared': clearance_info['is_test_cleared'],
+            'is_test_50_gate_enabled': clearance_info.get('is_test_50_gate_enabled', True),
+            'is_exam_100_gate_enabled': clearance_info.get('is_exam_100_gate_enabled', True),
             'clearance_source': clearance_info['source'],
             'must_change_password': self.user.must_change_password,
             'is_active': self.user.is_active,
@@ -1386,6 +1408,10 @@ class AdminUserViewSet(viewsets.ModelViewSet):
     def onboard_single_staff(self, request):
         is_coordinator = request.user.role == 'platform_coordinator'
         role = (request.data.get('role') or 'lecturer').strip().lower()
+        if role in ['secretary', 'faculty_secretary']:
+            role = 'faculty_admin'
+        elif role == 'coordinator':
+            role = 'platform_coordinator'
 
         # Platform Coordinator cannot create System Admin accounts
         if is_coordinator and role == 'admin':
@@ -1416,10 +1442,21 @@ class AdminUserViewSet(viewsets.ModelViewSet):
 
         email = (request.data.get('email') or '').strip().lower()
         username = (request.data.get('username') or '').strip()
-        phone = (request.data.get('phone') or '').strip()
+        phone = (request.data.get('phone') or request.data.get('phone_number') or '').strip()
         gender = normalize_gender(request.data.get('gender'))
         faculty_id = request.data.get('faculty_id') or request.data.get('faculty')
-        raw_password = (request.data.get('password') or request.data.get('default_password') or 'Kampus@2026').strip()
+        provided_pass = (
+            request.data.get('initial_password') or
+            request.data.get('password') or
+            request.data.get('custom_password') or
+            request.data.get('one_time_password') or
+            request.data.get('default_password')
+        )
+        if provided_pass and str(provided_pass).strip():
+            raw_password = str(provided_pass).strip()
+        else:
+            import random
+            raw_password = f"CIU-{random.randint(100000, 999999)}"
 
         if not email and not username:
             return Response({'detail': 'Email address is required to onboard staff.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1455,6 +1492,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             last_name=last_name,
             role=role,
             phone=phone,
+            phone_number=phone,
             gender=gender,
             faculty=faculty,
             must_change_password=True,
@@ -1491,6 +1529,9 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         if assigned_units_data:
             cu_objs = CourseUnit.objects.filter(id__in=[int(x) for x in assigned_units_data if str(x).isdigit()])
             new_staff.assigned_course_units.set(cu_objs)
+            # also link courses of these units
+            linked_courses = Course.objects.filter(units__in=cu_objs).distinct()
+            new_staff.assigned_courses.add(*linked_courses)
 
         if faculty:
             if role == 'dean' and not faculty.dean:
@@ -1504,11 +1545,14 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         log_system_event(request.user, "SINGLE_STAFF_ONBOARDED", level="AUDIT", details=msg)
         return Response({
             'detail': msg,
+            'role': new_staff.role,
+            'one_time_password': raw_password,
             'staff': AdminUserSerializer(new_staff).data,
             'credentials': {
                 'username': new_staff.username,
                 'email': new_staff.email,
                 'temporary_password': raw_password,
+                'one_time_password': raw_password,
                 'role': new_staff.role,
                 'role_display': new_staff.get_role_display(),
                 'faculty': faculty.code if faculty else None
@@ -1527,7 +1571,18 @@ class AdminUserViewSet(viewsets.ModelViewSet):
         intake_raw = (request.data.get('intake') or 'January Intake').strip()
         year_of_study_raw = request.data.get('year_of_study') or 1
         semester_raw = request.data.get('semester') or 1
-        raw_password = (request.data.get('password') or request.data.get('default_password') or request.data.get('one_time_password') or 'Kampus@2026').strip()
+        provided_pass = (
+            request.data.get('initial_password') or
+            request.data.get('password') or
+            request.data.get('custom_password') or
+            request.data.get('one_time_password') or
+            request.data.get('default_password')
+        )
+        if provided_pass and str(provided_pass).strip():
+            raw_password = str(provided_pass).strip()
+        else:
+            import random
+            raw_password = f"CIU-{random.randint(100000, 999999)}"
 
         if not reg_number:
             return Response({'detail': 'Registration Number is required to onboard a student.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1949,6 +2004,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
             raw_username = ''
             raw_role = ''
             raw_faculty = ''
+            raw_pwd_col = ''
 
             for k, v in row.items():
                 k_clean = str(k).strip().lower()
@@ -1968,6 +2024,8 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                     raw_role = raw_role or val_str
                 elif any(x in k_clean for x in ['faculty', 'department', 'school']):
                     raw_faculty = raw_faculty or val_str
+                elif any(x in k_clean for x in ['password', 'otp', 'one time password', 'temp password', 'initial password']):
+                    raw_pwd_col = raw_pwd_col or val_str
 
             if not raw_name and not raw_username and not raw_email:
                 continue
@@ -2042,6 +2100,9 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                 continue
 
             try:
+                staff_otp = raw_pwd_col or default_password or f"CIU-{random.randint(100000, 999999)}"
+                row_pwd_hash = make_password(staff_otp) if staff_otp != default_password else hashed_default_pwd
+
                 new_user = User(
                     username=username,
                     email=email,
@@ -2051,7 +2112,7 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                     gender=gender_val,
                     role=target_role,
                     faculty=target_faculty,
-                    password=hashed_default_pwd,
+                    password=row_pwd_hash,
                     must_change_password=True
                 )
                 new_user.save()
@@ -2064,7 +2125,9 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                     'email': new_user.email,
                     'phone': new_user.phone,
                     'role': new_user.role,
-                    'faculty': target_faculty.code if target_faculty else None
+                    'faculty': target_faculty.code if target_faculty else None,
+                    'one_time_password': staff_otp,
+                    'temporary_password': staff_otp
                 })
             except Exception as e:
                 skipped_count += 1
@@ -2506,7 +2569,8 @@ class AdminUserViewSet(viewsets.ModelViewSet):
                     'intake': intake_val,
                     'year_of_study': year_of_study,
                     'semester': semester,
-                    'one_time_password': otp_pass
+                    'one_time_password': otp_pass,
+                    'temporary_password': otp_pass
                 })
             except Exception as e:
                 skipped_count += 1
@@ -4200,6 +4264,22 @@ def parse_aiken_questions(raw_text):
 class ExamViewSet(viewsets.ModelViewSet):
     serializer_class = ExamSerializer
 
+    def update(self, request, *args, **kwargs):
+        user = request.user
+        is_admin = user and (user.role == 'admin' or user.is_superuser)
+        time_fields = ['scheduled_start', 'due_date', 'duration_minutes', 'duration']
+        for tf in time_fields:
+            if tf in request.data:
+                if not is_admin:
+                    return Response({
+                        'detail': 'Permission Denied: Exam scheduled start time, due date, and duration can only be modified by System Administrators.'
+                    }, status=status.HTTP_400_BAD_REQUEST)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs['partial'] = True
+        return self.update(request, *args, **kwargs)
+
     def get_queryset(self):
         user = self.request.user
         if not user or not user.is_authenticated:
@@ -4828,6 +4908,18 @@ class ExamViewSet(viewsets.ModelViewSet):
             exam.approved_at = None
             exam.review_status = 'pending_approval'
         exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at', 'review_status', 'reviewed_by', 'reviewed_at'])
+
+        if target_approval and exam.lecturer:
+            create_notification(
+                recipient=exam.lecturer,
+                sender=user,
+                title=f"✅ Exam Paper Approved: {exam.title}",
+                message=f"Dean {user.get_full_name() or user.username} approved examination paper '{exam.title}' ({getattr(exam.course, 'code', '')}).",
+                notification_type='exam_review',
+                action_url="/dashboard/exams/",
+                metadata={'exam_id': exam.id, 'status': 'approved'}
+            )
+
         log_system_event(
             user,
             "EXAM_DEAN_APPROVAL_UPDATED",
@@ -4867,6 +4959,17 @@ class ExamViewSet(viewsets.ModelViewSet):
         exam.is_active = False
         exam.save(update_fields=['review_status', 'dean_review_comments', 'reviewed_by', 'reviewed_at', 'is_approved_by_dean', 'is_published', 'is_active'])
 
+        if exam.lecturer:
+            create_notification(
+                recipient=exam.lecturer,
+                sender=user,
+                title=f"⚠️ Exam Paper Sent Back: {exam.title}",
+                message=f"Dean {user.get_full_name() or user.username} sent back '{exam.title}' for revision. Comments: {comments}",
+                notification_type='exam_review',
+                action_url="/dashboard/exams/",
+                metadata={'exam_id': exam.id, 'status': 'needs_revision'}
+            )
+
         log_system_event(
             user,
             "EXAM_SENT_BACK_FOR_REVISION",
@@ -4896,6 +4999,20 @@ class ExamViewSet(viewsets.ModelViewSet):
         exam.is_results_released = not exam.is_results_released
         exam.save()
         log_system_event(user, "EXAM_RESULTS_RELEASE_TOGGLED", level="AUDIT", details=f"Exam '{exam.title}' ({exam.course.code}) results released status set to {exam.is_results_released}")
+
+        if exam.is_results_released:
+            candidate_students = User.objects.filter(exam_attempts__exam=exam).distinct()
+            for cand in candidate_students:
+                create_notification(
+                    recipient=cand,
+                    sender=user,
+                    title=f"📢 Exam Results Released: {exam.title}",
+                    message=f"Official scorecards and results for examination '{exam.title}' ({getattr(exam.course, 'code', '')}) have been released.",
+                    notification_type='results_released',
+                    action_url=f"/dashboard/exams/{exam.id}/results/",
+                    metadata={'exam_id': exam.id}
+                )
+
         return Response({
             'detail': f"Exam results release status updated to: {'RELEASED TO STUDENTS' if exam.is_results_released else 'HIDDEN'}",
             'is_results_released': exam.is_results_released
@@ -5966,6 +6083,18 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if auto_submitted_reason:
             log_details += f" | Reason: {auto_submitted_reason}"
         log_system_event(request.user, action_name, level="AUDIT", details=log_details)
+
+        if attempt.exam and attempt.exam.lecturer:
+            create_notification(
+                recipient=attempt.exam.lecturer,
+                sender=request.user,
+                title=f"📝 New Exam Submission: {attempt.exam.title}",
+                message=f"Student {stu_name} ({stu_reg}) submitted their final examination paper for {getattr(attempt.exam.course_unit, 'code', '') or getattr(attempt.exam.course, 'code', '')}.",
+                notification_type='submission',
+                action_url=f"/dashboard/exams/{attempt.exam.id}/results/",
+                metadata={'exam_id': attempt.exam.id, 'attempt_id': attempt.id, 'student_id': request.user.id}
+            )
+
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
@@ -6537,7 +6666,7 @@ class TestViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsDean])
     def preview_scorecard(self, request, pk=None):
         test_obj = self.get_object()
-        questions = test_obj.questions.all()
+        questions = test_obj.questions.all().order_by('section', 'order_index', 'id')
         questions_data = TestQuestionLecturerSerializer(questions, many=True).data
 
         test_attempts = TestAttempt.objects.filter(test=test_obj, completed_at__isnull=False)
@@ -6589,6 +6718,20 @@ class TestViewSet(viewsets.ModelViewSet):
             test_obj.is_results_released = not test_obj.is_results_released
         test_obj.save()
         log_system_event(request.user, f"Test Results Release Status set to {test_obj.is_results_released} for {test_obj.title}", level="INFO")
+
+        if test_obj.is_results_released:
+            candidate_students = User.objects.filter(test_attempts__test=test_obj).distinct()
+            for cand in candidate_students:
+                create_notification(
+                    recipient=cand,
+                    sender=request.user,
+                    title=f"📢 Test Results Released: {test_obj.title}",
+                    message=f"Official scorecards and results for test '{test_obj.title}' ({getattr(test_obj.course, 'code', '')}) have been released.",
+                    notification_type='results_released',
+                    action_url=f"/dashboard/tests/{test_obj.id}/results/",
+                    metadata={'test_id': test_obj.id}
+                )
+
         return Response({
             'detail': f"Test results release status set to {'RELEASED' if test_obj.is_results_released else 'WITHHELD'}.",
             'is_results_released': test_obj.is_results_released
@@ -6600,14 +6743,25 @@ class TestViewSet(viewsets.ModelViewSet):
         user = request.user
 
         if request.method == 'GET':
-            questions = list(test_obj.questions.all().order_by('id'))
+            questions = list(test_obj.questions.all().order_by('section', 'order_index', 'id'))
             if user.role == 'student':
                 # Shuffle test questions for each student launch or attempt to have a different sequence of the same questions
                 attempt = TestAttempt.objects.filter(student=user, test=test_obj).order_by('-started_at').first()
                 seed_key = f"{attempt.id if attempt else user.id}_{user.id}_{test_obj.id}"
                 rng = random.Random(seed_key)
-                shuffled_questions = list(questions)
-                rng.shuffle(shuffled_questions)
+
+                # Group questions by section, shuffle within each section, and flatten
+                sections = collections.OrderedDict()
+                for q in questions:
+                    sec = getattr(q, 'section', 'A') or 'A'
+                    sections.setdefault(sec, []).append(q)
+
+                shuffled_questions = []
+                for sec, q_list in sections.items():
+                    sec_copy = list(q_list)
+                    rng.shuffle(sec_copy)
+                    shuffled_questions.extend(sec_copy)
+
                 serializer = TestQuestionStudentSerializer(shuffled_questions, many=True)
             else:
                 serializer = TestQuestionLecturerSerializer(questions, many=True)
@@ -7208,6 +7362,18 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if auto_submitted_reason:
             log_details += f" | Reason: {auto_submitted_reason}"
         log_system_event(request.user, action_name, level="AUDIT", details=log_details)
+
+        if attempt.test and attempt.test.lecturer:
+            create_notification(
+                recipient=attempt.test.lecturer,
+                sender=request.user,
+                title=f"📝 New Test Submission: {attempt.test.title}",
+                message=f"Student {stu_name} ({stu_reg}) submitted their test for {getattr(attempt.test.course_unit, 'code', '') or getattr(attempt.test.course, 'code', '')}.",
+                notification_type='submission',
+                action_url=f"/dashboard/tests/{attempt.test.id}/results/",
+                metadata={'test_id': attempt.test.id, 'attempt_id': attempt.id, 'student_id': request.user.id}
+            )
+
         return Response(TestAttemptSerializer(attempt, context={'request': request}).data)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.IsAuthenticated])
@@ -9180,6 +9346,22 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
             return [permissions.IsAuthenticated()]
         return [permissions.IsAuthenticated(), (IsFacultyAdmin | IsRegistrar | IsAdmin | IsPlatformCoordinator)()]
 
+    def update(self, request, *args, **kwargs):
+        user = request.user
+        is_admin = user and (user.role == 'admin' or user.is_superuser)
+        time_fields = ['exam_date', 'start_time', 'end_time']
+        for tf in time_fields:
+            if tf in request.data:
+                if not is_admin:
+                    return Response({
+                        'detail': 'Permission Denied: Exam timetable date and times can only be modified by System Administrators.'
+                    }, status=status.HTTP_403_FORBIDDEN)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        kwargs['partial'] = True
+        return self.update(request, *args, **kwargs)
+
     def get_queryset(self):
         user = self.request.user
         qs = ExamTimetable.objects.select_related('faculty', 'course', 'course_unit', 'lecturer', 'invigilator', 'exam').prefetch_related('course_unit__lecturers', 'additional_courses').all().order_by('exam_date', 'start_time')
@@ -9547,6 +9729,125 @@ class ProctoringSettingViewSet(viewsets.ModelViewSet):
         return Response(ProctoringSettingSerializer(setting).data)
 
 
+# 17c. Clearance Gate Settings ViewSet (System Admin Controlled 50% & 100% Fee Gates)
+class ClearanceGateSettingViewSet(viewsets.ModelViewSet):
+    """
+    Manages global 50% (Tests) and 100% (Exams) tuition clearance requirement gates.
+    Only system administrators can toggle these switches on or off.
+    When gates are disabled, all students are permitted to access tests/exams.
+    """
+    queryset = ClearanceGateSetting.objects.all()
+    serializer_class = ClearanceGateSettingSerializer
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve']:
+            return [permissions.IsAuthenticated()]
+        return [permissions.IsAuthenticated(), IsAdmin()]
+
+    def list(self, request, *args, **kwargs):
+        setting = ClearanceGateSetting.get_settings()
+        return Response(ClearanceGateSettingSerializer(setting).data)
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def toggle_50_test_gate(self, request):
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only institutional system administrators are authorized to toggle the 50% tuition clearance test gate.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        setting = ClearanceGateSetting.get_settings()
+        new_val = request.data.get('is_test_50_gate_enabled')
+        if new_val is not None:
+            if isinstance(new_val, str):
+                setting.is_test_50_gate_enabled = new_val.strip().lower() in ['true', '1', 'yes', 'on']
+            else:
+                setting.is_test_50_gate_enabled = bool(new_val)
+        else:
+            setting.is_test_50_gate_enabled = not setting.is_test_50_gate_enabled
+        setting.updated_by = request.user
+        setting.save()
+        status_label = "ENABLED (50% Tuition Fee Requirement Enforced)" if setting.is_test_50_gate_enabled else "DISABLED (All Students Permitted to Attempt Tests)"
+        log_system_event(
+            request.user,
+            "CLEARANCE_GATE_50_TEST_TOGGLED",
+            level='AUDIT',
+            details=f"Admin {request.user.username} set 50% Test Tuition Gate to {status_label}."
+        )
+        return Response({
+            'detail': f"50% Test Tuition Gate is now {status_label}.",
+            'setting': ClearanceGateSettingSerializer(setting).data,
+            'is_test_50_gate_enabled': setting.is_test_50_gate_enabled,
+            'is_exam_100_gate_enabled': setting.is_exam_100_gate_enabled
+        })
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def toggle_100_exam_gate(self, request):
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only institutional system administrators are authorized to toggle the 100% tuition clearance exam gate.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        setting = ClearanceGateSetting.get_settings()
+        new_val = request.data.get('is_exam_100_gate_enabled')
+        if new_val is not None:
+            if isinstance(new_val, str):
+                setting.is_exam_100_gate_enabled = new_val.strip().lower() in ['true', '1', 'yes', 'on']
+            else:
+                setting.is_exam_100_gate_enabled = bool(new_val)
+        else:
+            setting.is_exam_100_gate_enabled = not setting.is_exam_100_gate_enabled
+        setting.updated_by = request.user
+        setting.save()
+        status_label = "ENABLED (100% Tuition Fee Requirement Enforced)" if setting.is_exam_100_gate_enabled else "DISABLED (All Students Permitted to Attempt Final Exams)"
+        log_system_event(
+            request.user,
+            "CLEARANCE_GATE_100_EXAM_TOGGLED",
+            level='AUDIT',
+            details=f"Admin {request.user.username} set 100% Exam Tuition Gate to {status_label}."
+        )
+        return Response({
+            'detail': f"100% Exam Tuition Gate is now {status_label}.",
+            'setting': ClearanceGateSettingSerializer(setting).data,
+            'is_test_50_gate_enabled': setting.is_test_50_gate_enabled,
+            'is_exam_100_gate_enabled': setting.is_exam_100_gate_enabled
+        })
+
+    @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated])
+    def update_gates(self, request):
+        if getattr(request.user, 'role', None) != 'admin' and not request.user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only institutional system administrators are authorized to update tuition clearance gates.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        setting = ClearanceGateSetting.get_settings()
+        test_val = request.data.get('is_test_50_gate_enabled')
+        exam_val = request.data.get('is_exam_100_gate_enabled')
+        if test_val is not None:
+            if isinstance(test_val, str):
+                setting.is_test_50_gate_enabled = test_val.strip().lower() in ['true', '1', 'yes', 'on']
+            else:
+                setting.is_test_50_gate_enabled = bool(test_val)
+        if exam_val is not None:
+            if isinstance(exam_val, str):
+                setting.is_exam_100_gate_enabled = exam_val.strip().lower() in ['true', '1', 'yes', 'on']
+            else:
+                setting.is_exam_100_gate_enabled = bool(exam_val)
+        setting.updated_by = request.user
+        setting.save()
+        log_system_event(
+            request.user,
+            "CLEARANCE_GATES_UPDATED",
+            level='AUDIT',
+            details=f"Admin {request.user.username} updated clearance gates: 50% Tests={setting.is_test_50_gate_enabled}, 100% Exams={setting.is_exam_100_gate_enabled}."
+        )
+        return Response({
+            'detail': 'Clearance gates updated successfully.',
+            'setting': ClearanceGateSettingSerializer(setting).data,
+            'is_test_50_gate_enabled': setting.is_test_50_gate_enabled,
+            'is_exam_100_gate_enabled': setting.is_exam_100_gate_enabled
+        })
+
+
 # 17b. Pre-login System Notice & Maintenance Setting API
 class SystemNoticeView(APIView):
     """
@@ -9894,7 +10195,7 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
     serializer_class = ProctorSnapshotSerializer
 
     def get_permissions(self):
-        if self.action in ['stream_snapshot', 'log_tab_switch']:
+        if self.action in ['stream_snapshot', 'log_tab_switch', 'active_warnings', 'acknowledge_warning']:
             return [permissions.IsAuthenticated(), IsStudent()]
         return [permissions.IsAuthenticated(), IsStaffUser()]
 
@@ -10026,7 +10327,10 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         # Periodically enforce snapshot retention window
         cleanup_expired_proctor_snapshots()
 
-        return Response(ProctorSnapshotSerializer(snapshot).data, status=status.HTTP_201_CREATED)
+        unack_msgs = ProctorMessage.objects.filter(student=student, is_acknowledged=False).order_by('-created_at')
+        serialized_data = ProctorSnapshotSerializer(snapshot).data
+        serialized_data['active_warnings'] = ProctorMessageSerializer(unack_msgs, many=True).data
+        return Response(serialized_data, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def log_tab_switch(self, request):
@@ -10153,24 +10457,60 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['post'])
     def issue_warning(self, request):
-        student_id = request.data.get('student_id')
+        student_id = request.data.get('student_id') or request.data.get('candidate_id')
         warning_msg = request.data.get('message', 'Exam Officer Alert: Please ensure your face is visible on webcam.')
-        action_type = request.data.get('action', 'warning')
+        action_type = request.data.get('action') or request.data.get('action_type', 'warning')
+        exam_id = request.data.get('exam_id')
+        test_id = request.data.get('test_id')
 
         try:
             student = User.objects.get(id=student_id, role='student')
+            msg_obj = ProctorMessage.objects.create(
+                student=student,
+                proctor=request.user,
+                action_type=action_type,
+                message=warning_msg,
+                exam_id=exam_id if exam_id else None,
+                test_id=test_id if test_id else None,
+            )
+            create_notification(
+                recipient=student,
+                sender=request.user,
+                title="⚠️ Live Proctor Warning" if action_type == 'warning' else "🛑 Exam Attempt Terminated",
+                message=warning_msg,
+                notification_type='proctor_warning',
+                metadata={'action_type': action_type, 'message_id': msg_obj.id}
+            )
+
             if action_type == 'terminate':
                 now = timezone.now()
                 # Terminate active unsubmitted exam or test attempts for this candidate
                 ExamAttempt.objects.filter(student=student, completed_at__isnull=True).update(completed_at=now)
                 TestAttempt.objects.filter(student=student, completed_at__isnull=True).update(completed_at=now)
                 log_system_event(request.user, "PROCTOR_ATTEMPT_TERMINATED", level="AUDIT", details=f"Terminated exam attempt for student {student.username}. Reason: {warning_msg}")
-                return Response({'detail': f'Terminated exam attempt for {student.username}.', 'action': 'terminate'})
+                return Response({'detail': f'Terminated exam attempt for {student.username}.', 'action': 'terminate', 'message_id': msg_obj.id})
             else:
                 log_system_event(request.user, "PROCTOR_WARNING_ISSUED", level="WARNING", details=f"Issued proctor warning to {student.username}: {warning_msg}")
-                return Response({'detail': f'Warning issued to candidate {student.username}.', 'action': 'warning'})
+                return Response({'detail': f'Warning issued to candidate {student.username}.', 'action': 'warning', 'message_id': msg_obj.id})
         except User.DoesNotExist:
             return Response({'detail': 'Student not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    @action(detail=False, methods=['get'])
+    def active_warnings(self, request):
+        student = request.user
+        unack = ProctorMessage.objects.filter(student=student, is_acknowledged=False).order_by('-created_at')
+        return Response({'active_warnings': ProctorMessageSerializer(unack, many=True).data})
+
+    @action(detail=False, methods=['post'])
+    def acknowledge_warning(self, request):
+        student = request.user
+        message_id = request.data.get('message_id')
+        now = timezone.now()
+        if message_id:
+            ProctorMessage.objects.filter(id=message_id, student=student).update(is_acknowledged=True, acknowledged_at=now)
+        else:
+            ProctorMessage.objects.filter(student=student, is_acknowledged=False).update(is_acknowledged=True, acknowledged_at=now)
+        return Response({'detail': 'Warning acknowledged.'})
 
     @action(detail=False, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsDean])
     def delete_snapshots(self, request):
@@ -10251,7 +10591,7 @@ class TestQuestionViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return TestQuestion.objects.none()
         test_id = self.request.query_params.get('test') or self.request.query_params.get('test_id')
-        qs = TestQuestion.objects.all().order_by('id')
+        qs = TestQuestion.objects.all().order_by('section', 'order_index', 'id')
         if test_id:
             qs = qs.filter(test_id=test_id)
         elif user.role == 'student':
@@ -10327,5 +10667,94 @@ class QuestionViewSet(viewsets.ModelViewSet):
         user = self.request.user
         self._check_question_permission(user, instance.exam, "delete")
         instance.delete()
+
+
+# 21. Notifications ViewSet
+class NotificationViewSet(viewsets.ModelViewSet):
+    serializer_class = NotificationSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        user = self.request.user
+        if not user or not user.is_authenticated:
+            return Notification.objects.none()
+        return Notification.objects.filter(recipient=user).order_by('-created_at')
+
+    def list(self, request, *args, **kwargs):
+        user = request.user
+        if user.is_authenticated and user.role == 'student':
+            self._check_upcoming_assessments(user)
+        return super().list(request, *args, **kwargs)
+
+    def _check_upcoming_assessments(self, student):
+        try:
+            now = timezone.now()
+            soon = now + timezone.timedelta(hours=24)
+            student_courses = get_user_scoped_courses(student)
+            
+            upcoming_exams = Exam.objects.filter(
+                models.Q(is_approved_by_dean=True) | models.Q(is_published=True),
+                scheduled_start__gte=now - timezone.timedelta(hours=2),
+                scheduled_start__lte=soon
+            ).filter(
+                models.Q(course__in=student_courses) |
+                models.Q(course_unit__course__in=student_courses) |
+                models.Q(additional_courses__in=student_courses)
+            ).distinct()
+
+            for exam in upcoming_exams:
+                key = f"exam_upcoming_{exam.id}"
+                if not Notification.objects.filter(recipient=student, metadata__event_key=key).exists():
+                    time_str = exam.scheduled_start.strftime('%a, %d %b %Y at %I:%M %p') if exam.scheduled_start else 'Soon'
+                    Notification.objects.create(
+                        recipient=student,
+                        title=f"⏰ Upcoming Final Exam: {exam.title}",
+                        message=f"Your final examination '{exam.title}' ({getattr(exam.course, 'code', '')}) is scheduled for {time_str}. Ensure 100% tuition clearance and enable your camera.",
+                        notification_type='upcoming_assessment',
+                        action_url="/dashboard/exams/",
+                        metadata={'event_key': key, 'exam_id': exam.id}
+                    )
+
+            upcoming_tests = Test.objects.filter(
+                is_published=True,
+                scheduled_start__gte=now - timezone.timedelta(hours=2),
+                scheduled_start__lte=soon
+            ).filter(
+                models.Q(course__in=student_courses) |
+                models.Q(course_unit__course__in=student_courses)
+            ).distinct()
+
+            for test in upcoming_tests:
+                key = f"test_upcoming_{test.id}"
+                if not Notification.objects.filter(recipient=student, metadata__event_key=key).exists():
+                    time_str = test.scheduled_start.strftime('%a, %d %b %Y at %I:%M %p') if test.scheduled_start else 'Soon'
+                    Notification.objects.create(
+                        recipient=student,
+                        title=f"⏰ Upcoming Course Test: {test.title}",
+                        message=f"Course test '{test.title}' ({getattr(test.course, 'code', '')}) is scheduled for {time_str}. Prepare your device.",
+                        notification_type='upcoming_assessment',
+                        action_url="/dashboard/tests/",
+                        metadata={'event_key': key, 'test_id': test.id}
+                    )
+        except Exception as e:
+            logger.error(f"Error checking upcoming assessments for student {student.id}: {e}")
+
+    @action(detail=False, methods=['get'])
+    def unread_count(self, request):
+        count = Notification.objects.filter(recipient=request.user, is_read=False).count()
+        return Response({'unread_count': count})
+
+    @action(detail=True, methods=['post'])
+    def mark_read(self, request, pk=None):
+        notif = self.get_object()
+        notif.is_read = True
+        notif.save(update_fields=['is_read'])
+        return Response({'detail': 'Notification marked as read.', 'id': notif.id, 'is_read': True})
+
+    @action(detail=False, methods=['post'])
+    def mark_all_read(self, request):
+        updated = Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+        return Response({'detail': f'Marked {updated} notifications as read.', 'updated': updated})
+
 
 

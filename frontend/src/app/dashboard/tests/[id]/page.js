@@ -26,6 +26,7 @@ export default function TestRunnerPage({ params }) {
   const [answers, setAnswers] = useState({});
   const [flagged, setFlagged] = useState({});
   const [tabSwitches, setTabSwitches] = useState(0);
+  const [proctorWarning, setProctorWarning] = useState(null);
   const [timeLeftSeconds, setTimeLeftSeconds] = useState(0);
 
   // 3-Minute Network Grace Period State (Duration Expired)
@@ -121,7 +122,7 @@ export default function TestRunnerPage({ params }) {
     try {
       const draftKey = `ciu_test_draft_${testId}_${user.id}`;
       localStorage.setItem(draftKey, JSON.stringify({ answers, flagged }));
-    } catch (_) {}
+    } catch (_) { }
   }, [answers, flagged, testId, user]);
 
   // Real-time debounced progress sync to backend database (non-blocking)
@@ -132,7 +133,7 @@ export default function TestRunnerPage({ params }) {
       api.post(`/test-attempts/${finalAttId}/save-progress/`, {
         answers,
         tab_switches: tabSwitchesRef.current || tabSwitches
-      }).catch(() => {});
+      }).catch(() => { });
     }, 2000);
     return () => clearTimeout(saveTimer);
   }, [answers, activeAttempt?.id]);
@@ -203,7 +204,7 @@ export default function TestRunnerPage({ params }) {
           }
           if (parsed.flagged) setFlagged(parsed.flagged);
         }
-      } catch (e) {}
+      } catch (e) { }
       setAnswers(loadedAnswers);
 
       // Calculate initial timer value (in seconds) synchronized with server time
@@ -267,7 +268,15 @@ export default function TestRunnerPage({ params }) {
               test_id: testId,
               tab_switches: tabSwitchesRef.current || tabSwitches,
               is_camera_active: true
-            }).catch(() => {});
+            }).then(res => {
+              if (res?.active_warnings && res.active_warnings.length > 0) {
+                const latest = res.active_warnings[0];
+                setProctorWarning(latest);
+                if (latest.action_type === 'terminate') {
+                  handleAutoSubmit(`Proctor Termination: ${latest.message}`, null, 'proctor termination');
+                }
+              }
+            }).catch(() => { });
           }
         }, 10000);
       } catch (err) {
@@ -285,6 +294,36 @@ export default function TestRunnerPage({ params }) {
       }
     };
   }, [loading, activeAttempt, proctoringSetting.is_proctoring_enabled, testId, tabSwitches]);
+
+  // Live Proctor Warning Real-Time Poller & Handler
+  const handleAcknowledgeProctorWarning = async (warningId) => {
+    try {
+      await api.post('/proctoring-monitor/acknowledge_warning/', { message_id: warningId });
+    } catch (e) {
+      console.warn("Failed acknowledging warning:", e);
+    }
+    setProctorWarning(null);
+  };
+
+  useEffect(() => {
+    if (loading || !activeAttempt) return;
+    const checkWarnings = async () => {
+      try {
+        const res = await api.get('/proctoring-monitor/active_warnings/');
+        if (res?.active_warnings && res.active_warnings.length > 0) {
+          const latest = res.active_warnings[0];
+          setProctorWarning(latest);
+          if (latest.action_type === 'terminate') {
+            handleAutoSubmit(`Proctor Termination: ${latest.message}`, null, 'proctor termination');
+          }
+        }
+      } catch (err) {
+        // silent fail
+      }
+    };
+    const warningInterval = setInterval(checkWarnings, 5000);
+    return () => clearInterval(warningInterval);
+  }, [loading, activeAttempt]);
 
   // 1. Regular Timer Countdown
   useEffect(() => {
@@ -354,9 +393,10 @@ export default function TestRunnerPage({ params }) {
             });
           }
 
+          // Strict check: only auto-submit if the admin tab auto-submission switch is explicitly ON
+          // Proctoring respects this switch; if switch is OFF, no auto-submission occurs even if proctoring is active.
           const isAutoSubmitOn = proctoringSettingRef.current?.auto_submit_on_tab_switch === true;
-          const isProctoringOn = proctoringSettingRef.current?.is_proctoring_enabled !== false;
-          if (newCount >= 3 && isAutoSubmitOn && isProctoringOn) {
+          if (newCount >= 3 && isAutoSubmitOn) {
             handleAutoSubmit('Security Lockdown: Exceeded maximum allowed tab switches (3/3).', null, 'security logs');
           } else {
             setSecurityNotice(`⚠️ Security Alert (${newCount} tab switch${newCount > 1 ? 'es' : ''} logged): Leaving test window is recorded in audit logs.`);
@@ -429,7 +469,7 @@ export default function TestRunnerPage({ params }) {
         const draftAns = parsed?.answers || parsed;
         if (draftAns && typeof draftAns === 'object') mergedAnswers = { ...draftAns };
       }
-    } catch (_) {}
+    } catch (_) { }
     if (answersRef.current && typeof answersRef.current === 'object') {
       mergedAnswers = { ...mergedAnswers, ...answersRef.current };
     }
@@ -440,7 +480,7 @@ export default function TestRunnerPage({ params }) {
     try {
       const draftKey = `ciu_test_draft_${testId}_${user?.id}`;
       localStorage.setItem(draftKey, JSON.stringify({ answers: mergedAnswers, flagged }));
-    } catch (_) {}
+    } catch (_) { }
 
     try {
       const nowIso = new Date().toISOString();
@@ -526,7 +566,48 @@ export default function TestRunnerPage({ params }) {
   const progressPercent = totalQuestions > 0 ? (answeredCount / totalQuestions) * 100 : 0;
 
   return (
-    <div className="space-y-6 animate-fade-in max-w-6xl mx-auto relative pb-20">
+    <div className="space-y-6 animate-fade-in w-full relative pb-20">
+
+      {/* Live Proctor Message / Warning Overlay */}
+      {proctorWarning && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4 animate-fade-in">
+          <div className={`w-full max-w-lg bg-white rounded-3xl shadow-2xl border-4 ${proctorWarning.action_type === 'terminate' ? 'border-red-600' : 'border-amber-500'
+            } p-6 sm:p-8 space-y-5 animate-slide-up`}>
+            <div className="flex items-center space-x-3">
+              <span className="text-3xl">{proctorWarning.action_type === 'terminate' ? '🛑' : '⚠️'}</span>
+              <div>
+                <h3 className={`text-base font-black uppercase tracking-wide ${proctorWarning.action_type === 'terminate' ? 'text-red-700' : 'text-amber-800'
+                  }`}>
+                  {proctorWarning.action_type === 'terminate' ? 'Session Terminated by Proctor' : 'Live Proctor Message / Warning'}
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">
+                  Issued by: <span className="font-semibold text-slate-700">{proctorWarning.issued_by_username || 'Proctor Monitor'}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-slate-800 text-sm font-medium leading-relaxed whitespace-pre-wrap">
+              {proctorWarning.message}
+            </div>
+
+            {proctorWarning.action_type === 'terminate' ? (
+              <p className="text-xs font-bold text-red-600">
+                This assessment session has been terminated by the proctor. Your paper is being automatically submitted.
+              </p>
+            ) : (
+              <div className="flex justify-end pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleAcknowledgeProctorWarning(proctorWarning.id)}
+                  className="px-5 py-2.5 bg-brand text-white font-bold text-xs rounded-xl shadow hover:bg-brand/90 transition-all cursor-pointer"
+                >
+                  I Understand & Acknowledge
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Pre-Launch Proctoring & Media Permissions Modal */}
       {proctoringSetting.is_proctoring_enabled && !mediaPermissionsGranted && (
@@ -569,7 +650,7 @@ export default function TestRunnerPage({ params }) {
           </div>
         </div>
       )}
-      
+
       {/* Live Proctoring Banner & Camera Feed Overlay */}
       {proctoringSetting.is_proctoring_enabled && (
         <div className="bg-red-950 text-white p-3 rounded-2xl border border-red-800 shadow-md flex items-center justify-between text-xs animate-pulse">
@@ -613,7 +694,7 @@ export default function TestRunnerPage({ params }) {
           <div className="flex items-center space-x-2">
             <span className="text-base">⏰</span>
             <span>
-              DEVICE CLOCK DRIFT: Your computer clock differs from Ugandan Official Time (Kampala EAT UTC+3) by ~{Math.round(Math.abs(clockSkewMs)/60000)} min. Assessment timing is locked to official university server time.
+              DEVICE CLOCK DRIFT: Your computer clock differs from Ugandan Official Time (Kampala EAT UTC+3) by ~{Math.round(Math.abs(clockSkewMs) / 60000)} min. Assessment timing is locked to official university server time.
             </span>
           </div>
           <button onClick={() => setShowSkewWarning(false)} className="px-2 py-0.5 bg-black/20 hover:bg-black/30 rounded text-[11px] cursor-pointer">
@@ -765,13 +846,13 @@ export default function TestRunnerPage({ params }) {
 
       {/* Main Runner Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
+
         {/* Left/Center: Active Question View */}
         <div className="lg:col-span-2 bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6 min-h-[420px] flex flex-col justify-between">
-          
+
           {currentQuestion ? (
             <div className="space-y-6">
-              
+
               {/* Question Header & Flag Toggle */}
               <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
                 <div className="space-y-1">
@@ -885,7 +966,7 @@ export default function TestRunnerPage({ params }) {
         {/* Right Side: Question Drawer Navigator */}
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4 h-fit">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">Question Navigator</h3>
-          
+
           <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
             {questions.map((q, idx) => {
               const isAnswered = Boolean(answers[q.id]);
@@ -936,7 +1017,7 @@ export default function TestRunnerPage({ params }) {
           <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-2xl max-w-md w-full space-y-4">
             <h3 className="font-bold text-base text-slate-850">Confirm Test Submission</h3>
             <p className="text-xs text-slate-600">Are you sure you want to finish and submit your test?</p>
-            
+
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs space-y-1">
               <p>Total Questions: <span className="font-bold">{totalQuestions}</span></p>
               <p>Answered: <span className="font-bold text-emerald-700">{answeredCount}</span></p>
@@ -995,11 +1076,11 @@ export default function TestRunnerPage({ params }) {
                 </span>
               </div>
             </div>
-            
+
             <p className="text-xs text-slate-700 leading-relaxed">
               You are starting this assessment after more than <strong>one-third (1/3)</strong> of the scheduled duration has passed.
             </p>
-            
+
             <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 text-xs text-amber-900 space-y-1.5 font-medium">
               <p>⏱️ <strong>Strict Duration Policy:</strong> The assessment timer is enforced strictly to the dot.</p>
               <p>⚡ <strong>Automatic Submission:</strong> All answered and in-progress questions will be automatically finalized and submitted as soon as the countdown timer reaches zero (00:00:00).</p>

@@ -68,6 +68,15 @@ class User(AbstractUser):
         if self.role == 'student':
             f_code = (self.faculty.code if self.faculty else 'SOBAT').upper().replace(' ', '')
             return f"2026{f_code}-A{self.id:03d}"
+        return ''
+
+    @property
+    def phone_number(self):
+        return self.phone
+
+    @phone_number.setter
+    def phone_number(self, val):
+        self.phone = val
         return None
 
     def __str__(self):
@@ -160,6 +169,7 @@ class Exam(models.Model):
     lecturer = models.ForeignKey(User, on_delete=models.CASCADE, limit_choices_to={'role': 'lecturer'}, related_name='created_exams')
     title = models.CharField(max_length=150)
     duration_minutes = models.IntegerField(default=60)
+    pass_mark = models.FloatField(default=50.0, help_text="Minimum percentage score required to pass (0.0 to 100.0)")
     scheduled_start = models.DateTimeField(null=True, blank=True)
     YEAR_SCOPING_CHOICES = (
         (0, 'All Years'),
@@ -334,6 +344,9 @@ class TestQuestion(models.Model):
         ('short', 'Short Answer'),
     )
     test = models.ForeignKey(Test, on_delete=models.CASCADE, related_name='questions')
+    section = models.CharField(max_length=20, default='A', blank=True, db_index=True, help_text="Paper section e.g. A, B, C")
+    question_number = models.CharField(max_length=30, blank=True, null=True, help_text="Custom question number or label e.g. 1, 2, Part 1a")
+    order_index = models.IntegerField(default=0, help_text="Display order within section")
     question_text = models.TextField()
     question_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default='mcq')
     option_a = models.CharField(max_length=255, blank=True, null=True)
@@ -518,6 +531,32 @@ class ProctoringSetting(models.Model):
     def __str__(self):
         return f"Proctoring Active: {self.is_proctoring_enabled}"
 
+class ClearanceGateSetting(models.Model):
+    is_test_50_gate_enabled = models.BooleanField(
+        default=True,
+        help_text="Global 50% tuition clearance gate for students to sit for tests/quizzes. Controlled strictly by System Admin."
+    )
+    is_exam_100_gate_enabled = models.BooleanField(
+        default=True,
+        help_text="Global 100% tuition clearance gate for students to sit for final examinations. Controlled strictly by System Admin."
+    )
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='updated_clearance_gates')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Clearance Gates Setting: 50% Tests={self.is_test_50_gate_enabled}, 100% Exams={self.is_exam_100_gate_enabled}"
+
+    @classmethod
+    def get_settings(cls):
+        obj, _ = cls.objects.get_or_create(
+            id=1,
+            defaults={
+                'is_test_50_gate_enabled': True,
+                'is_exam_100_gate_enabled': True
+            }
+        )
+        return obj
+
 class SystemNoticeSetting(models.Model):
     NOTICE_TYPE_CHOICES = (
         ('warning', 'Update / Maintenance in Progress'),
@@ -621,4 +660,54 @@ class ProctorSnapshot(models.Model):
 
     def __str__(self):
         return f"Snapshot {self.student.username} at {self.captured_at.strftime('%H:%M:%S')}"
+
+
+class Notification(models.Model):
+    NOTIFICATION_TYPES = (
+        ('submission', 'Student Assessment Submission'),
+        ('exam_review', 'Dean Exam Review / Revision'),
+        ('results_released', 'Assessment Results Released'),
+        ('upcoming_assessment', 'Upcoming Exam / Test Alert'),
+        ('proctor_warning', 'Live Proctoring Alert'),
+        ('system', 'System Notification'),
+    )
+    recipient = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications', db_index=True)
+    sender = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='sent_notifications')
+    title = models.CharField(max_length=255)
+    message = models.TextField()
+    notification_type = models.CharField(max_length=50, choices=NOTIFICATION_TYPES, default='system', db_index=True)
+    action_url = models.CharField(max_length=255, blank=True, null=True)
+    is_read = models.BooleanField(default=False, db_index=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"[{self.notification_type}] {self.title} -> {self.recipient.username}"
+
+
+class ProctorMessage(models.Model):
+    ACTION_CHOICES = (
+        ('warning', 'Proctor Warning'),
+        ('terminate', 'Termination'),
+        ('message', 'Direct Message'),
+    )
+    student = models.ForeignKey(User, on_delete=models.CASCADE, limit_choices_to={'role': 'student'}, related_name='proctor_messages', db_index=True)
+    proctor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='issued_proctor_messages')
+    exam = models.ForeignKey(Exam, on_delete=models.CASCADE, null=True, blank=True, related_name='proctor_messages')
+    test = models.ForeignKey(Test, on_delete=models.CASCADE, null=True, blank=True, related_name='proctor_messages')
+    action_type = models.CharField(max_length=20, choices=ACTION_CHOICES, default='warning')
+    message = models.TextField()
+    is_acknowledged = models.BooleanField(default=False, db_index=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Proctor Alert ({self.action_type}) to {self.student.username}: {self.message[:40]}"
+
 

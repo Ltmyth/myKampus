@@ -97,6 +97,16 @@ def _match_student_in_payload(records, reg_num, username, email):
             return True, records
     return False, None
 
+def get_clearance_gate_settings():
+    """
+    Returns global clearance gate settings (singleton).
+    """
+    try:
+        from .models import ClearanceGateSetting
+        return ClearanceGateSetting.get_settings()
+    except Exception:
+        return None
+
 def check_student_clearance(student_user, examtype="EXAMS", preloaded_api_data=None, acad="2026/2027", sem="1"):
     """
     Evaluates whether a student is cleared to sit for:
@@ -203,14 +213,33 @@ def check_student_clearance(student_user, examtype="EXAMS", preloaded_api_data=N
     else:
         effective_percentage = db_percentage
 
-    # EXAMS GATE: 100% required (Exams API, Temp Exam Override, or Manual DB >= 100%)
-    is_exam_cleared = is_temp_exam_cleared or is_api_exam_cleared or (db_percentage >= 100.0)
+    gate_settings = get_clearance_gate_settings()
+    is_test_50_gate_enabled = gate_settings.is_test_50_gate_enabled if gate_settings else True
+    is_exam_100_gate_enabled = gate_settings.is_exam_100_gate_enabled if gate_settings else True
 
-    # TESTS GATE: 50% required (Tests API, Exams API, Temp Test/Exam Override, or Manual DB >= 50%)
-    is_test_cleared = is_temp_test_cleared or is_temp_exam_cleared or is_api_test_cleared or is_api_exam_cleared or (effective_percentage >= 50.0) or (db_percentage >= 50.0)
+    # EXAMS GATE: 100% required if gate is enabled; if gate is turned off by Admin, all students can access exams!
+    is_exam_cleared_by_rules = is_temp_exam_cleared or is_api_exam_cleared or (db_percentage >= 100.0)
+    is_exam_cleared = is_exam_cleared_by_rules or (not is_exam_100_gate_enabled)
+
+    # TESTS GATE: 50% required if gate is enabled; if gate is turned off by Admin, all students can access tests!
+    is_test_cleared_by_rules = (
+        is_temp_test_cleared or is_temp_exam_cleared or
+        is_api_test_cleared or is_api_exam_cleared or
+        (effective_percentage >= 50.0) or (db_percentage >= 50.0)
+    )
+    is_test_cleared = is_test_cleared_by_rules or (not is_test_50_gate_enabled)
 
     # Clearance Mode & Source Attribution
-    if is_temp_cleared:
+    if not is_exam_100_gate_enabled and not is_exam_cleared_by_rules and not is_test_50_gate_enabled and not is_test_cleared_by_rules:
+        clearance_mode = 'gates_disabled'
+        source = "Admin Global Override: 50% & 100% Tuition Gates are Turned OFF (All Enrolled Students Cleared)"
+    elif not is_exam_100_gate_enabled and not is_exam_cleared_by_rules:
+        clearance_mode = 'exam_gate_disabled'
+        source = "Admin Global Override: 100% Exam Tuition Gate is Turned OFF (All Enrolled Students Cleared)"
+    elif not is_test_50_gate_enabled and not is_test_cleared_by_rules:
+        clearance_mode = 'test_gate_disabled'
+        source = "Admin Global Override: 50% Test Tuition Gate is Turned OFF (All Enrolled Students Cleared)"
+    elif is_temp_cleared:
         clearance_mode = 'temporary'
         tc = active_temp_clearances[0]
         source = f"Temporary Clearance Override ({tc.clearance_type.upper()}, Expires {tc.expires_at.strftime('%Y-%m-%d %H:%M')})"
@@ -233,6 +262,8 @@ def check_student_clearance(student_user, examtype="EXAMS", preloaded_api_data=N
     return {
         'is_exam_cleared': is_exam_cleared,
         'is_test_cleared': is_test_cleared,
+        'is_test_50_gate_enabled': is_test_50_gate_enabled,
+        'is_exam_100_gate_enabled': is_exam_100_gate_enabled,
         'tuition_paid_percentage': effective_percentage,
         'db_percentage': db_percentage,
         'clearance_mode': clearance_mode,
@@ -324,6 +355,10 @@ def batch_preload_clearance(users, acad="2026/2027", sem="1"):
     exam_keys = _build_payload_lookup_set(exams_data)
     test_keys = _build_payload_lookup_set(tests_data)
 
+    gate_settings = get_clearance_gate_settings()
+    is_test_50_gate_enabled = gate_settings.is_test_50_gate_enabled if gate_settings else True
+    is_exam_100_gate_enabled = gate_settings.is_exam_100_gate_enabled if gate_settings else True
+
     for student_user in student_users:
         reg_num = (getattr(student_user, 'reg_number', None) or getattr(student_user, 'registration_number', None) or "").strip().upper()
         username = (getattr(student_user, 'username', '') or "").strip().upper()
@@ -366,10 +401,26 @@ def batch_preload_clearance(users, acad="2026/2027", sem="1"):
         else:
             effective_percentage = db_percentage
 
-        is_exam_cleared = is_temp_exam_cleared or is_api_exam_cleared or (db_percentage >= 100.0)
-        is_test_cleared = is_temp_test_cleared or is_temp_exam_cleared or is_api_test_cleared or is_api_exam_cleared or (effective_percentage >= 50.0) or (db_percentage >= 50.0)
+        is_exam_cleared_by_rules = is_temp_exam_cleared or is_api_exam_cleared or (db_percentage >= 100.0)
+        is_exam_cleared = is_exam_cleared_by_rules or (not is_exam_100_gate_enabled)
 
-        if is_temp_cleared:
+        is_test_cleared_by_rules = (
+            is_temp_test_cleared or is_temp_exam_cleared or
+            is_api_test_cleared or is_api_exam_cleared or
+            (effective_percentage >= 50.0) or (db_percentage >= 50.0)
+        )
+        is_test_cleared = is_test_cleared_by_rules or (not is_test_50_gate_enabled)
+
+        if not is_exam_100_gate_enabled and not is_exam_cleared_by_rules and not is_test_50_gate_enabled and not is_test_cleared_by_rules:
+            clearance_mode = 'gates_disabled'
+            source = "Admin Global Override: 50% & 100% Tuition Gates are Turned OFF (All Enrolled Students Cleared)"
+        elif not is_exam_100_gate_enabled and not is_exam_cleared_by_rules:
+            clearance_mode = 'exam_gate_disabled'
+            source = "Admin Global Override: 100% Exam Tuition Gate is Turned OFF (All Enrolled Students Cleared)"
+        elif not is_test_50_gate_enabled and not is_test_cleared_by_rules:
+            clearance_mode = 'test_gate_disabled'
+            source = "Admin Global Override: 50% Test Tuition Gate is Turned OFF (All Enrolled Students Cleared)"
+        elif is_temp_cleared:
             clearance_mode = 'temporary'
             tc = student_tcs[0]
             source = f"Temporary Clearance Override ({tc.clearance_type.upper()}, Expires {tc.expires_at.strftime('%Y-%m-%d %H:%M')})"
@@ -392,6 +443,8 @@ def batch_preload_clearance(users, acad="2026/2027", sem="1"):
         student_user._cached_clearance = {
             'is_exam_cleared': is_exam_cleared,
             'is_test_cleared': is_test_cleared,
+            'is_test_50_gate_enabled': is_test_50_gate_enabled,
+            'is_exam_100_gate_enabled': is_exam_100_gate_enabled,
             'tuition_paid_percentage': effective_percentage,
             'db_percentage': db_percentage,
             'clearance_mode': clearance_mode,

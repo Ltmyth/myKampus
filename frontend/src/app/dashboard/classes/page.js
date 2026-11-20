@@ -17,11 +17,11 @@ export default function ClassesPage() {
   const [contentDesc, setContentDesc] = useState('');
   const [contentLink, setContentLink] = useState('');
   const [selectedCourse, setSelectedCourse] = useState('');
-  
+
   // Form states (Lecturer open attendance)
   const [attendanceCourse, setAttendanceCourse] = useState('');
   const [openedCode, setOpenedCode] = useState('');
-  
+
   // Form states (Student check-in)
   const [checkInSession, setCheckInSession] = useState('');
   const [checkInCode, setCheckInCode] = useState('');
@@ -61,27 +61,27 @@ export default function ClassesPage() {
   // Filter assigned courses for Lecturers & Students
   const assignedCourses = user?.role === 'lecturer'
     ? courses.filter(c => {
-        const hasDirect = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
-        const teaches = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
-        if (hasDirect || teaches) return true;
-        if (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
-          return user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code);
-        }
-        return false;
-      })
+      const hasDirect = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
+      const teaches = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+      if (hasDirect || teaches) return true;
+      if (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
+        return user?.faculty && (c.faculty === user.faculty || c.faculty_code === user.faculty_code);
+      }
+      return false;
+    })
     : user?.role === 'student'
-    ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (user?.course_id && c.id === user.course_id) || (user?.course_code && c.code === user.course_code) || (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !user?.course_id && !user?.course_code && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
-    : courses;
+      ? courses.filter(c => (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code) || (user?.course_id && c.id === user.course_id) || (user?.course_code && c.code === user.course_code) || (!user?.assigned_courses?.length && !user?.assigned_course_codes?.length && !user?.course_id && !user?.course_code && (c.faculty === user?.faculty || c.faculty_code === user?.faculty_code)))
+      : courses;
 
   const filteredContents = user?.role === 'student'
     ? contents.filter(item => {
-        const assignedIds = user?.assigned_courses || [];
-        const assignedCodes = user?.assigned_course_codes || [];
-        if (assignedIds.length > 0 || assignedCodes.length > 0) {
-          return assignedIds.includes(item.course) || assignedCodes.includes(item.course_code);
-        }
-        return true;
-      })
+      const assignedIds = user?.assigned_courses || [];
+      const assignedCodes = user?.assigned_course_codes || [];
+      if (assignedIds.length > 0 || assignedCodes.length > 0) {
+        return assignedIds.includes(item.course) || assignedCodes.includes(item.course_code);
+      }
+      return true;
+    })
     : contents;
 
   const handleUploadContent = async (e) => {
@@ -169,8 +169,8 @@ export default function ClassesPage() {
   };
 
   return (
-    <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
-      
+    <div className="space-y-8 animate-fade-in w-full">
+
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
@@ -202,14 +202,14 @@ export default function ClassesPage() {
 
       {/* Grid panels */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        
+
         {/* Left Side: Materials List */}
         <div className="lg:col-span-2 space-y-8">
-          
+
           {/* Class Materials List */}
           <div className="green-card rounded-2xl p-6 space-y-4">
             <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Lecture Resources & Files</h3>
-            
+
             {loading ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 animate-pulse">
                 {[1, 2, 3, 4].map((i) => (
@@ -262,7 +262,7 @@ export default function ClassesPage() {
           {isLecturer && !isExecutiveReadOnly && (
             <div className="green-card rounded-2xl p-6 space-y-4">
               <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">Upload Course Resource</h3>
-              
+
               <form onSubmit={handleUploadContent} className="space-y-3">
                 <div>
                   <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Target Course</label>

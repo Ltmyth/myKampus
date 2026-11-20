@@ -38,6 +38,87 @@ export default function DashboardLayout({ children }) {
   const [verifyingIdle, setVerifyingIdle] = useState(false);
   const idleTimerRef = useRef(null);
 
+  // Notifications State & Handlers
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [loadingNotifications, setLoadingNotifications] = useState(false);
+  const notificationMenuRef = useRef(null);
+
+  const fetchNotifications = async () => {
+    if (!user) return;
+    try {
+      setLoadingNotifications(true);
+      const res = await api.get('/notifications/');
+      const list = Array.isArray(res) ? res : (res?.results || []);
+      setNotifications(list);
+      setUnreadCount(list.filter(n => !n.is_read).length);
+    } catch (e) {
+      // silent
+    } finally {
+      setLoadingNotifications(false);
+    }
+  };
+
+  const fetchUnreadCount = async () => {
+    if (!user) return;
+    try {
+      const res = await api.get('/notifications/unread_count/');
+      if (res && typeof res.unread_count === 'number') {
+        setUnreadCount(res.unread_count);
+      }
+    } catch (e) {
+      // silent
+    }
+  };
+
+  const handleMarkRead = async (id) => {
+    try {
+      await api.post(`/notifications/${id}/mark_read/`);
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, is_read: true } : n));
+      setUnreadCount(prev => Math.max(0, prev - 1));
+    } catch (e) {
+      // silent
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    try {
+      await api.post('/notifications/mark_all_read/');
+      setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+      setUnreadCount(0);
+    } catch (e) {
+      // silent
+    }
+  };
+
+  const handleNotificationClick = async (notif) => {
+    if (!notif.is_read) {
+      await handleMarkRead(notif.id);
+    }
+    if (notif.action_url) {
+      setShowNotifications(false);
+      router.push(notif.action_url);
+    }
+  };
+
+  useEffect(() => {
+    if (!user) return;
+    fetchUnreadCount();
+    const interval = setInterval(fetchUnreadCount, 20000);
+    return () => clearInterval(interval);
+  }, [user]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (notificationMenuRef.current && !notificationMenuRef.current.contains(e.target)) {
+        setShowNotifications(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
   // Live Ugandan Clock ticker and Clock Skew / Timezone detection
   useEffect(() => {
     let timer = null;
@@ -300,6 +381,44 @@ export default function DashboardLayout({ children }) {
     }
   };
 
+  const getNotificationIcon = (category) => {
+    switch (category) {
+      case 'submission':
+      case 'exam_submission':
+      case 'test_submission':
+        return '📝';
+      case 'exam_review':
+      case 'dean_approval':
+        return '✅';
+      case 'dean_revision':
+        return '↩️';
+      case 'results_released':
+      case 'result_release':
+        return '🎓';
+      case 'upcoming_assessment':
+      case 'upcoming_exam':
+      case 'upcoming_test':
+        return '⏰';
+      case 'proctor_warning':
+      case 'security_violation':
+        return '⚠️';
+      default:
+        return '📢';
+    }
+  };
+
+  const formatTimeAgo = (dateString) => {
+    if (!dateString) return '';
+    const diffSec = Math.floor((Date.now() - new Date(dateString).getTime()) / 1000);
+    if (diffSec < 60) return 'Just now';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin}m ago`;
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return `${diffHr}h ago`;
+    const diffDays = Math.floor(diffHr / 24);
+    return `${diffDays}d ago`;
+  };
+
   return (
     <div className="flex-1 flex flex-row min-h-screen bg-slate-50">
       
@@ -391,6 +510,96 @@ export default function DashboardLayout({ children }) {
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse group-hover:scale-125 transition-transform"></span>
               <span suppressHydrationWarning>🇺🇬 {ugandanTimeStr || 'Kampala EAT'}</span>
             </Link>
+
+            {/* Notification Center */}
+            <div className="relative" ref={notificationMenuRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNotifications(prev => !prev);
+                  if (!showNotifications) fetchNotifications();
+                }}
+                className="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                title="Notifications"
+                aria-label="Notifications"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+                </svg>
+                {unreadCount > 0 && (
+                  <span className="absolute top-1 right-1 flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white shadow-sm animate-pulse">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {/* Notification Dropdown Menu */}
+              {showNotifications && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 overflow-hidden animate-fade-in">
+                  <div className="p-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-base">🔔</span>
+                      <h3 className="font-extrabold text-xs text-slate-800">Notifications</h3>
+                      {unreadCount > 0 && (
+                        <span className="px-2 py-0.5 bg-red-100 text-red-700 text-[10px] font-black rounded-full">
+                          {unreadCount} new
+                        </span>
+                      )}
+                    </div>
+                    {unreadCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleMarkAllRead}
+                        className="text-[11px] text-brand hover:underline font-bold cursor-pointer"
+                      >
+                        Mark all as read
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
+                    {loadingNotifications && notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-400">Loading notifications...</div>
+                    ) : notifications.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-slate-400">
+                        <span className="text-2xl block mb-2">🎉</span>
+                        No notifications at this time. You're all caught up!
+                      </div>
+                    ) : (
+                      notifications.map(notif => (
+                        <div
+                          key={notif.id}
+                          onClick={() => handleNotificationClick(notif)}
+                          className={`p-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-start space-x-3 ${
+                            !notif.is_read ? 'bg-emerald-50/40' : ''
+                          }`}
+                        >
+                          <span className="text-xl shrink-0 mt-0.5">
+                            {getNotificationIcon(notif.notification_type || notif.category)}
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-1">
+                              <p className={`text-xs font-bold truncate ${!notif.is_read ? 'text-slate-900' : 'text-slate-600'}`}>
+                                {notif.title}
+                              </p>
+                              <span className="text-[10px] text-slate-400 shrink-0">
+                                {formatTimeAgo(notif.created_at)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 mt-0.5 leading-snug line-clamp-2">
+                              {notif.message}
+                            </p>
+                          </div>
+                          {!notif.is_read && (
+                            <span className="w-2 h-2 rounded-full bg-brand-emerald shrink-0 mt-1.5" />
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="hidden sm:flex items-center space-x-2 text-xs text-slate-500 font-medium bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-100">
               <div className="w-2 h-2 bg-brand-emerald rounded-full animate-pulse"></div>

@@ -416,6 +416,7 @@ export default function ScorecardModal({
                     {questions.map((q, idx) => {
                       const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
                       const studentAns = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+                      const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
                       const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
                       const isStructured = q.question_type && q.question_type !== 'mcq';
                       const qPoints = q.points || 1.0;
@@ -550,6 +551,14 @@ export default function ScorecardModal({
                                     🔍 Enlarge
                                   </div>
                                 </div>
+                              </div>
+                            )}
+
+                            {/* Candidate Submitted Table */}
+                            {studentTable && Array.isArray(studentTable.headers) && studentTable.headers.length > 0 && (
+                              <div className="space-y-1">
+                                <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Candidate Attached Table Schedule:</span>
+                                <QuestionTableViewer tableData={studentTable} title="Candidate Table Submission" />
                               </div>
                             )}
 

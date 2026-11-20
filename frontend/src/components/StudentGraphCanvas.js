@@ -4,11 +4,11 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
 
 /**
  * StudentGraphCanvas
- * Interactive HTML5 Canvas tool enabling candidates to draw, plot, sketch,
+ * Interactive HTML5 Canvas tool enabling students and lecturers to draw, plot, sketch,
  * and submit mathematical, statistical, and epidemiological graphs:
  * - Normal Distribution (Bell curves with μ and σ markings)
- * - Coordinate Axes & Grids (Cartesian X-Y planes)
- * - Scatter Plots & Regression Lines
+ * - Custom Cartesian Coordinate Axes (Fully editable axis labels, coordinate ranges, steps, and values)
+ * - Custom Coordinate Point plotting and automatic Linear Regression line (Ŷ = a + bX)
  * - Freehand drawings, straight lines, points, and text labels
  * - Undo, Eraser, Clear, and 1-Click Export to PNG Data URL
  */
@@ -17,7 +17,7 @@ export default function StudentGraphCanvas({
   onSaveGraph,
   onCancel,
   disabled = false,
-  title = 'Student Graph & Drawing Canvas'
+  title = 'Graph & Diagram Studio Canvas'
 }) {
   const canvasRef = useRef(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -29,7 +29,31 @@ export default function StudentGraphCanvas({
   const [textPrompt, setTextPrompt] = useState('');
   const [showTextModal, setShowTextModal] = useState(false);
   const [clickPos, setClickPos] = useState({ x: 0, y: 0 });
-  const [scatterPoints, setScatterPoints] = useState([]);
+
+  // Axis, Coordinates, and Values Customizer State
+  const [showAxisEditor, setShowAxisEditor] = useState(false);
+  const [graphTitle, setGraphTitle] = useState('Scatter Plot & Regression Curve');
+  const [xAxisLabel, setXAxisLabel] = useState('X (Ozone Depletion %)');
+  const [yAxisLabel, setYAxisLabel] = useState('Y (Melanoma Incidence / 100k)');
+  const [xMin, setXMin] = useState(0);
+  const [xMax, setXMax] = useState(25);
+  const [xStep, setXStep] = useState(5);
+  const [yMin, setYMin] = useState(0);
+  const [yMax, setYMax] = useState(10);
+  const [yStep, setYStep] = useState(2);
+  const [coordinates, setCoordinates] = useState([
+    { x: 5, y: 1, label: '(5, 1)' },
+    { x: 7, y: 3, label: '(7, 3)' },
+    { x: 13, y: 4, label: '(13, 4)' },
+    { x: 14, y: 6, label: '(14, 6)' },
+    { x: 17, y: 5, label: '(17, 5)' },
+    { x: 20, y: 8, label: '(20, 8)' }
+  ]);
+  const [newCoordX, setNewCoordX] = useState('');
+  const [newCoordY, setNewCoordY] = useState('');
+  const [newCoordLabel, setNewCoordLabel] = useState('');
+  const [plotPoints, setPlotPoints] = useState(true);
+  const [plotTrendline, setPlotTrendline] = useState(true);
 
   // Initialize canvas
   useEffect(() => {
@@ -87,7 +111,6 @@ export default function StudentGraphCanvas({
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    setScatterPoints([]);
     saveHistoryState();
   };
 
@@ -108,30 +131,66 @@ export default function StudentGraphCanvas({
     };
   };
 
-  // Preset 1: Draw Cartesian Coordinate Axes (X and Y with arrows and grid)
-  const drawCartesianAxes = () => {
+  /**
+   * Render Custom Graph with User-Defined Axis Labels, Coordinates and Values
+   */
+  const renderCustomGraph = (customCoords = null) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
-    const originX = 70;
-    const originY = h - 50;
+
+    const originX = 80;
+    const originY = h - 60;
+    const endX = w - 40;
+    const endY = 45;
+
+    const plotW = endX - originX;
+    const plotH = originY - endY;
+
+    const minX = Number(xMin) || 0;
+    const maxX = Math.max(minX + 0.1, Number(xMax) || 25);
+    const stepX = Math.max(0.1, Number(xStep) || 5);
+
+    const minY = Number(yMin) || 0;
+    const maxY = Math.max(minY + 0.1, Number(yMax) || 10);
+    const stepY = Math.max(0.1, Number(yStep) || 2);
+
+    const rangeX = maxX - minX;
+    const rangeY = maxY - minY;
 
     ctx.save();
+    // Fill white
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
+    // Title banner
+    if (graphTitle.trim()) {
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(graphTitle.trim(), originX, 28);
+    }
+
     // Grid lines
     ctx.strokeStyle = '#f1f5f9';
     ctx.lineWidth = 1;
-    for (let x = originX; x < w - 20; x += 40) {
+
+    // Vertical grid lines
+    for (let xVal = minX; xVal <= maxX + 0.001; xVal += stepX) {
+      const px = originX + ((xVal - minX) / rangeX) * plotW;
       ctx.beginPath();
-      ctx.moveTo(x, 20);
-      ctx.lineTo(x, originY);
+      ctx.moveTo(px, endY);
+      ctx.lineTo(px, originY);
       ctx.stroke();
     }
-    for (let y = originY; y > 20; y -= 40) {
+
+    // Horizontal grid lines
+    for (let yVal = minY; yVal <= maxY + 0.001; yVal += stepY) {
+      const py = originY - ((yVal - minY) / rangeY) * plotH;
       ctx.beginPath();
-      ctx.moveTo(originX, y);
-      ctx.lineTo(w - 20, y);
+      ctx.moveTo(originX, py);
+      ctx.lineTo(endX, py);
       ctx.stroke();
     }
 
@@ -142,69 +201,172 @@ export default function StudentGraphCanvas({
     // Y Axis (vertical)
     ctx.beginPath();
     ctx.moveTo(originX, originY);
-    ctx.lineTo(originX, 20);
+    ctx.lineTo(originX, endY - 12);
     ctx.stroke();
 
     // Arrow Y
     ctx.beginPath();
-    ctx.moveTo(originX - 6, 28);
-    ctx.lineTo(originX, 16);
-    ctx.lineTo(originX + 6, 28);
+    ctx.moveTo(originX - 6, endY - 4);
+    ctx.lineTo(originX, endY - 16);
+    ctx.lineTo(originX + 6, endY - 4);
     ctx.fillStyle = '#334155';
     ctx.fill();
 
     // X Axis (horizontal)
     ctx.beginPath();
     ctx.moveTo(originX, originY);
-    ctx.lineTo(w - 20, originY);
+    ctx.lineTo(endX + 12, originY);
     ctx.stroke();
 
     // Arrow X
     ctx.beginPath();
-    ctx.moveTo(w - 28, originY - 6);
-    ctx.lineTo(w - 16, originY);
-    ctx.lineTo(w - 28, originY + 6);
+    ctx.moveTo(endX + 4, originY - 6);
+    ctx.lineTo(endX + 16, originY);
+    ctx.lineTo(endX + 4, originY + 6);
     ctx.fillStyle = '#334155';
     ctx.fill();
 
-    // Labels
+    // Axis Labels
     ctx.fillStyle = '#1e293b';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.fillText('Y (Outcome / Frequency)', originX + 12, 32);
-    ctx.fillText('X (Variable / Depletion Rate)', w - 180, originY + 32);
-    ctx.fillText('0', originX - 16, originY + 16);
-
-    // Tick marks on X
-    let tickVal = 5;
-    for (let x = originX + 60; x < w - 40; x += 60) {
-      ctx.beginPath();
-      ctx.moveTo(x, originY - 4);
-      ctx.lineTo(x, originY + 4);
-      ctx.stroke();
-      ctx.font = '11px sans-serif';
-      ctx.fillStyle = '#64748b';
-      ctx.fillText(String(tickVal), x - 6, originY + 18);
-      tickVal += 5;
+    ctx.font = 'bold 12px sans-serif';
+    if (yAxisLabel.trim()) {
+      ctx.fillText(yAxisLabel.trim(), originX + 10, endY - 4);
+    }
+    if (xAxisLabel.trim()) {
+      ctx.fillText(xAxisLabel.trim(), endX - Math.min(220, plotW * 0.45), originY + 38);
     }
 
-    // Tick marks on Y
-    let yTickVal = 2;
-    for (let y = originY - 50; y > 40; y -= 50) {
+    // Tick marks on X with values
+    for (let xVal = minX; xVal <= maxX + 0.001; xVal += stepX) {
+      const px = originX + ((xVal - minX) / rangeX) * plotW;
       ctx.beginPath();
-      ctx.moveTo(originX - 4, y);
-      ctx.lineTo(originX + 4, y);
+      ctx.moveTo(px, originY - 4);
+      ctx.lineTo(px, originY + 4);
+      ctx.strokeStyle = '#475569';
       ctx.stroke();
+
       ctx.font = '11px sans-serif';
-      ctx.fillStyle = '#64748b';
-      ctx.fillText(String(yTickVal), originX - 24, y + 4);
-      yTickVal += 2;
+      ctx.fillStyle = '#475569';
+      const lbl = Number.isInteger(xVal) ? String(xVal) : xVal.toFixed(1);
+      ctx.fillText(lbl, px - 6, originY + 18);
+    }
+
+    // Tick marks on Y with values
+    for (let yVal = minY; yVal <= maxY + 0.001; yVal += stepY) {
+      const py = originY - ((yVal - minY) / rangeY) * plotH;
+      ctx.beginPath();
+      ctx.moveTo(originX - 4, py);
+      ctx.lineTo(originX + 4, py);
+      ctx.strokeStyle = '#475569';
+      ctx.stroke();
+
+      ctx.font = '11px sans-serif';
+      ctx.fillStyle = '#475569';
+      const lbl = Number.isInteger(yVal) ? String(yVal) : yVal.toFixed(1);
+      ctx.fillText(lbl, originX - 26, py + 4);
+    }
+
+    const pointsToPlot = customCoords || coordinates;
+
+    // Plot Coordinates
+    if (plotPoints && pointsToPlot.length > 0) {
+      pointsToPlot.forEach(pt => {
+        const px = originX + ((pt.x - minX) / rangeX) * plotW;
+        const py = originY - ((pt.y - minY) / rangeY) * plotH;
+
+        if (px >= originX && px <= endX + 15 && py <= originY && py >= endY - 15) {
+          ctx.beginPath();
+          ctx.arc(px, py, 6, 0, Math.PI * 2);
+          ctx.fillStyle = '#dc2626'; // red point
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          // Label
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 10px sans-serif';
+          const txt = pt.label || `(${pt.x}, ${pt.y})`;
+          ctx.fillText(txt, px + 8, py - 4);
+        }
+      });
+    }
+
+    // Plot Linear Regression Line
+    if (plotTrendline && pointsToPlot.length >= 2) {
+      const n = pointsToPlot.length;
+      let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
+      pointsToPlot.forEach(p => {
+        sumX += p.x;
+        sumY += p.y;
+        sumXY += p.x * p.y;
+        sumX2 += p.x * p.x;
+      });
+
+      const denom = (n * sumX2) - (sumX * sumX);
+      if (denom !== 0) {
+        const b = ((n * sumXY) - (sumX * sumY)) / denom;
+        const a = (sumY - (b * sumX)) / n;
+
+        // Start and end points of regression line across the plot
+        const yStartVal = a + (b * minX);
+        const yEndVal = a + (b * maxX);
+
+        const px1 = originX;
+        const py1 = originY - ((yStartVal - minY) / rangeY) * plotH;
+        const px2 = endX;
+        const py2 = originY - ((yEndVal - minY) / rangeY) * plotH;
+
+        ctx.beginPath();
+        ctx.moveTo(px1, py1);
+        ctx.lineTo(px2, py2);
+        ctx.strokeStyle = '#2563eb'; // blue
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Formula badge
+        const aStr = a.toFixed(2);
+        const bStr = b >= 0 ? `+ ${b.toFixed(3)}` : `- ${Math.abs(b).toFixed(3)}`;
+        ctx.font = 'bold 11px sans-serif';
+        ctx.fillStyle = '#1d4ed8';
+        ctx.fillText(`Regression Line: Ŷ = ${aStr} ${bStr}X`, originX + 20, endY + 20);
+      }
     }
 
     ctx.restore();
     saveHistoryState();
   };
 
-  // Preset 2: Draw Normal Distribution Bell Curve (with μ, ±1σ, ±2σ, ±3σ)
+  // Add Coordinate Point Handler
+  const handleAddPoint = () => {
+    const xNum = parseFloat(newCoordX);
+    const yNum = parseFloat(newCoordY);
+    if (isNaN(xNum) || isNaN(yNum)) return;
+
+    const newPoint = {
+      x: xNum,
+      y: yNum,
+      label: newCoordLabel.trim() || `(${xNum}, ${yNum})`
+    };
+
+    const updated = [...coordinates, newPoint];
+    setCoordinates(updated);
+    setNewCoordX('');
+    setNewCoordY('');
+    setNewCoordLabel('');
+    renderCustomGraph(updated);
+  };
+
+  // Remove Coordinate Point Handler
+  const handleRemovePoint = (idx) => {
+    const updated = coordinates.filter((_, i) => i !== idx);
+    setCoordinates(updated);
+    renderCustomGraph(updated);
+  };
+
+  // Preset: Draw Normal Distribution Bell Curve (with μ, ±1σ, ±2σ, ±3σ)
   const drawNormalCurve = (shadeRegion = 'none') => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -213,9 +375,11 @@ export default function StudentGraphCanvas({
     const h = canvas.height;
     const baselineY = h - 65;
     const centerX = w / 2;
-    const sigmaPx = 90; // pixels per standard deviation
+    const sigmaPx = 90;
 
     ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
 
     // Baseline
     ctx.strokeStyle = '#334155';
@@ -225,7 +389,7 @@ export default function StudentGraphCanvas({
     ctx.lineTo(w - 40, baselineY);
     ctx.stroke();
 
-    // Draw Bell Curve Formula: f(x) = exp(-0.5 * ((x - mu)/sigma)^2)
+    // Bell Curve Points
     const points = [];
     for (let px = 40; px <= w - 40; px += 2) {
       const z = (px - centerX) / sigmaPx;
@@ -234,9 +398,8 @@ export default function StudentGraphCanvas({
       points.push({ x: px, y: py, z });
     }
 
-    // Optional Shading (e.g. Z < -2 or -1.5 < Z < 2.5)
+    // Optional Shading
     if (shadeRegion === 'left_tail') {
-      // Shading Z < -2
       ctx.fillStyle = 'rgba(239, 68, 68, 0.25)'; // light red
       ctx.beginPath();
       ctx.moveTo(40, baselineY);
@@ -246,7 +409,6 @@ export default function StudentGraphCanvas({
       ctx.closePath();
       ctx.fill();
     } else if (shadeRegion === 'middle') {
-      // Shading -1.5 < Z < 2.5
       ctx.fillStyle = 'rgba(37, 99, 235, 0.25)'; // light blue
       ctx.beginPath();
       const z1px = centerX - (1.5 * sigmaPx);
@@ -259,7 +421,7 @@ export default function StudentGraphCanvas({
     }
 
     // Draw Curve Stroke
-    ctx.strokeStyle = '#0284c7'; // Brand light blue
+    ctx.strokeStyle = '#0284c7';
     ctx.lineWidth = 3;
     ctx.beginPath();
     points.forEach((p, idx) => {
@@ -283,7 +445,7 @@ export default function StudentGraphCanvas({
     ctx.font = 'bold 12px sans-serif';
     ctx.fillText('μ (Mean)', centerX - 24, baselineY + 22);
 
-    // Standard deviation ticks and labels: -3σ, -2σ, -1σ, 0, +1σ, +2σ, +3σ
+    // Standard deviation ticks: -3σ to +3σ
     const tickLabels = [
       { z: -3, lbl: '-3σ' },
       { z: -2, lbl: '-2σ (Z=-2)' },
@@ -317,68 +479,6 @@ export default function StudentGraphCanvas({
     saveHistoryState();
   };
 
-  // Preset 3: Plot Scatter Data (e.g. Ozone vs Melanoma from Question 5)
-  const drawOzoneMelanomaPreset = () => {
-    drawCartesianAxes();
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    const originX = 70;
-    const originY = canvas.height - 50;
-
-    // Data from Question 5:
-    // Ozone (X): 5, 7, 13, 14, 17, 20
-    // Melanoma (Y): 1, 3, 4, 6, 5, 8
-    const dataPairs = [
-      { xVal: 5, yVal: 1 },
-      { xVal: 7, yVal: 3 },
-      { xVal: 13, yVal: 4 },
-      { xVal: 14, yVal: 6 },
-      { xVal: 17, yVal: 5 },
-      { xVal: 20, yVal: 8 }
-    ];
-
-    ctx.save();
-    // Plot points
-    dataPairs.forEach(pt => {
-      // Scale: 1 unit on X = 12px; 1 unit on Y = 25px
-      const px = originX + (pt.xVal * 12);
-      const py = originY - (pt.yVal * 25);
-
-      ctx.beginPath();
-      ctx.arc(px, py, 6, 0, Math.PI * 2);
-      ctx.fillStyle = '#dc2626'; // red point
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Label
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 10px sans-serif';
-      ctx.fillText(`(${pt.xVal}, ${pt.yVal})`, px + 8, py - 4);
-    });
-
-    // Draw Regression Line: Y = 0.887X - 1.25 approx
-    const pStart = { x: originX + (4 * 12), y: originY - (1 * 25) };
-    const pEnd = { x: originX + (21 * 12), y: originY - (8.5 * 25) };
-    ctx.beginPath();
-    ctx.moveTo(pStart.x, pStart.y);
-    ctx.lineTo(pEnd.x, pEnd.y);
-    ctx.strokeStyle = '#2563eb';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([6, 3]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.font = 'bold 11px sans-serif';
-    ctx.fillStyle = '#1d4ed8';
-    ctx.fillText('Regression Line: Ŷ = a + bX', originX + 80, originY - 180);
-
-    ctx.restore();
-    saveHistoryState();
-  };
-
   // Canvas Mouse / Touch Handlers
   const handleStart = (e) => {
     if (disabled) return;
@@ -386,7 +486,6 @@ export default function StudentGraphCanvas({
     setStartPos(coords);
 
     if (tool === 'point') {
-      // Draw point immediately
       const canvas = canvasRef.current;
       const ctx = canvas.getContext('2d');
       ctx.save();
@@ -398,7 +497,6 @@ export default function StudentGraphCanvas({
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.restore();
-      setScatterPoints(prev => [...prev, coords]);
       saveHistoryState();
       return;
     }
@@ -496,7 +594,7 @@ export default function StudentGraphCanvas({
           <div>
             <h4 className="text-sm font-black tracking-wide text-white">{title}</h4>
             <p className="text-[11px] text-slate-400">
-              Draw curves, sketch coordinate axes, plot scatter points, or add Normal Bell distributions.
+              Customizable axes, coordinate ranges, editable data values, linear regression, and freehand drawing.
             </p>
           </div>
         </div>
@@ -613,47 +711,273 @@ export default function StudentGraphCanvas({
         </div>
       </div>
 
-      {/* 1-Click Biostatistics & Mathematical Curve Presets */}
-      <div className="flex flex-wrap items-center gap-2 bg-slate-800/40 p-2.5 rounded-2xl border border-slate-700/40 text-xs">
-        <span className="text-[10px] font-black uppercase text-brand-light mr-1">
-          📊 1-Click Curve Presets:
-        </span>
-        <button
-          type="button"
-          onClick={() => drawNormalCurve('none')}
-          className="px-2.5 py-1 bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-700/60 rounded-lg text-[11px] font-bold transition cursor-pointer"
-        >
-          🔔 Normal Distribution Curve
-        </button>
-        <button
-          type="button"
-          onClick={() => drawNormalCurve('left_tail')}
-          className="px-2.5 py-1 bg-red-950/70 hover:bg-red-900 text-red-200 border border-red-700/60 rounded-lg text-[11px] font-bold transition cursor-pointer"
-        >
-          📉 Normal Tail Shaded (Z &lt; -2)
-        </button>
-        <button
-          type="button"
-          onClick={() => drawNormalCurve('middle')}
-          className="px-2.5 py-1 bg-blue-950/70 hover:bg-blue-900 text-blue-200 border border-blue-700/60 rounded-lg text-[11px] font-bold transition cursor-pointer"
-        >
-          📊 Normal Middle Shaded (-1.5 &lt; Z &lt; 2.5)
-        </button>
-        <button
-          type="button"
-          onClick={drawCartesianAxes}
-          className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 rounded-lg text-[11px] font-bold transition cursor-pointer"
-        >
-          📐 X-Y Coordinate Axes Grid
-        </button>
-        <button
-          type="button"
-          onClick={drawOzoneMelanomaPreset}
-          className="px-2.5 py-1 bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/60 rounded-lg text-[11px] font-bold transition cursor-pointer"
-        >
-          🔬 Scatter Plot + Regression Line (Q5 Ozone)
-        </button>
+      {/* Axis & Coordinates Editor Toggle & Curve Presets */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/40 p-2.5 rounded-2xl border border-slate-700/40 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAxisEditor(prev => !prev)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-black border transition cursor-pointer flex items-center gap-1.5 ${
+              showAxisEditor
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                : 'bg-indigo-950/80 hover:bg-indigo-900 text-indigo-200 border-indigo-700/60'
+            }`}
+          >
+            <span>⚙️</span>
+            <span>{showAxisEditor ? 'Close Axis & Coordinates Editor' : 'Edit Axis Labels, Coordinates & Values'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => renderCustomGraph()}
+            className="px-2.5 py-1.5 bg-blue-900/70 hover:bg-blue-800 text-blue-200 border border-blue-700/60 rounded-xl text-xs font-bold transition cursor-pointer"
+          >
+            📐 Render Custom Graph
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setGraphTitle('Scatter Plot: Ozone Depletion vs Melanoma (Question 5)');
+              setXAxisLabel('X (Ozone Depletion %)');
+              setYAxisLabel('Y (Melanoma Incidence / 100k)');
+              setXMin(0);
+              setXMax(25);
+              setXStep(5);
+              setYMin(0);
+              setYMax(10);
+              setYStep(2);
+              const q5Points = [
+                { x: 5, y: 1, label: '(5, 1)' },
+                { x: 7, y: 3, label: '(7, 3)' },
+                { x: 13, y: 4, label: '(13, 4)' },
+                { x: 14, y: 6, label: '(14, 6)' },
+                { x: 17, y: 5, label: '(17, 5)' },
+                { x: 20, y: 8, label: '(20, 8)' }
+              ];
+              setCoordinates(q5Points);
+              renderCustomGraph(q5Points);
+            }}
+            className="px-2.5 py-1 bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 border border-emerald-700/60 rounded-lg text-[10.5px] font-bold transition cursor-pointer"
+          >
+            🔬 Preset: Q5 Ozone Scatter &amp; Line
+          </button>
+          <button
+            type="button"
+            onClick={() => drawNormalCurve('none')}
+            className="px-2.5 py-1 bg-sky-950/70 hover:bg-sky-900 text-sky-200 border border-sky-700/60 rounded-lg text-[10.5px] font-bold transition cursor-pointer"
+          >
+            🔔 Normal Bell Curve
+          </button>
+        </div>
       </div>
+
+      {/* Axis, Coordinates, and Values Interactive Customizer Panel */}
+      {showAxisEditor && (
+        <div className="p-4 bg-slate-800/90 border border-indigo-500/40 rounded-2xl space-y-3.5 text-xs animate-slide-up">
+          <div className="flex flex-wrap items-center justify-between border-b border-slate-700 pb-2">
+            <span className="font-black text-indigo-300 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+              <span>📊</span>
+              <span>Interactive Graph Customizer: Labels, Axis Limits, and Coordinates</span>
+            </span>
+            <span className="text-[10px] text-slate-400">Values update instantly on canvas</span>
+          </div>
+
+          {/* Row 1: Titles & Axis Labels */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Graph Title</label>
+              <input
+                type="text"
+                value={graphTitle}
+                onChange={(e) => setGraphTitle(e.target.value)}
+                placeholder="e.g. Dose vs Response Curve"
+                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-medium text-xs focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-300 mb-1">X-Axis Label</label>
+              <input
+                type="text"
+                value={xAxisLabel}
+                onChange={(e) => setXAxisLabel(e.target.value)}
+                placeholder="e.g. X (Dose in mg)"
+                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-medium text-xs focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[10.5px] font-bold text-slate-300 mb-1">Y-Axis Label</label>
+              <input
+                type="text"
+                value={yAxisLabel}
+                onChange={(e) => setYAxisLabel(e.target.value)}
+                placeholder="e.g. Y (Response Rate %)"
+                className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-medium text-xs focus:ring-1 focus:ring-indigo-500"
+              />
+            </div>
+          </div>
+
+          {/* Row 2: Axis Limits & Steps */}
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-900/60 p-2.5 rounded-xl border border-slate-700/60">
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Min</label>
+              <input
+                type="number"
+                value={xMin}
+                onChange={(e) => setXMin(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Max</label>
+              <input
+                type="number"
+                value={xMax}
+                onChange={(e) => setXMax(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Step</label>
+              <input
+                type="number"
+                value={xStep}
+                onChange={(e) => setXStep(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Min</label>
+              <input
+                type="number"
+                value={yMin}
+                onChange={(e) => setYMin(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Max</label>
+              <input
+                type="number"
+                value={yMax}
+                onChange={(e) => setYMax(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Step</label>
+              <input
+                type="number"
+                value={yStep}
+                onChange={(e) => setYStep(e.target.value)}
+                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+              />
+            </div>
+          </div>
+
+          {/* Row 3: Add Coordinates */}
+          <div className="space-y-2">
+            <span className="text-[10.5px] font-bold text-slate-300 block">
+              Plotted Coordinate Points ({coordinates.length} points)
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                value={newCoordX}
+                onChange={(e) => setNewCoordX(e.target.value)}
+                placeholder="X value"
+                className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+              />
+              <input
+                type="number"
+                value={newCoordY}
+                onChange={(e) => setNewCoordY(e.target.value)}
+                placeholder="Y value"
+                className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+              />
+              <input
+                type="text"
+                value={newCoordLabel}
+                onChange={(e) => setNewCoordLabel(e.target.value)}
+                placeholder="Label (optional)"
+                className="w-36 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+              />
+              <button
+                type="button"
+                onClick={handleAddPoint}
+                className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg text-xs cursor-pointer"
+              >
+                + Add Point
+              </button>
+            </div>
+
+            {/* Coordinate chips */}
+            {coordinates.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {coordinates.map((pt, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-200"
+                  >
+                    <span className="font-mono text-red-400 font-bold">•</span>
+                    <span>{pt.label || `(${pt.x}, ${pt.y})`}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePoint(idx)}
+                      className="text-slate-400 hover:text-red-400 font-bold ml-1 cursor-pointer"
+                      title="Remove coordinate"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Options & Action button */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-700">
+            <div className="flex items-center space-x-4">
+              <label className="flex items-center space-x-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={plotPoints}
+                  onChange={(e) => {
+                    setPlotPoints(e.target.checked);
+                    setTimeout(() => renderCustomGraph(), 50);
+                  }}
+                  className="rounded text-indigo-600"
+                />
+                <span className="text-[11px] text-slate-300 font-bold">Plot Points</span>
+              </label>
+
+              <label className="flex items-center space-x-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={plotTrendline}
+                  onChange={(e) => {
+                    setPlotTrendline(e.target.checked);
+                    setTimeout(() => renderCustomGraph(), 50);
+                  }}
+                  className="rounded text-indigo-600"
+                />
+                <span className="text-[11px] text-slate-300 font-bold">Linear Regression (Ŷ = a + bX)</span>
+              </label>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => renderCustomGraph()}
+              className="px-4 py-1.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white font-extrabold rounded-xl shadow cursor-pointer"
+            >
+              📐 Render / Update Graph on Canvas
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* HTML5 Canvas Drawing Area */}
       <div className="relative rounded-2xl overflow-hidden border-2 border-slate-700 bg-white shadow-inner flex items-center justify-center">
@@ -675,8 +999,8 @@ export default function StudentGraphCanvas({
 
       {/* Footer Instructions */}
       <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 px-1">
-        <span>💡 Tip: Click on preset to generate standard curves, then use pen/points to mark values and labels.</span>
-        <span>Canvas auto-converts to high-res PNG for examiner evaluation.</span>
+        <span>💡 Tip: Use &quot;Edit Axis Labels, Coordinates &amp; Values&quot; to configure axes and coordinates, then use drawing tools to sketch curves.</span>
+        <span>Canvas auto-converts to high-res PNG for examination storage and grading.</span>
       </div>
 
       {/* Text insertion popup modal */}
@@ -718,4 +1042,3 @@ export default function StudentGraphCanvas({
     </div>
   );
 }
-

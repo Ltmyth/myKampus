@@ -8,7 +8,8 @@ from .views import (
     ClassContentViewSet, AttendanceSessionViewSet, ReportsViewSet,
     ClassTimetableViewSet, ExamTimetableViewSet, SystemLogViewSet, ProctoringSettingViewSet,
     TemporaryClearanceViewSet, QuestionBankViewSet, QuestionBankItemViewSet, ProctoringMonitorViewSet,
-    TestQuestionViewSet, QuestionViewSet, DashboardOverviewView, SystemNoticeView, HealthCheckView
+    TestQuestionViewSet, QuestionViewSet, DashboardOverviewView, SystemNoticeView, HealthCheckView,
+    NotificationViewSet, ClearanceGateSettingViewSet
 )
 
 router = DefaultRouter()
@@ -35,6 +36,8 @@ router.register('question-bank-items', QuestionBankItemViewSet, basename='questi
 router.register('proctoring-monitor', ProctoringMonitorViewSet, basename='proctoring-monitor')
 router.register('test-questions', TestQuestionViewSet, basename='test-questions')
 router.register('exam-questions', QuestionViewSet, basename='exam-questions')
+router.register('notifications', NotificationViewSet, basename='notifications')
+router.register('clearance-gate-settings', ClearanceGateSettingViewSet, basename='clearance-gate-settings')
 
 urlpatterns = [
     path('auth/login/', MyTokenObtainPairView.as_view(), name='token_obtain_pair'),

@@ -307,7 +307,7 @@ export default function ReportsDashboardPage() {
   // Modern Shimmer Skeleton Loader for Reports Dashboard
   if (loading && !report) {
     return (
-      <div className="space-y-8 animate-pulse max-w-6xl mx-auto py-4">
+      <div className="space-y-8 animate-pulse w-full py-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
           <div className="space-y-2">
             <div className="h-6 w-72 bg-slate-200 rounded-lg"></div>
@@ -392,7 +392,7 @@ export default function ReportsDashboardPage() {
   const clearanceDecision = graphs?.clearance_decision;
 
   return (
-    <div className="space-y-7 animate-fade-in max-w-6xl mx-auto pb-12">
+    <div className="space-y-7 animate-fade-in w-full pb-12">
       
       {/* Toast Alert when Refreshing with Cached Report Available */}
       {errorMsg && report && (

@@ -18,6 +18,7 @@ export default function TestPortalPage() {
   const [testCatalogPage, setTestCatalogPage] = useState(1);
   const [attempts, setAttempts] = useState([]);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
+  const [clearanceGateSetting, setClearanceGateSetting] = useState({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true });
   const [loading, setLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
@@ -185,6 +186,51 @@ export default function TestPortalPage() {
   const [dueDate, setDueDate] = useState('');
   const [testSemester, setTestSemester] = useState('0');
   const [testAcademicYear, setTestAcademicYear] = useState('2026/2027');
+
+  // Autocalculate test duration from start and due dates
+  const handleScheduledStartChange = (val) => {
+    setScheduledStart(val);
+    if (val && dueDate) {
+      const s = new Date(val).getTime();
+      const d = new Date(dueDate).getTime();
+      if (d > s) {
+        setDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleDueDateChange = (val) => {
+    setDueDate(val);
+    if (scheduledStart && val) {
+      const s = new Date(scheduledStart).getTime();
+      const d = new Date(val).getTime();
+      if (d > s) {
+        setDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleEditScheduledStartChange = (val) => {
+    setEditScheduledStart(val);
+    if (val && editDueDate) {
+      const s = new Date(val).getTime();
+      const d = new Date(editDueDate).getTime();
+      if (d > s) {
+        setEditDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
+
+  const handleEditDueDateChange = (val) => {
+    setEditDueDate(val);
+    if (editScheduledStart && val) {
+      const s = new Date(editScheduledStart).getTime();
+      const d = new Date(val).getTime();
+      if (d > s) {
+        setEditDuration(Math.max(1, Math.round((d - s) / 60000)));
+      }
+    }
+  };
   // Special Test State
   const [isSpecialTest, setIsSpecialTest] = useState(false);
   const [specialStudentIds, setSpecialStudentIds] = useState([]);
@@ -247,6 +293,9 @@ export default function TestPortalPage() {
   // Question Builder State
   const [selectedTest, setSelectedTest] = useState(null);
   const [questions, setQuestions] = useState([]);
+  const [qSection, setQSection] = useState('A');
+  const [qNumber, setQNumber] = useState('');
+  const [editingQuestionId, setEditingQuestionId] = useState(null);
   const [qText, setQText] = useState('');
   const [qType, setQType] = useState('mcq');
   const [optA, setOptA] = useState('');
@@ -280,6 +329,9 @@ export default function TestPortalPage() {
   const [editingQId, setEditingQId] = useState(null);
   const [showScorecardAddQ, setShowScorecardAddQ] = useState(false);
   const [qEditForm, setQEditForm] = useState({
+    section: 'A',
+    question_number: '',
+    order_index: 0,
     question_text: '',
     question_type: 'mcq',
     option_a: '',
@@ -313,13 +365,14 @@ export default function TestPortalPage() {
   async function loadPortalData() {
     try {
       setLoading(true);
-      const [testsData, coursesData, unitsData, facsData, attemptsData, procData] = await Promise.all([
+      const [testsData, coursesData, unitsData, facsData, attemptsData, procData, gateData] = await Promise.all([
         api.get('/tests/').catch(() => []),
         api.get('/courses/').catch(() => []),
         api.get('/course-units/').catch(() => []),
         api.get('/faculties/').catch(() => []),
         api.get('/test-attempts/').catch(() => []),
-        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true }))
+        api.get('/proctoring-settings/').catch(() => ({ is_proctoring_enabled: true })),
+        api.get('/clearance-gate-settings/').catch(() => ({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true }))
       ]);
       setTests(testsData || []);
       setCourses(coursesData || []);
@@ -327,6 +380,7 @@ export default function TestPortalPage() {
       setFaculties(facsData || []);
       setAttempts(attemptsData || []);
       setProctoringSetting(procData || { is_proctoring_enabled: true });
+      if (gateData) setClearanceGateSetting(gateData);
     } catch (err) {
       setErrorMsg('Failed to fetch test portal datasets.');
     } finally {
@@ -1138,7 +1192,7 @@ ANSWER: C`;
     e.preventDefault();
     if (isExecutiveReadOnly) return;
     if (isLecturer && selectedTest?.lecturer !== user?.id && selectedTest?.lecturer_name !== user?.username) {
-      setErrorMsg('Permission Denied: You can only add questions to tests created by you.');
+      setErrorMsg('Permission Denied: You can only add or edit questions on tests created by you.');
       return;
     }
     if (!qText || !correctAnswer) {
@@ -1150,18 +1204,31 @@ ANSWER: C`;
     setSubmitting(true);
 
     try {
-      await api.post(`/tests/${selectedTest.id}/questions/`, {
-        question_text: qText,
+      const payload = {
+        section: (qSection || 'A').toUpperCase().trim(),
+        question_number: (qNumber || '').trim(),
+        question_text: qText.trim(),
         question_type: qType,
-        option_a: optA,
-        option_b: optB,
-        option_c: optC,
-        option_d: optD,
-        correct_answer: correctAnswer,
+        option_a: optA.trim(),
+        option_b: optB.trim(),
+        option_c: optC.trim(),
+        option_d: optD.trim(),
+        correct_answer: correctAnswer.trim(),
         points: parseFloat(points) || 1.0,
-        explanation
-      });
-      setSuccessMsg('Question added successfully!');
+        explanation: explanation ? explanation.trim() : ''
+      };
+
+      if (editingQuestionId) {
+        await api.patch(`/test-questions/${editingQuestionId}/`, payload);
+        setSuccessMsg(`Question ${qNumber || ''} updated successfully!`);
+      } else {
+        await api.post(`/tests/${selectedTest.id}/questions/`, payload);
+        setSuccessMsg('New question added to test!');
+      }
+
+      setEditingQuestionId(null);
+      setQNumber('');
+      setQSection('A');
       setQText('');
       setOptA('');
       setOptB('');
@@ -1173,7 +1240,7 @@ ANSWER: C`;
       setQuestions(qData || []);
       loadPortalData();
     } catch (err) {
-      setErrorMsg(err.message || 'Question addition failed.');
+      setErrorMsg(err.response?.data?.detail || err.message || 'Question save failed.');
     } finally {
       setSubmitting(false);
     }
@@ -1200,8 +1267,9 @@ ANSWER: C`;
     setErrorMsg('');
     
     // Tuition Fee Gate Check: Must have at least 50% tuition clearance (TESTS API, EXAMS API, manual >= 50%, or temporary override)!
+    const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false || user?.is_test_50_gate_enabled === false;
     const tuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-    const isTestCleared = Boolean(user?.is_test_cleared) || (tuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
+    const isTestCleared = isTestGateOff || Boolean(user?.is_test_cleared) || (tuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
     if (user?.role === 'student' && !isTestCleared) {
       setFeeGateMessage(`Test Access Barred: Continuous assessment quizzes require at least 50% tuition fee clearance or CIU Cleared Students API verification. Your current clearance is ${tuitionPaid}%. Please visit the Bursar / Finance Office to clear your fees.`);
@@ -1221,6 +1289,8 @@ ANSWER: C`;
       }
     }
   };
+
+  const startTest = startTestAttempt;
 
   const downloadResultsCSV = (testId) => {
     downloadProtectedFile(`/tests/${testId}/export_csv/`);
@@ -1380,8 +1450,9 @@ ANSWER: C`;
     }).filter(fg => fg.totalTests > 0 || !searchQuery);
   }, [activeFacultiesList, courses, filteredTests, searchQuery]);
 
+  const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false || user?.is_test_50_gate_enabled === false;
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-  const isStudentTestCleared = Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
+  const isStudentTestCleared = isTestGateOff || Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
   const TESTS_PER_PAGE = 20;
   const totalTestPages = Math.max(1, Math.ceil(filteredTests.length / TESTS_PER_PAGE));
@@ -1609,7 +1680,7 @@ ANSWER: C`;
   };
 
   return (
-    <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
+    <div className="space-y-8 animate-fade-in w-full">
       
       {/* Header & Metrics */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-5">
@@ -1990,7 +2061,32 @@ ANSWER: C`;
           <div className="space-y-4">
             
             {/* Student Clearance Status Banner */}
-            {isStudentTestCleared ? (
+            {isTestGateOff ? (
+              <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-blue-100/50 p-4 rounded-2xl border border-blue-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <div className="flex items-center space-x-3">
+                  <span className="w-10 h-10 rounded-2xl bg-blue-600 text-white flex items-center justify-center text-lg font-bold shadow-sm">
+                    ✓
+                  </span>
+                  <div>
+                    <h4 className="font-extrabold text-slate-850 text-xs uppercase tracking-wider flex items-center space-x-2">
+                      <span>Tuition Clearance Gate (50%) Bypassed</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-100 text-blue-800 border border-blue-300">
+                        Gate Turned Off by Admin
+                      </span>
+                    </h4>
+                    <p className="text-[11px] text-slate-600 font-medium">
+                      Tuition Clearance Gate (50%) has been turned OFF by Institutional Administration. You are permitted to attempt all continuous assessment tests.
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Assessment Gate</span>
+                  <span className="font-extrabold text-xs text-blue-800 bg-white px-2.5 py-1 rounded-xl border border-blue-200 shadow-2xs inline-block">
+                    Gate Disabled (Open)
+                  </span>
+                </div>
+              </div>
+            ) : isStudentTestCleared ? (
               <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-100/50 p-4 rounded-2xl border border-emerald-200/80 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                 <div className="flex items-center space-x-3">
                   <span className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center text-lg font-bold shadow-sm">
@@ -2101,7 +2197,7 @@ ANSWER: C`;
                         const myAttempt = attempts.find(a => a.test === testItem.id);
                         const isExpanded = expandedTestIds.includes(testItem.id);
                         const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
-                        const isTestCleared = (studentTuitionPaid >= 50.0) || Boolean(user?.is_test_cleared) || Boolean(user?.is_temp_cleared);
+                        const isTestCleared = isTestGateOff || (studentTuitionPaid >= 50.0) || Boolean(user?.is_test_cleared) || Boolean(user?.is_temp_cleared);
 
                         return (
                           <Fragment key={testItem.id}>
@@ -2659,11 +2755,11 @@ ANSWER: C`;
                                 </div>
                               </td>
                               <td className="px-4 py-3 text-center">
-                                <div className="flex items-center justify-center space-x-1">
+                                <div className="flex flex-wrap items-center justify-center gap-1.5">
                                   <button
                                     type="button"
                                     onClick={() => openLiveStudentsModal(testItem)}
-                                    className="px-2 py-1 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1"
+                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                     title="View attempting students live status (Started, Pending, Submitted)"
                                   >
                                     <span>👥 Candidates</span>
@@ -2671,9 +2767,9 @@ ANSWER: C`;
                                   <button
                                     type="button"
                                     onClick={() => toggleExpandTest(testItem.id)}
-                                    className={`px-2 py-1 text-[10px] font-bold rounded-lg border transition-all cursor-pointer ${
+                                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] text-[10.5px] font-bold rounded-xl border transition-all cursor-pointer shadow-2xs ${
                                       isExpanded
-                                        ? 'bg-brand-dark text-white border-brand-dark shadow-xs'
+                                        ? 'bg-brand-dark text-white border-brand-dark'
                                         : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                                     }`}
                                     title="Expand details and management preview"
@@ -2684,7 +2780,7 @@ ANSWER: C`;
                                     <button
                                       type="button"
                                       onClick={() => handleSelectTestForQuestions(testItem)}
-                                      className="px-2 py-1 bg-brand-light hover:bg-brand-medium text-white border border-brand-light text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-1 shadow-xs"
+                                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-brand-light hover:bg-brand-medium text-white border border-brand-light text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                       title="Open Test Builder & Question Studio for this test"
                                     >
                                       <span>🛠️ Studio</span>
@@ -2693,38 +2789,38 @@ ANSWER: C`;
                                   <button
                                     type="button"
                                     onClick={() => handlePreviewScorecard(testItem)}
-                                    className="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold rounded-lg transition-all cursor-pointer"
+                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                     title="Preview scorecard layout"
                                   >
-                                    👁️
+                                    <span>👁️ Scorecard</span>
                                   </button>
                                   {!isExecutiveReadOnly && canManageThisTest && (
                                     <>
                                       <button
                                         type="button"
                                         onClick={() => handleOpenEditTestModal(testItem)}
-                                        className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-lg transition-all border border-emerald-200 cursor-pointer"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10.5px] font-bold rounded-xl transition-all border border-emerald-200 cursor-pointer shadow-2xs"
                                         title="Edit test paper"
                                       >
-                                        ✏️
+                                        <span>⚙️ Edit</span>
                                       </button>
                                       <button
                                         type="button"
                                         onClick={() => handleDeleteTest(testItem)}
-                                        className="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg transition-all border border-red-200 cursor-pointer"
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-red-50 hover:bg-red-100 text-red-700 text-[10.5px] font-bold rounded-xl transition-all border border-red-200 cursor-pointer shadow-2xs"
                                         title="Delete test paper"
                                       >
-                                        🗑️
+                                        <span>🗑️ Delete</span>
                                       </button>
                                     </>
                                   )}
                                   <button
                                     type="button"
                                     onClick={() => handleDownloadTestTxt(testItem)}
-                                    className="px-1.5 py-1 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10px] font-bold rounded-lg transition-all cursor-pointer flex items-center space-x-0.5"
+                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                     title="Download Test Question Paper (.txt format)"
                                   >
-                                    <span>📄 TXT</span>
+                                    <span>📄 Export</span>
                                   </button>
                                 </div>
                               </td>
@@ -3203,7 +3299,7 @@ ANSWER: C`;
                       type="datetime-local"
                       min={mounted ? getUgandanNowDatetimeLocal() : undefined}
                       value={scheduledStart}
-                      onChange={(e) => setScheduledStart(e.target.value)}
+                      onChange={(e) => handleScheduledStartChange(e.target.value)}
                       className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
                       suppressHydrationWarning
                     />
@@ -3217,7 +3313,7 @@ ANSWER: C`;
                       type="datetime-local"
                       min={mounted ? (scheduledStart || getUgandanNowDatetimeLocal()) : undefined}
                       value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
+                      onChange={(e) => handleDueDateChange(e.target.value)}
                       className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
                       suppressHydrationWarning
                     />
@@ -3474,15 +3570,43 @@ ANSWER: C`;
                       <div key={q.id} className="p-4 bg-white rounded-2xl border border-emerald-200/80 shadow-sm space-y-2.5">
                         <div className="flex justify-between items-start border-b border-slate-100 pb-2">
                           <div className="flex items-center space-x-2">
-                            <span className="w-6 h-6 rounded-full bg-brand-light text-white font-extrabold text-xs flex items-center justify-center">
-                              {idx + 1}
+                            <span className="px-2 py-0.5 rounded-full bg-brand-light text-white font-black text-xs flex items-center justify-center shadow-xs">
+                              Q{q.question_number || idx + 1}
                             </span>
+                            {q.section && (
+                              <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-800 border border-purple-200 font-extrabold text-[10.5px]">
+                                Sec {q.section}
+                              </span>
+                            )}
                             <span className="font-bold text-slate-850 text-xs">{q.question_text}</span>
                           </div>
-                          <div className="flex items-center space-x-2">
+                          <div className="flex items-center space-x-2 shrink-0">
                             <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 text-[10px] font-extrabold border border-emerald-200 uppercase">
-                              {q.question_type.toUpperCase()} · {q.points} Points
+                              {q.question_type.toUpperCase()} · {q.points} Pts
                             </span>
+                            {!isExecutiveReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingQuestionId(q.id);
+                                  setQNumber(q.question_number || String(idx + 1));
+                                  setQSection(q.section || 'A');
+                                  setQText(q.question_text || '');
+                                  setQType(q.question_type || 'mcq');
+                                  setPoints(q.points ?? 1);
+                                  setOptA(q.option_a || '');
+                                  setOptB(q.option_b || '');
+                                  setOptC(q.option_c || '');
+                                  setOptD(q.option_d || '');
+                                  setCorrectAnswer(q.correct_answer || 'A');
+                                  setExplanation(q.explanation || '');
+                                }}
+                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1 min-w-[68px] bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10.5px] font-extrabold rounded-lg transition-all cursor-pointer shadow-2xs"
+                                title="Edit question number, section, or content"
+                              >
+                                <span>✏️ Edit</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 
@@ -3527,9 +3651,58 @@ ANSWER: C`;
                   )}
                 </div>
 
-                {/* Add Question Form */}
+                {/* Add / Edit Question Form */}
                 {!isExecutiveReadOnly && (
                   <form onSubmit={handleAddQuestion} className="space-y-3 pt-3 border-t border-slate-100 text-xs">
+                    {editingQuestionId && (
+                      <div className="flex items-center justify-between p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs font-bold">
+                        <span>✏️ Editing Question {qNumber ? `Q${qNumber}` : `#${editingQuestionId}`}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingQuestionId(null);
+                            setQNumber('');
+                            setQSection('A');
+                            setQText('');
+                            setOptA('');
+                            setOptB('');
+                            setOptC('');
+                            setOptD('');
+                            setCorrectAnswer('A');
+                            setExplanation('');
+                          }}
+                          className="px-2.5 py-1 bg-amber-200 hover:bg-amber-300 text-amber-950 rounded-lg text-[11px] font-extrabold cursor-pointer transition"
+                        >
+                          Cancel Edit
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Section</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. A, B, C"
+                          value={qSection}
+                          onChange={(e) => setQSection(e.target.value.toUpperCase())}
+                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold uppercase"
+                          maxLength={10}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Question Number</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 1, 2a, 3"
+                          value={qNumber}
+                          onChange={(e) => setQNumber(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
+                          maxLength={20}
+                        />
+                      </div>
+                    </div>
+
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Question Prompt</label>
                       <textarea
@@ -3537,7 +3710,7 @@ ANSWER: C`;
                         value={qText}
                         onChange={(e) => setQText(e.target.value)}
                         placeholder="Type question prompt..."
-                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                        className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
                         required
                       />
                     </div>
@@ -3545,14 +3718,14 @@ ANSWER: C`;
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Question Type</label>
-                        <select value={qType} onChange={(e) => setQType(e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded text-xs font-semibold">
+                        <select value={qType} onChange={(e) => setQType(e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold">
                           <option value="mcq">Multiple Choice</option>
                           <option value="tf">True / False</option>
                         </select>
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Points</label>
-                        <input type="number" step="0.5" value={points} onChange={(e) => setPoints(e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded text-xs font-semibold" />
+                        <input type="number" step="0.5" value={points} onChange={(e) => setPoints(e.target.value)} className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold" />
                       </div>
                     </div>
 
@@ -3570,8 +3743,8 @@ ANSWER: C`;
                       <input type="text" placeholder="e.g. A, B, C, D, True, or False" value={correctAnswer} onChange={(e) => setCorrectAnswer(e.target.value)} className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold" required />
                     </div>
 
-                    <button type="submit" disabled={submitting} className="w-full py-2 bg-brand-light text-white text-xs font-bold rounded-lg shadow-sm">
-                      Add Question to Test Paper
+                    <button type="submit" disabled={submitting} className={`w-full py-2.5 text-white text-xs font-bold rounded-xl shadow-sm transition cursor-pointer ${editingQuestionId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-light hover:bg-brand-medium'}`}>
+                      {editingQuestionId ? '💾 Update Test Question' : 'Add Question to Test Paper'}
                     </button>
                   </form>
                 )}
@@ -4070,7 +4243,7 @@ ANSWER: C`;
                     type="datetime-local"
                     min={mounted ? getUgandanNowDatetimeLocal() : undefined}
                     value={editScheduledStart}
-                    onChange={(e) => setEditScheduledStart(e.target.value)}
+                    onChange={(e) => handleEditScheduledStartChange(e.target.value)}
                     className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
                     suppressHydrationWarning
                   />
@@ -4084,7 +4257,7 @@ ANSWER: C`;
                     type="datetime-local"
                     min={mounted ? (editScheduledStart || getUgandanNowDatetimeLocal()) : undefined}
                     value={editDueDate}
-                    onChange={(e) => setEditDueDate(e.target.value)}
+                    onChange={(e) => handleEditDueDateChange(e.target.value)}
                     className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
                     suppressHydrationWarning
                   />
@@ -4354,6 +4527,31 @@ ANSWER: C`;
                 <div className="p-4 bg-purple-50/70 border-2 border-purple-200 rounded-2xl space-y-3 animate-fade-in text-xs">
                   <h5 className="font-extrabold text-purple-950 uppercase text-xs">Add New Question to Score Card</h5>
                   
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Section</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. A, B, C"
+                        value={qEditForm.section || 'A'}
+                        onChange={(e) => setQEditForm({ ...qEditForm, section: e.target.value.toUpperCase() })}
+                        className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold uppercase"
+                        maxLength={10}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-[10px] text-purple-900 uppercase mb-0.5">Question Number</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 1, 2a, 3"
+                        value={qEditForm.question_number || ''}
+                        onChange={(e) => setQEditForm({ ...qEditForm, question_number: e.target.value })}
+                        className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl font-bold"
+                        maxLength={20}
+                      />
+                    </div>
+                  </div>
+
                   <textarea
                     placeholder="Type question text..."
                     value={qEditForm.question_text}
@@ -4460,8 +4658,33 @@ ANSWER: C`;
                       return (
                         <div key={q.id} className="p-4 bg-amber-50/80 border-2 border-amber-300 rounded-2xl space-y-3 text-xs animate-fade-in">
                           <div className="flex items-center justify-between font-extrabold text-amber-950">
-                            <span>Editing Q{idx + 1}</span>
+                            <span>Editing Question {qEditForm.question_number ? `Q${qEditForm.question_number}` : `Q${idx + 1}`}</span>
                             <button onClick={() => setEditingQId(null)} className="text-slate-500 hover:text-slate-800">✕</button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Section</label>
+                              <input
+                                type="text"
+                                placeholder="e.g. A, B, C"
+                                value={qEditForm.section || 'A'}
+                                onChange={(e) => setQEditForm({ ...qEditForm, section: e.target.value.toUpperCase() })}
+                                className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold uppercase"
+                                maxLength={10}
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-bold text-[10px] text-amber-900 uppercase mb-0.5">Question Number</label>
+                              <input
+                                type="text"
+                                placeholder="e.g. 1, 2a, 3"
+                                value={qEditForm.question_number || ''}
+                                onChange={(e) => setQEditForm({ ...qEditForm, question_number: e.target.value })}
+                                className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-xl font-bold"
+                                maxLength={20}
+                              />
+                            </div>
                           </div>
 
                           <textarea
@@ -4569,9 +4792,19 @@ ANSWER: C`;
                     return (
                       <div key={q.id || idx} className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
                         <div className="flex items-start justify-between gap-3">
-                          <span className="font-bold text-slate-800 text-xs">
-                            Q{idx + 1}: {q.question_text}
-                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-full bg-brand-light text-white font-black text-xs">
+                              Q{q.question_number || idx + 1}
+                            </span>
+                            {q.section && (
+                              <span className="px-2 py-0.5 rounded-md bg-purple-50 text-purple-800 border border-purple-200 font-extrabold text-[10.5px]">
+                                Sec {q.section}
+                              </span>
+                            )}
+                            <span className="font-bold text-slate-800 text-xs">
+                              {q.question_text}
+                            </span>
+                          </div>
                           
                           <div className="flex items-center space-x-2 shrink-0">
                             <span className="text-[10px] font-bold bg-white text-slate-600 px-2 py-0.5 rounded border border-slate-200">
@@ -4584,6 +4817,9 @@ ANSWER: C`;
                                   setEditingQId(q.id);
                                   setShowScorecardAddQ(false);
                                   setQEditForm({
+                                    section: q.section || 'A',
+                                    question_number: q.question_number || String(idx + 1),
+                                    order_index: q.order_index ?? idx,
                                     question_text: q.question_text || '',
                                     question_type: q.question_type || 'mcq',
                                     option_a: q.option_a || '',
@@ -4595,9 +4831,10 @@ ANSWER: C`;
                                     explanation: q.explanation || ''
                                   });
                                 }}
-                                className="px-2 py-0.5 bg-amber-100 text-amber-800 hover:bg-amber-200 text-[10px] font-extrabold rounded border border-amber-300"
+                                className="inline-flex items-center justify-center gap-1 px-2.5 py-1 min-w-[68px] bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10.5px] font-extrabold rounded-lg transition-all cursor-pointer shadow-2xs"
+                                title="Edit question number, section, or content"
                               >
-                                ✏️ Edit
+                                <span>✏️ Edit</span>
                               </button>
                             )}
                           </div>
