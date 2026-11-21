@@ -3830,6 +3830,7 @@ def parse_rich_exam_txt(raw_text, image_map=None):
     sections_config = []
     seen_sections = {}
     paper_instructions_lines = []
+    parsed_pass_mark = None
 
     current_section = 'A'
     in_paper_instructions = False
@@ -4031,7 +4032,19 @@ def parse_rich_exam_txt(raw_text, image_map=None):
             'OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)',
         ] or clean.upper().startswith('EXAMINATION QUESTION PAPER:') or clean.upper().startswith('TOTAL QUESTIONS:'):
             continue
-        if any(clean.startswith(prefix) for prefix in ['Course:', 'Course Unit:', 'Lecturer:', 'Academic Year:', 'Duration:', 'Special Examination:', 'Authorized Students', 'Scheduled Start:', 'Due Date:']):
+
+        # Check Pass Mark / Pass Percentage header (e.g. PASS_MARK: 60% or Pass Mark: 60)
+        m_pm = re.match(r'^(?:\[\s*)?(?:PASS_MARK|PASS_PERCENTAGE|PASS_SCORE|PASSING_MARK|Pass Mark|Pass Percentage|Pass Score)\s*:\s*(\d+(?:\.\d+)?)\s*%?(?:\s*\])?$', clean, re.IGNORECASE)
+        if m_pm and not questions and not seen_sections:
+            try:
+                val = float(m_pm.group(1))
+                if 0.0 <= val <= 100.0:
+                    parsed_pass_mark = val
+            except (ValueError, TypeError):
+                pass
+            continue
+
+        if any(clean.startswith(prefix) for prefix in ['Course:', 'Course Unit:', 'Lecturer:', 'Academic Year:', 'Duration:', 'Pass Mark:', 'Pass Percentage:', 'Pass Score:', 'Special Examination:', 'Authorized Students', 'Scheduled Start:', 'Due Date:']):
             continue
 
         # Check Paper-level Instructions header
@@ -4249,7 +4262,9 @@ def parse_rich_exam_txt(raw_text, image_map=None):
     return {
         'instructions': '\n'.join(paper_instructions_lines).strip(),
         'sections_config': sections_config,
-        'questions': questions
+        'questions': questions,
+        'pass_mark': parsed_pass_mark if parsed_pass_mark is not None else 50.0,
+        'pass_percentage': parsed_pass_mark if parsed_pass_mark is not None else 50.0
     }
 
 
@@ -5129,6 +5144,17 @@ class ExamViewSet(viewsets.ModelViewSet):
         if 'title' in request.data and (request.data.get('title') or '').strip():
             exam.title = request.data.get('title').strip()
             update_fields.append('title')
+        if 'pass_mark' in request.data or 'pass_percentage' in request.data:
+            pm_val = request.data.get('pass_mark') if 'pass_mark' in request.data else request.data.get('pass_percentage')
+            try:
+                pm_float = float(pm_val)
+                if 0.0 <= pm_float <= 100.0:
+                    exam.pass_mark = pm_float
+                    update_fields.append('pass_mark')
+                else:
+                    return Response({'detail': 'Pass mark must be a percentage between 0 and 100.'}, status=status.HTTP_400_BAD_REQUEST)
+            except (ValueError, TypeError):
+                return Response({'detail': 'Pass mark must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
         if update_fields:
             exam.save(update_fields=update_fields)
         return Response(ExamSerializer(exam, context={'request': request}).data)
@@ -5359,12 +5385,21 @@ class ExamViewSet(viewsets.ModelViewSet):
                 target_approved_by = request.user
                 target_approved_at = timezone.now()
 
+        pass_mark_val = request.data.get('pass_mark') or request.data.get('pass_percentage') or parsed_paper.get('pass_mark') or 50.0
+        try:
+            pass_mark_val = float(pass_mark_val)
+            if not (0.0 <= pass_mark_val <= 100.0):
+                pass_mark_val = 50.0
+        except (ValueError, TypeError):
+            pass_mark_val = 50.0
+
         exam = Exam.objects.create(
             course=course,
             course_unit=course_unit,
             lecturer=request.user,
             title=title,
             duration_minutes=duration_minutes,
+            pass_mark=pass_mark_val,
             year_of_study=year_of_study,
             semester=semester,
             academic_year=academic_year,
@@ -5550,6 +5585,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         lines.append(f"Lecturer: {exam.lecturer.get_full_name() or exam.lecturer.username}")
         lines.append(f"Academic Year: {exam.academic_year or 'All'} | Semester: {exam.semester or 'All'}")
         lines.append(f"Duration: {exam.duration_minutes} minutes")
+        lines.append(f"Pass Mark: {exam.pass_mark}%")
         lines.append(f"Special Examination: {'Yes (Restricted to specific designated students)' if exam.is_special else 'No (Open to all enrolled students)'}")
         if exam.is_special:
             stud_names = [f"{s.get_full_name() or s.username} ({s.registration_number or s.username})" for s in exam.special_students.all()]
@@ -5715,7 +5751,7 @@ class ExamViewSet(viewsets.ModelViewSet):
         response['Content-Disposition'] = f'attachment; filename="Exam_Results_{exam.course.code}_{exam.id}.csv"'
 
         writer = csv.writer(response)
-        writer.writerow(['Student Username', 'Full Name', 'Reg Number', 'Email', 'Exam Title', 'Course Code', 'Score (%)', 'Grading Status', 'Start Time (EAT)', 'Submitted At (EAT)', 'Submission Type', 'Tab Switches', 'Is Late', 'Late Reason', 'Status'])
+        writer.writerow(['Student Username', 'Full Name', 'Reg Number', 'Email', 'Exam Title', 'Course Code', 'Pass Mark (%)', 'Score (%)', 'Grading Status', 'Passed Status', 'Start Time (EAT)', 'Submitted At (EAT)', 'Submission Type', 'Tab Switches', 'Is Late', 'Late Reason', 'Status'])
 
         for att in attempts:
             writer.writerow([
@@ -5725,8 +5761,10 @@ class ExamViewSet(viewsets.ModelViewSet):
                 att.student.email,
                 exam.title,
                 exam.course.code,
+                exam.pass_mark,
                 att.score,
                 'Fully Graded' if att.is_graded else 'Pending Grading',
+                'PASSED' if att.passed else ('FAILED' if att.is_graded else 'PENDING'),
                 att.started_at.strftime('%Y-%m-%d %H:%M:%S') if att.started_at else 'N/A',
                 att.completed_at.strftime('%Y-%m-%d %H:%M:%S') if att.completed_at else 'In Progress',
                 att.get_submission_type_display_safe(),

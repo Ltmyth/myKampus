@@ -618,7 +618,9 @@ class ExamSerializer(serializers.ModelSerializer):
                 attrs['duration_minutes'] = max(1, int(round((eff_due - eff_start).total_seconds() / 60)))
         if 'pass_mark' in attrs:
             val = attrs['pass_mark']
-            if val is not None and (val < 0.0 or val > 100.0):
+            if val is None:
+                attrs['pass_mark'] = 50.0
+            elif val < 0.0 or val > 100.0:
                 raise serializers.ValidationError({"pass_mark": "Pass mark must be a percentage score between 0 and 100."})
         return attrs
 

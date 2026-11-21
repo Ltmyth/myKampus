@@ -213,6 +213,18 @@ class Exam(models.Model):
     def pass_percentage(self):
         return self.pass_mark
 
+    def save(self, *args, **kwargs):
+        if self.pass_mark is None:
+            self.pass_mark = 50.0
+        else:
+            try:
+                self.pass_mark = float(self.pass_mark)
+                if not (0.0 <= self.pass_mark <= 100.0):
+                    self.pass_mark = 50.0
+            except (ValueError, TypeError):
+                self.pass_mark = 50.0
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.title} ({self.course.code})"
 

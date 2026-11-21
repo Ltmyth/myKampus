@@ -355,5 +355,105 @@ class TestGatesPassmarkDeanApproval(unittest.TestCase):
         self.assertIn(res2.status_code, [200, 201])
         self.assertEqual(res2.data['exam'], unapproved_exam.id)
 
+    def test_06_exam_pass_mark_setting_editing_and_txt_import(self):
+        """Exams have pass marks that default to 50%, can be set/changed by authorized users, and parsed from TXT papers."""
+        from ciu_portal.serializers import ExamSerializer
+
+        # 1. Default pass mark is 50.0% when not provided
+        default_exam = Exam.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Default Pass Mark Exam",
+            duration_minutes=60,
+            year_of_study=2,
+            semester=1
+        )
+        self.assertEqual(default_exam.pass_mark, 50.0)
+        self.assertEqual(default_exam.pass_percentage, 50.0)
+
+        # 2. Serializer validation rejects invalid pass marks (< 0 or > 100)
+        ser_invalid_low = ExamSerializer(data={
+            'course': self.course_nursing.id,
+            'course_unit': self.unit_nursing.id,
+            'title': 'Invalid Low Pass Mark',
+            'pass_mark': -10.0
+        })
+        self.assertFalse(ser_invalid_low.is_valid())
+        self.assertIn('pass_mark', ser_invalid_low.errors)
+
+        ser_invalid_high = ExamSerializer(data={
+            'course': self.course_nursing.id,
+            'course_unit': self.unit_nursing.id,
+            'title': 'Invalid High Pass Mark',
+            'pass_mark': 105.0
+        })
+        self.assertFalse(ser_invalid_high.is_valid())
+        self.assertIn('pass_mark', ser_invalid_high.errors)
+
+        # 3. Authorized lecturer updates pass mark via save_paper_config
+        save_cfg_view = ExamViewSet.as_view({'post': 'save_paper_config'})
+        req_cfg = self.factory.post(f'/api/exams/{default_exam.id}/save_paper_config/', {
+            'pass_mark': 60.0,
+            'instructions': 'Official exam instructions'
+        })
+        force_authenticate(req_cfg, user=self.lecturer)
+        res_cfg = save_cfg_view(req_cfg, pk=default_exam.id)
+        self.assertEqual(res_cfg.status_code, 200)
+        default_exam.refresh_from_db()
+        self.assertEqual(default_exam.pass_mark, 60.0)
+        self.assertEqual(default_exam.pass_percentage, 60.0)
+
+        # 4. Scorecard preview reflects updated pass mark
+        prev_view = ExamViewSet.as_view({'get': 'preview_scorecard'})
+        req_prev = self.factory.get(f'/api/exams/{default_exam.id}/preview_scorecard/')
+        force_authenticate(req_prev, user=self.lecturer)
+        res_prev = prev_view(req_prev, pk=default_exam.id)
+        self.assertEqual(res_prev.status_code, 200)
+        self.assertEqual(res_prev.data['pass_mark'], 60.0)
+
+        # 5. TXT Paper with PASS MARK: 70% header is properly parsed and created
+        sample_txt = (
+            "================================================================================\n"
+            "CLARKE INTERNATIONAL UNIVERSITY (CIU)\n"
+            "OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)\n"
+            "================================================================================\n"
+            "PASS MARK: 70%\n"
+            "INSTRUCTIONS:\n"
+            "1. Attempt ALL questions.\n"
+            "================================================================================\n"
+            "SECTION A: MULTIPLE CHOICE QUESTIONS (20 MARKS)\n"
+            "Q1. [TYPE: mcq] [MARKS: 20] What is the primary indicator of perfusion?\n"
+            "A. Blood Pressure\n"
+            "B. Heart Rate\n"
+            "C. Capillary Refill\n"
+            "D. Urine Output\n"
+            "ANSWER: C\n"
+        )
+        txt_view = ExamViewSet.as_view({'post': 'create_from_txt'})
+        req_txt = self.factory.post('/api/exams/create_from_txt/', {
+            'content': sample_txt,
+            'title': 'Parsed Pass Mark TXT Exam',
+            'course_id': self.course_nursing.id,
+            'course_unit_id': self.unit_nursing.id,
+            'duration_minutes': 60,
+            'is_approved_by_dean': True
+        })
+        force_authenticate(req_txt, user=self.admin)
+        res_txt = txt_view(req_txt)
+        self.assertIn(res_txt.status_code, [200, 201])
+        created_exam_id = res_txt.data['exam']['id']
+        txt_exam = Exam.objects.get(id=created_exam_id)
+        self.assertEqual(txt_exam.pass_mark, 70.0)
+        self.assertEqual(txt_exam.pass_percentage, 70.0)
+
+        # 6. TXT Export contains Pass Mark line
+        export_view = ExamViewSet.as_view({'get': 'export_txt'})
+        req_exp = self.factory.get(f'/api/exams/{txt_exam.id}/export_txt/')
+        force_authenticate(req_exp, user=self.admin)
+        res_exp = export_view(req_exp, pk=txt_exam.id)
+        self.assertEqual(res_exp.status_code, 200)
+        self.assertIn("Pass Mark: 70.0%", res_exp.content.decode('utf-8'))
+
 if __name__ == '__main__':
     unittest.main()

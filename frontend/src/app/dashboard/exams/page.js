@@ -366,6 +366,7 @@ export default function ExamsPage() {
 
   // Scorecard Preview & Full Exam Building Studio Modal State
   const [examScorecardPreviewData, setExamScorecardPreviewData] = useState(null);
+  const [studioPassMark, setStudioPassMark] = useState(50);
   const [studioActiveSection, setStudioActiveSection] = useState('ALL');
   const [studioPaperInstructions, setStudioPaperInstructions] = useState('');
   const [studioSectionsConfig, setStudioSectionsConfig] = useState([
@@ -418,6 +419,7 @@ export default function ExamsPage() {
   const [examTxtCourseUnit, setExamTxtCourseUnit] = useState('');
   const [examTxtUnitSearchQuery, setExamTxtUnitSearchQuery] = useState('');
   const [examTxtDuration, setExamTxtDuration] = useState(120);
+  const [examTxtPassMark, setExamTxtPassMark] = useState(50);
   const [examTxtType, setExamTxtType] = useState('final');
   const [examTxtScheduledStart, setExamTxtScheduledStart] = useState('');
   const [examTxtDueDate, setExamTxtDueDate] = useState('');
@@ -1344,6 +1346,7 @@ export default function ExamsPage() {
     try {
       const data = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
       setExamScorecardPreviewData(data);
+      setStudioPassMark(data.pass_mark !== undefined && data.pass_mark !== null ? data.pass_mark : (data.pass_percentage ?? 50));
       setStudioPaperInstructions(data.instructions || '1. Read all instructions carefully before answering.\n2. Write clear, legible responses and show all calculation steps where applicable.\n3. Observe the compulsory and optional question rules indicated for each section.');
       setStudioSectionsConfig(
         Array.isArray(data.sections_config) && data.sections_config.length > 0
@@ -1366,7 +1369,8 @@ export default function ExamsPage() {
     try {
       await api.post(`/exams/${examId}/save_paper_config/`, {
         instructions: studioPaperInstructions,
-        sections_config: studioSectionsConfig
+        sections_config: studioSectionsConfig,
+        pass_mark: parseFloat(studioPassMark || 50.0)
       });
       const updated = await api.get(`/exams/${examId}/preview_scorecard/`);
       setExamScorecardPreviewData(updated);
@@ -1716,6 +1720,7 @@ export default function ExamsPage() {
         if (examTxtCourseUnit) formData.append('course_unit', examTxtCourseUnit);
         formData.append('exam_type', examTxtType);
         formData.append('duration_minutes', examTxtDuration);
+        formData.append('pass_mark', parseFloat(examTxtPassMark || 50.0));
         formData.append('semester', examSemester || '1');
         formData.append('academic_year', examAcademicYear || '2026/2027');
         if (examTxtScheduledStart) formData.append('scheduled_start', examTxtScheduledStart);
@@ -1749,6 +1754,7 @@ export default function ExamsPage() {
 CLARKE INTERNATIONAL UNIVERSITY (CIU)
 OFFICIAL EXAMINATION QUESTION PAPER UPLOAD TEMPLATE (.TXT)
 ================================================================================
+PASS MARK: 50%
 INSTRUCTIONS:
 1. Attempt ALL questions in Section A and Section B.
 2. Answer ANY TWO (2) questions from Section C.
@@ -3044,6 +3050,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-200 block">
                                             ⏱️ {examItem.duration_minutes}m
                                           </span>
+                                          <span className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 block" title="Exam Pass Mark">
+                                            🎯 {examItem.pass_mark ?? 50}% Pass
+                                          </span>
                                         </td>
                                         <td className="px-3 py-3 text-center">
                                           <span className="font-bold text-slate-800 text-xs">
@@ -3175,10 +3184,14 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                                   Tuition Gate: 100% Clearance Required (CIU EXAMS API Gate)
                                                 </span>
                                               </div>
-                                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs">
+                                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs">
                                                 <div>
                                                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Duration</span>
                                                   <span className="font-bold text-slate-800">{examItem.duration_minutes} Minutes</span>
+                                                </div>
+                                                <div>
+                                                  <span className="text-[10px] uppercase font-bold text-slate-400 block">Pass Mark</span>
+                                                  <span className="font-bold text-emerald-800">🎯 {examItem.pass_mark ?? 50}% Score</span>
                                                 </div>
                                                 <div>
                                                   <span className="text-[10px] uppercase font-bold text-slate-400 block">Total Questions</span>
@@ -3571,6 +3584,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-200 block">
                                       ⏱️ {examItem.duration_minutes}m
                                     </span>
+                                    <span className="mt-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 block" title="Exam Pass Mark">
+                                      🎯 {examItem.pass_mark ?? 50}% Pass
+                                    </span>
                                     {isLockedForLecturer && (
                                       <span className="text-[9px] text-red-600 font-bold block mt-0.5">
                                         🔒 Dean Locked
@@ -3818,6 +3834,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                           <div>
                                             <span className="text-[10px] uppercase font-bold text-slate-400 block">Duration</span>
                                             <span className="font-bold text-slate-800">{examItem.duration_minutes} Minutes</span>
+                                          </div>
+                                          <div>
+                                            <span className="text-[10px] uppercase font-bold text-slate-400 block">Pass Requirement</span>
+                                            <span className="font-bold text-emerald-800">🎯 {examItem.pass_mark ?? 50}% Score</span>
                                           </div>
                                         </div>
 
@@ -5893,15 +5913,31 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 />
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Duration (Minutes)</label>
-                <input
-                  type="number"
-                  value={editExamDuration}
-                  onChange={(e) => setEditExamDuration(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                  required
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Duration (Minutes)</label>
+                  <input
+                    type="number"
+                    value={editExamDuration}
+                    onChange={(e) => setEditExamDuration(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-bold uppercase mb-1">Pass Mark % *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={editExamPassMark}
+                    onChange={(e) => setEditExamPassMark(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                    placeholder="50"
+                    required
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
@@ -7040,6 +7076,25 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-emerald-50/50 rounded-xl border border-emerald-200">
+                    <div>
+                      <label className="block font-extrabold text-[10px] text-slate-800 uppercase mb-1">Pass Mark % *</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.5"
+                          value={studioPassMark}
+                          onChange={(e) => setStudioPassMark(e.target.value)}
+                          className="w-28 px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-850 text-xs focus:ring-1 focus:ring-emerald-500"
+                          placeholder="50"
+                        />
+                        <span className="text-[10.5px] text-slate-600 font-semibold">% required score to pass</span>
+                      </div>
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block font-extrabold text-[10px] text-slate-700 uppercase mb-1">General Candidate Instructions</label>
                     <textarea
@@ -7710,7 +7765,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <div>
                       <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Duration (mins)</label>
                       <input
@@ -7718,6 +7773,19 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         value={examTxtDuration}
                         onChange={(e) => setExamTxtDuration(e.target.value)}
                         className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Pass Mark % *</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={examTxtPassMark}
+                        onChange={(e) => setExamTxtPassMark(e.target.value)}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
+                        placeholder="50"
                       />
                     </div>
                     <div>
