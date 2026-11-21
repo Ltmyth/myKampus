@@ -743,12 +743,24 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     is_results_released = serializers.BooleanField(source='exam.is_results_released', read_only=True)
     exam_scheduled_start = serializers.DateTimeField(source='exam.scheduled_start', read_only=True)
     exam_due_date = serializers.DateTimeField(source='exam.due_date', read_only=True)
+    started_at_eat = serializers.SerializerMethodField()
+    completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamAttempt
         fields = '__all__'
         read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_started_at_eat(self, obj):
+        if not obj.started_at:
+            return None
+        return timezone.localtime(obj.started_at).strftime('%Y-%m-%d %H:%M:%S EAT')
+
+    def get_completed_at_eat(self, obj):
+        if not obj.completed_at:
+            return None
+        return timezone.localtime(obj.completed_at).strftime('%Y-%m-%d %H:%M:%S EAT')
 
     def get_pass_mark(self, obj):
         if not obj.exam:
@@ -1062,12 +1074,24 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     is_results_released = serializers.BooleanField(source='test.is_results_released', read_only=True)
     test_scheduled_start = serializers.DateTimeField(source='test.scheduled_start', read_only=True)
     test_due_date = serializers.DateTimeField(source='test.due_date', read_only=True)
+    started_at_eat = serializers.SerializerMethodField()
+    completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
 
     class Meta:
         model = TestAttempt
         fields = '__all__'
         read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_started_at_eat(self, obj):
+        if not obj.started_at:
+            return None
+        return timezone.localtime(obj.started_at).strftime('%Y-%m-%d %H:%M:%S EAT')
+
+    def get_completed_at_eat(self, obj):
+        if not obj.completed_at:
+            return None
+        return timezone.localtime(obj.completed_at).strftime('%Y-%m-%d %H:%M:%S EAT')
 
     def get_pass_mark(self, obj):
         if not obj.test:

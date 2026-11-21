@@ -1270,6 +1270,21 @@ ANSWER: C`;
 
   const startTestAttempt = async (testId) => {
     setErrorMsg('');
+    const targetTest = tests.find(t => t.id === testId);
+    if (user?.role === 'student' && targetTest) {
+      const nowMs = Date.now();
+      if (targetTest.due_date && new Date(targetTest.due_date).getTime() < nowMs) {
+        setErrorMsg('Test Access Denied: The deadline (due date) for submitting this test has passed.');
+        return;
+      }
+      if (targetTest.scheduled_start && targetTest.duration_minutes) {
+        const stopTimeMs = new Date(targetTest.scheduled_start).getTime() + (targetTest.duration_minutes + 3) * 60 * 1000;
+        if (nowMs > stopTimeMs) {
+          setErrorMsg('Test Access Denied: The test period has expired.');
+          return;
+        }
+      }
+    }
     
     // Tuition Fee Gate Check: Must have at least 50% tuition clearance (TESTS API, EXAMS API, manual >= 50%, or temporary override)!
     const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false ||
@@ -5259,12 +5274,12 @@ ANSWER: C`;
                               </span>
                             </td>
                             <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
-                              {std.started_at ? formatUgandanTime(std.started_at) : '—'}
+                              {std.started_at ? (std.started_at_eat || formatUgandanTime(std.started_at)) : '—'}
                             </td>
                             <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
                               {std.completed_at ? (
                                 <div>
-                                  <span suppressHydrationWarning>{formatUgandanTime(std.completed_at)}</span>
+                                  <span suppressHydrationWarning>{std.completed_at_eat || formatUgandanTime(std.completed_at)}</span>
                                   <div className="mt-0.5">
                                     {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason, std.completed_at)}
                                   </div>

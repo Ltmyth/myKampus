@@ -455,5 +455,244 @@ class TestGatesPassmarkDeanApproval(unittest.TestCase):
         self.assertEqual(res_exp.status_code, 200)
         self.assertIn("Pass Mark: 70.0%", res_exp.content.decode('utf-8'))
 
+    def test_07_started_eat_time_logged_only_on_successful_launch(self):
+        """
+        Verify Student Started (EAT) time is logged ONLY upon successful launch of an assessment.
+        Ensures NO start time is recorded or logged upon launch failure due to fee gates or time expiry.
+        """
+        from ciu_portal.models import SystemLog
+
+        # --- PART 1: Fee Gate Failure Prevents Premature Start Time Logging (Exams) ---
+        gates = ClearanceGateSetting.get_settings()
+        gates.is_exam_100_gate_enabled = True
+        gates.is_test_50_gate_enabled = True
+        gates.save()
+
+        self.student.tuition_paid_percentage = 0.0
+        self.student.save()
+
+        ExamAttempt.objects.filter(student=self.student).delete()
+        TestAttempt.objects.filter(student=self.student).delete()
+
+        gate_exam = Exam.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Fee Gate Blocked Exam",
+            duration_minutes=60,
+            is_active=True,
+            is_published=True,
+            is_approved_by_dean=True,
+            review_status='approved'
+        )
+
+        start_exam_view = ExamViewSet.as_view({'post': 'start_attempt'})
+        req_blocked_exam = self.factory.post(f'/api/exams/{gate_exam.id}/start_attempt/')
+        force_authenticate(req_blocked_exam, user=self.student)
+        res_blocked_exam = start_exam_view(req_blocked_exam, pk=gate_exam.id)
+
+        # Must be rejected with 403 Forbidden
+        self.assertEqual(res_blocked_exam.status_code, 403)
+        self.assertIn("100% tuition clearance", res_blocked_exam.data['detail'])
+
+        # No attempt was created in DB
+        self.assertFalse(ExamAttempt.objects.filter(student=self.student, exam=gate_exam).exists())
+
+        # Live students monitor must show status 'Pending' and started_at = None
+        live_exam_view = ExamViewSet.as_view({'get': 'live_students'})
+        req_live = self.factory.get(f'/api/exams/{gate_exam.id}/live_students/')
+        force_authenticate(req_live, user=self.admin)
+        res_live = live_exam_view(req_live, pk=gate_exam.id)
+        self.assertEqual(res_live.status_code, 200)
+        cand = next((s for s in res_live.data['students'] if s['id'] == self.student.id), None)
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand['status'], 'Pending')
+        self.assertIsNone(cand['started_at'])
+        self.assertIsNone(cand['started_at_eat'])
+
+        # System audit log must confirm launch blocked and start time NOT logged
+        blocked_log = SystemLog.objects.filter(
+            user=self.student,
+            action="EXAM_LAUNCH_BLOCKED_FEE_GATE"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(blocked_log)
+        self.assertIn("Student Started (EAT) time was NOT logged", blocked_log.details)
+
+        # --- PART 2: Fee Gate Failure Prevents Premature Start Time Logging (Tests) ---
+        gate_test = Test.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Fee Gate Blocked Test",
+            duration_minutes=30,
+            is_published=True
+        )
+
+        start_test_view = TestViewSet.as_view({'post': 'start_attempt'})
+        req_blocked_test = self.factory.post(f'/api/tests/{gate_test.id}/start_attempt/')
+        force_authenticate(req_blocked_test, user=self.student)
+        res_blocked_test = start_test_view(req_blocked_test, pk=gate_test.id)
+
+        # Must be rejected with 403 Forbidden
+        self.assertEqual(res_blocked_test.status_code, 403)
+        self.assertIn("50% tuition", res_blocked_test.data['detail'])
+
+        # No attempt created in DB
+        self.assertFalse(TestAttempt.objects.filter(student=self.student, test=gate_test).exists())
+
+        # Live students monitor must show status 'Pending' and started_at = None
+        live_test_view = TestViewSet.as_view({'get': 'live_students'})
+        req_test_live = self.factory.get(f'/api/tests/{gate_test.id}/live_students/')
+        force_authenticate(req_test_live, user=self.admin)
+        res_test_live = live_test_view(req_test_live, pk=gate_test.id)
+        self.assertEqual(res_test_live.status_code, 200)
+        cand_t = next((s for s in res_test_live.data['students'] if s['id'] == self.student.id), None)
+        self.assertIsNotNone(cand_t)
+        self.assertEqual(cand_t['status'], 'Pending')
+        self.assertIsNone(cand_t['started_at'])
+        self.assertIsNone(cand_t['started_at_eat'])
+
+        # System audit log must confirm launch blocked and start time NOT logged
+        blocked_test_log = SystemLog.objects.filter(
+            user=self.student,
+            action="TEST_LAUNCH_BLOCKED_FEE_GATE"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(blocked_test_log)
+        self.assertIn("Student Started (EAT) time was NOT logged", blocked_test_log.details)
+
+        # --- PART 3: Time Expiry Prevents Start Time Logging ---
+        # Turn gates OFF so fee check passes, but test/exam has expired
+        gates.is_exam_100_gate_enabled = False
+        gates.is_test_50_gate_enabled = False
+        gates.save()
+
+        past_time = timezone.now() - timezone.timedelta(hours=2)
+        expired_exam = Exam.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Expired Final Exam",
+            duration_minutes=60,
+            is_active=True,
+            is_published=True,
+            is_approved_by_dean=True,
+            due_date=past_time
+        )
+        req_exp_exam = self.factory.post(f'/api/exams/{expired_exam.id}/start_attempt/')
+        force_authenticate(req_exp_exam, user=self.student)
+        res_exp_exam = start_exam_view(req_exp_exam, pk=expired_exam.id)
+        self.assertEqual(res_exp_exam.status_code, 400)
+        self.assertIn("deadline", res_exp_exam.data['detail'])
+        self.assertFalse(ExamAttempt.objects.filter(student=self.student, exam=expired_exam).exists())
+
+        expired_exam_log = SystemLog.objects.filter(
+            user=self.student,
+            action="EXAM_LAUNCH_BLOCKED_TIME_EXPIRED"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(expired_exam_log)
+        self.assertIn("Student Started (EAT) time was NOT logged", expired_exam_log.details)
+
+        expired_test = Test.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Expired Quiz Test",
+            duration_minutes=30,
+            is_published=True,
+            due_date=past_time
+        )
+        req_exp_test = self.factory.post(f'/api/tests/{expired_test.id}/start_attempt/')
+        force_authenticate(req_exp_test, user=self.student)
+        res_exp_test = start_test_view(req_exp_test, pk=expired_test.id)
+        self.assertEqual(res_exp_test.status_code, 400)
+        self.assertIn("deadline", res_exp_test.data['detail'])
+        self.assertFalse(TestAttempt.objects.filter(student=self.student, test=expired_test).exists())
+
+        expired_test_log = SystemLog.objects.filter(
+            user=self.student,
+            action="TEST_LAUNCH_BLOCKED_TIME_EXPIRED"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(expired_test_log)
+        self.assertIn("Student Started (EAT) time was NOT logged", expired_test_log.details)
+
+        # --- PART 4: Successful Launch Logs Student Started (EAT) Time ---
+        future_due = timezone.now() + timezone.timedelta(hours=4)
+        active_exam = Exam.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Active Official Exam",
+            duration_minutes=120,
+            is_active=True,
+            is_published=True,
+            is_approved_by_dean=True,
+            due_date=future_due
+        )
+        req_ok_exam = self.factory.post(f'/api/exams/{active_exam.id}/start_attempt/')
+        force_authenticate(req_ok_exam, user=self.student)
+        res_ok_exam = start_exam_view(req_ok_exam, pk=active_exam.id)
+        self.assertEqual(res_ok_exam.status_code, 201)
+        self.assertIsNotNone(res_ok_exam.data['started_at'])
+        self.assertIsNotNone(res_ok_exam.data['started_at_eat'])
+        self.assertTrue(res_ok_exam.data['started_at_eat'].endswith('EAT'))
+
+        # Live students monitor must show status 'Started' with formatted EAT time
+        req_ok_live = self.factory.get(f'/api/exams/{active_exam.id}/live_students/')
+        force_authenticate(req_ok_live, user=self.admin)
+        res_ok_live = live_exam_view(req_ok_live, pk=active_exam.id)
+        self.assertEqual(res_ok_live.status_code, 200)
+        cand_ok = next((s for s in res_ok_live.data['students'] if s['id'] == self.student.id), None)
+        self.assertIsNotNone(cand_ok)
+        self.assertEqual(cand_ok['status'], 'Started')
+        self.assertIsNotNone(cand_ok['started_at'])
+        self.assertIsNotNone(cand_ok['started_at_eat'])
+        self.assertTrue(cand_ok['started_at_eat'].endswith('EAT'))
+
+        # System audit log confirms EXAM_LAUNCH_SUCCESS with Student Started (EAT)
+        exam_success_log = SystemLog.objects.filter(
+            user=self.student,
+            action="EXAM_LAUNCH_SUCCESS"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(exam_success_log)
+        self.assertIn("Student Started (EAT):", exam_success_log.details)
+        self.assertIn("EAT", exam_success_log.details)
+
+        # Test Successful Launch
+        active_test = Test.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Active Practice Quiz",
+            duration_minutes=45,
+            is_published=True,
+            due_date=future_due
+        )
+        req_ok_test = self.factory.post(f'/api/tests/{active_test.id}/start_attempt/')
+        force_authenticate(req_ok_test, user=self.student)
+        res_ok_test = start_test_view(req_ok_test, pk=active_test.id)
+        self.assertEqual(res_ok_test.status_code, 201)
+        self.assertIsNotNone(res_ok_test.data['started_at'])
+        self.assertIsNotNone(res_ok_test.data['started_at_eat'])
+        self.assertTrue(res_ok_test.data['started_at_eat'].endswith('EAT'))
+
+        req_test_live_ok = self.factory.get(f'/api/tests/{active_test.id}/live_students/')
+        force_authenticate(req_test_live_ok, user=self.admin)
+        res_ok_test_live = live_test_view(req_test_live_ok, pk=active_test.id)
+        self.assertEqual(res_ok_test_live.status_code, 200)
+        cand_t_ok = next((s for s in res_ok_test_live.data['students'] if s['id'] == self.student.id), None)
+        self.assertIsNotNone(cand_t_ok)
+        self.assertEqual(cand_t_ok['status'], 'Started')
+        self.assertIsNotNone(cand_t_ok['started_at'])
+        self.assertIsNotNone(cand_t_ok['started_at_eat'])
+        self.assertTrue(cand_t_ok['started_at_eat'].endswith('EAT'))
+
+        test_success_log = SystemLog.objects.filter(
+            user=self.student,
+            action="TEST_LAUNCH_SUCCESS"
+        ).order_by('-timestamp').first()
+        self.assertIsNotNone(test_success_log)
+        self.assertIn("Student Started (EAT):", test_success_log.details)
+        self.assertIn("EAT", test_success_log.details)
+
 if __name__ == '__main__':
     unittest.main()

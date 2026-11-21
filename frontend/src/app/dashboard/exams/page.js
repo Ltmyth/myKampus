@@ -2114,9 +2114,23 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
   const startExam = async (examId) => {
     setErrorMsg('');
     const targetExam = exams.find(e => e.id === examId);
-    if (user?.role === 'student' && targetExam && !targetExam.is_approved_by_dean && targetExam.review_status !== 'approved') {
-      setErrorMsg('Exam Access Denied: This examination is pending approval from the Faculty Dean and is not yet available.');
-      return;
+    if (user?.role === 'student' && targetExam) {
+      if (!targetExam.is_approved_by_dean && targetExam.review_status !== 'approved') {
+        setErrorMsg('Exam Access Denied: This examination is pending approval from the Faculty Dean and is not yet available.');
+        return;
+      }
+      const nowMs = Date.now();
+      if (targetExam.due_date && new Date(targetExam.due_date).getTime() < nowMs) {
+        setErrorMsg('Exam Access Denied: The deadline for submitting this exam has passed.');
+        return;
+      }
+      if (targetExam.scheduled_start && targetExam.duration_minutes) {
+        const stopTimeMs = new Date(targetExam.scheduled_start).getTime() + (targetExam.duration_minutes + 3) * 60 * 1000;
+        if (nowMs > stopTimeMs) {
+          setErrorMsg('Exam Access Denied: The examination period has expired.');
+          return;
+        }
+      }
     }
     
     // Tuition Fee Gate Check: Must have 100% full tuition clearance (EXAMS API, active Temp Override, or manual >= 100%)!
@@ -8091,12 +8105,12 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                               </span>
                             </td>
                             <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
-                              {std.started_at ? formatUgandanTime(std.started_at) : '—'}
+                              {std.started_at ? (std.started_at_eat || formatUgandanTime(std.started_at)) : '—'}
                             </td>
                             <td className="px-3 py-2.5 text-[11px] font-mono text-slate-700" suppressHydrationWarning>
                               {std.completed_at ? (
                                 <div>
-                                  <span suppressHydrationWarning>{formatUgandanTime(std.completed_at)}</span>
+                                  <span suppressHydrationWarning>{std.completed_at_eat || formatUgandanTime(std.completed_at)}</span>
                                   <div className="mt-0.5">
                                     {renderSubmissionTypeBadge(std.submission_type, std.auto_submitted_reason || std.auto_reason, std.completed_at)}
                                   </div>

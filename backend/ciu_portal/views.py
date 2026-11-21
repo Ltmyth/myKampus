@@ -4852,6 +4852,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 if search_filter not in full_name and search_filter not in uname and search_filter not in reg_num:
                     continue
 
+            started_at_eat = timezone.localtime(started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if started_at else None
+            completed_at_eat = timezone.localtime(completed_at).strftime('%Y-%m-%d %H:%M:%S EAT') if completed_at else None
             students_list.append({
                 'id': student.id,
                 'username': student.username,
@@ -4866,7 +4868,9 @@ class ExamViewSet(viewsets.ModelViewSet):
                 'semester': student.semester,
                 'status': s_status,
                 'started_at': started_at,
+                'started_at_eat': started_at_eat,
                 'completed_at': completed_at,
+                'completed_at_eat': completed_at_eat,
                 'submission_type': att.submission_type if (att and att.completed_at) else ('in_progress' if att else None),
                 'submission_type_display': att.get_submission_type_display_safe() if att else 'Not Attempted',
                 'score': score,
@@ -5685,10 +5689,22 @@ class ExamViewSet(viewsets.ModelViewSet):
         student = request.user
 
         if student.must_change_password:
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_OTP_PASSWORD_CHANGE_REQUIRED",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Initial one-time password change required. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Security Requirement: You must change your initial one-time password before starting any examination. Please set your new password.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Special Exam Check: if exam is special, student must be in special_students!
         if exam.is_special and not exam.special_students.filter(id=student.id).exists():
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_SPECIAL_RESTRICTION",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Special examination restricted to designated students. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Exam Access Denied: This is a special examination restricted to designated students.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Fee Gate: Exam requires 100% full tuition clearance or CIU Cleared Students API verification!
@@ -5696,30 +5712,81 @@ class ExamViewSet(viewsets.ModelViewSet):
         sem = str(exam.semester if exam.semester in [1, 2] else (student.semester or 1))
         clearance = check_student_clearance(student, examtype="EXAMS", acad=acad, sem=sem)
         if not clearance['is_exam_cleared']:
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_FEE_GATE",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): 100% tuition clearance required (Current: {clearance['tuition_paid_percentage']}% via {clearance['source']}). Student Started (EAT) time was NOT logged."
+            )
             return Response({
                 'detail': f"Exam Access Denied: 100% tuition clearance or CIU Cleared Students API verification is required to sit for final examinations. Current clearance: {clearance['tuition_paid_percentage']}% ({clearance['source']})."
             }, status=status.HTTP_403_FORBIDDEN)
 
         # Dean Approval check (PDF Requirement: available upon respective dean approval)
         if not (exam.is_approved_by_dean or exam.review_status == 'approved'):
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_DEAN_APPROVAL",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Pending Faculty Dean approval. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Exam Access Denied: This examination is pending approval from the Faculty Dean and is not yet available.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not exam.is_published and not exam.is_active:
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_UNPUBLISHED",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Exam is not published or active. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Exam Access Denied: This exam is currently not published.'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Scheduled Date & Time Availability check (Ugandan East Africa Time UTC+3)
         now = timezone.now()
         if exam.scheduled_start and now < exam.scheduled_start:
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_PREMATURE",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Scheduled for {exam.scheduled_start.strftime('%Y-%m-%d %H:%M')} EAT (not yet open). Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': f'Exam Access Denied: This exam is scheduled for {exam.scheduled_start.strftime("%Y-%m-%d %H:%M")} EAT and is not yet open.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if exam.due_date and now > exam.due_date:
+            log_system_event(
+                student,
+                "EXAM_LAUNCH_BLOCKED_TIME_EXPIRED",
+                level="WARNING",
+                details=f"Exam launch blocked for student {student.username} ({exam.title}): Submission deadline passed ({exam.due_date.strftime('%Y-%m-%d %H:%M')} EAT). Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Exam Access Denied: The deadline for submitting this exam has passed.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if exam.scheduled_start and exam.duration_minutes:
+            exam_cutoff = exam.scheduled_start + timezone.timedelta(minutes=exam.duration_minutes + 3)
+            if now > exam_cutoff:
+                log_system_event(
+                    student,
+                    "EXAM_LAUNCH_BLOCKED_TIME_EXPIRED",
+                    level="WARNING",
+                    details=f"Exam launch blocked for student {student.username} ({exam.title}): Examination window and 3-minute grace period expired. Student Started (EAT) time was NOT logged."
+                )
+                return Response({'detail': 'Exam Access Denied: The examination period has expired.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Auto-finalize any elapsed attempts
+        auto_finalize_expired_attempts(exam=exam, student=student)
 
         existing = ExamAttempt.objects.filter(student=request.user, exam=exam)
         if existing.exists():
             attempt = existing.first()
             if attempt.completed_at:
                 return Response({'detail': 'You have already completed this exam.'}, status=status.HTTP_400_BAD_REQUEST)
+            started_at_eat = timezone.localtime(attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if attempt.started_at else 'Unknown'
+            log_system_event(
+                student,
+                "EXAM_ATTEMPT_RESUMED",
+                level="INFO",
+                details=f"Exam '{exam.title}' attempt resumed by student {student.username}. Original Student Started (EAT): {started_at_eat}."
+            )
             return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
         # Late attempt detection (attempt started after scheduled stop time)
@@ -5730,6 +5797,13 @@ class ExamViewSet(viewsets.ModelViewSet):
                 is_late = True
 
         attempt = ExamAttempt.objects.create(student=request.user, exam=exam, is_late=is_late)
+        started_at_eat = timezone.localtime(attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT')
+        log_system_event(
+            student,
+            "EXAM_LAUNCH_SUCCESS",
+            level="AUDIT",
+            details=f"Exam '{exam.title}' launched successfully by student {student.username}. Student Started (EAT): {started_at_eat}."
+        )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.AllowAny])
@@ -6697,6 +6771,8 @@ class TestViewSet(viewsets.ModelViewSet):
                 if search_filter not in full_name and search_filter not in uname and search_filter not in reg_num:
                     continue
 
+            started_at_eat = timezone.localtime(started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if started_at else None
+            completed_at_eat = timezone.localtime(completed_at).strftime('%Y-%m-%d %H:%M:%S EAT') if completed_at else None
             students_list.append({
                 'id': student.id,
                 'username': student.username,
@@ -6711,7 +6787,9 @@ class TestViewSet(viewsets.ModelViewSet):
                 'semester': student.semester,
                 'status': s_status,
                 'started_at': started_at,
+                'started_at_eat': started_at_eat,
                 'completed_at': completed_at,
+                'completed_at_eat': completed_at_eat,
                 'submission_type': att.submission_type if (att and att.completed_at) else ('in_progress' if att else None),
                 'submission_type_display': att.get_submission_type_display_safe() if att else 'Not Attempted',
                 'score': score,
@@ -7093,10 +7171,22 @@ class TestViewSet(viewsets.ModelViewSet):
         student = request.user
 
         if student.must_change_password:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_OTP_PASSWORD_CHANGE_REQUIRED",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Initial one-time password change required. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Security Requirement: You must change your initial one-time password before starting any test. Please set your new password.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Special Test Check: if test is special, student must be in special_students!
         if test_obj.is_special and not test_obj.special_students.filter(id=student.id).exists():
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_SPECIAL_RESTRICTION",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Special test restricted to designated students. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Test Access Denied: This is a special test restricted to designated students.'}, status=status.HTTP_403_FORBIDDEN)
 
         # Fee Gate: Test requires at least 50% tuition clearance or CIU Cleared Students API verification!
@@ -7104,31 +7194,82 @@ class TestViewSet(viewsets.ModelViewSet):
         sem = str(test_obj.semester if test_obj.semester in [1, 2] else (student.semester or 1))
         clearance = check_student_clearance(student, examtype="TESTS", acad=acad, sem=sem)
         if not clearance['is_test_cleared']:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_FEE_GATE",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): At least 50% tuition clearance required (Current: {clearance['tuition_paid_percentage']}% via {clearance['source']}). Student Started (EAT) time was NOT logged."
+            )
             return Response({
                 'detail': f"Test Access Denied: At least 50% tuition fee clearance or CIU Cleared Students API verification is required to access quizzes and tests. Current clearance: {clearance['tuition_paid_percentage']}% ({clearance['source']})."
             }, status=status.HTTP_403_FORBIDDEN)
 
         if not test_obj.is_published:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_UNPUBLISHED",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Test is currently unpublished. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'This test is currently unpublished.'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Scheduled Date & Time Availability check (Ugandan East Africa Time UTC+3)
         now = timezone.now()
         if test_obj.scheduled_start and now < test_obj.scheduled_start:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_PREMATURE",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Scheduled for {test_obj.scheduled_start.strftime('%Y-%m-%d %H:%M')} EAT (not yet open). Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': f'Test Access Denied: This test is scheduled for {test_obj.scheduled_start.strftime("%Y-%m-%d %H:%M")} EAT and is not yet open.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Hard Due Date cutoff
+        # Hard Due Date cutoff & Scheduled stop time + 3 min grace
         if test_obj.due_date and now > test_obj.due_date:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_TIME_EXPIRED",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Deadline (due date) passed ({test_obj.due_date.strftime('%Y-%m-%d %H:%M')} EAT). Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': 'Test Access Denied: The deadline (due date) for submitting this test has passed.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if test_obj.scheduled_start and test_obj.duration_minutes:
+            test_cutoff = test_obj.scheduled_start + timezone.timedelta(minutes=test_obj.duration_minutes + 3)
+            if now > test_cutoff:
+                log_system_event(
+                    student,
+                    "TEST_LAUNCH_BLOCKED_TIME_EXPIRED",
+                    level="WARNING",
+                    details=f"Test launch blocked for student {student.username} ({test_obj.title}): Test window and 3-minute grace period expired. Student Started (EAT) time was NOT logged."
+                )
+                return Response({'detail': 'Test Access Denied: The test period has expired.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        # Auto-finalize any elapsed attempts
+        auto_finalize_expired_attempts(test=test_obj, student=student)
 
         user_attempts = TestAttempt.objects.filter(student=request.user, test=test_obj)
         completed_count = user_attempts.filter(completed_at__isnull=False).count()
 
         if test_obj.allowed_attempts > 0 and completed_count >= test_obj.allowed_attempts:
+            log_system_event(
+                student,
+                "TEST_LAUNCH_BLOCKED_MAX_ATTEMPTS",
+                level="WARNING",
+                details=f"Test launch blocked for student {student.username} ({test_obj.title}): Maximum allowed attempts ({test_obj.allowed_attempts}) reached. Student Started (EAT) time was NOT logged."
+            )
             return Response({'detail': f'Maximum allowed attempts ({test_obj.allowed_attempts}) reached for this test.'}, status=status.HTTP_400_BAD_REQUEST)
 
         active_attempt = user_attempts.filter(completed_at__isnull=True).first()
         if active_attempt:
-            return Response(TestAttemptSerializer(active_attempt).data)
+            started_at_eat = timezone.localtime(active_attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if active_attempt.started_at else 'Unknown'
+            log_system_event(
+                student,
+                "TEST_ATTEMPT_RESUMED",
+                level="INFO",
+                details=f"Test '{test_obj.title}' (Attempt #{active_attempt.attempt_number}) resumed by student {student.username}. Original Student Started (EAT): {started_at_eat}."
+            )
+            return Response(TestAttemptSerializer(active_attempt, context={'request': request}).data)
 
         # Detect late attempt if started after scheduled stop time
         is_late = False
@@ -7143,7 +7284,14 @@ class TestViewSet(viewsets.ModelViewSet):
             attempt_number=completed_count + 1,
             is_late=is_late
         )
-        return Response(TestAttemptSerializer(attempt).data, status=status.HTTP_201_CREATED)
+        started_at_eat = timezone.localtime(attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT')
+        log_system_event(
+            student,
+            "TEST_LAUNCH_SUCCESS",
+            level="AUDIT",
+            details=f"Test '{test_obj.title}' (Attempt #{attempt.attempt_number}) launched successfully by student {student.username}. Student Started (EAT): {started_at_eat}."
+        )
+        return Response(TestAttemptSerializer(attempt, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.AllowAny])
     def export_csv(self, request, pk=None):
