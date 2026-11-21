@@ -522,7 +522,10 @@ export default function ExamsPage() {
       setFaculties(facsData || []);
       setLecturers((usersData || []).filter(u => u.role === 'lecturer'));
       setProctoringSetting(procData || { is_proctoring_enabled: true });
-      if (gateData) setClearanceGateSetting(gateData);
+      if (gateData) {
+        const gateObj = Array.isArray(gateData) ? (gateData[0] || {}) : gateData;
+        setClearanceGateSetting(gateObj);
+      }
       
       if (user.role === 'student') {
         setAttempts(attemptsData || []);
@@ -1284,7 +1287,7 @@ export default function ExamsPage() {
       setErrorMsg('Permission Denied: Only Faculty Deans and Authorized Admins can approve published examinations.');
       return;
     }
-    if (!examItem.is_published && !examItem.is_active && !examItem.is_approved_by_dean) {
+    if (!isAdmin && !examItem.is_published && !examItem.is_active && !examItem.is_approved_by_dean) {
       setErrorMsg('Cannot approve a draft examination. The author must publish the examination first before Dean approval.');
       return;
     }
@@ -2104,9 +2107,17 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
   const startExam = async (examId) => {
     setErrorMsg('');
+    const targetExam = exams.find(e => e.id === examId);
+    if (user?.role === 'student' && targetExam && !targetExam.is_approved_by_dean && targetExam.review_status !== 'approved') {
+      setErrorMsg('Exam Access Denied: This examination is pending approval from the Faculty Dean and is not yet available.');
+      return;
+    }
     
     // Tuition Fee Gate Check: Must have 100% full tuition clearance (EXAMS API, active Temp Override, or manual >= 100%)!
-    const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false || user?.is_exam_100_gate_enabled === false;
+    const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false ||
+      String(clearanceGateSetting?.is_exam_100_gate_enabled) === 'false' ||
+      user?.is_exam_100_gate_enabled === false ||
+      String(user?.is_exam_100_gate_enabled) === 'false';
     const tuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
     const isExamCleared = isExamGateOff || Boolean(user?.is_exam_cleared) || (tuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
     
@@ -2323,7 +2334,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
     }).filter(fg => fg.totalExams > 0 || !examSearchQuery);
   }, [activeFacultiesList, courses, examsFiltered, examSearchQuery]);
 
-  const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false || user?.is_exam_100_gate_enabled === false;
+  const isExamGateOff = clearanceGateSetting?.is_exam_100_gate_enabled === false ||
+    String(clearanceGateSetting?.is_exam_100_gate_enabled) === 'false' ||
+    user?.is_exam_100_gate_enabled === false ||
+    String(user?.is_exam_100_gate_enabled) === 'false';
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentExamCleared = isExamGateOff || Boolean(user?.is_exam_cleared) || (studentTuitionPaid >= 100.0) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
@@ -2941,7 +2955,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                 {paginatedStudentExams.map((examItem) => {
                                   const myAttempt = attempts.find(a => a.exam === examItem.id);
                                   const isExpanded = expandedExamIds.includes(examItem.id);
-                                  const isApproved = Boolean(examItem.is_approved_by_dean);
+                                  const isApproved = Boolean(examItem.is_approved_by_dean || examItem.review_status === 'approved');
                                   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
                                   const isExamCleared = isExamGateOff || (studentTuitionPaid >= 100.0) || Boolean(user?.is_exam_cleared) || Boolean(user?.is_temp_cleared && (user?.temp_clearance_info?.clearance_type === 'both' || user?.temp_clearance_info?.clearance_type === 'exams' || !user?.temp_clearance_info));
 
@@ -3127,13 +3141,13 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                             ) : (
                                               <button
                                                 onClick={() => startExam(examItem.id)}
-                                                disabled={!examItem.is_active || examItem.questions_count === 0}
+                                                disabled={!isApproved || (!examItem.is_active && !examItem.is_published) || examItem.questions_count === 0}
                                                 className={`px-2.5 py-1 text-white text-[10px] font-bold rounded-lg shadow-xs transition-all disabled:opacity-50 cursor-pointer ${
-                                                  !isExamCleared ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-light hover:bg-brand-medium'
+                                                  !isApproved ? 'bg-slate-400 cursor-not-allowed' : (!isExamCleared ? 'bg-amber-600 hover:bg-amber-700' : 'bg-brand-light hover:bg-brand-medium')
                                                 }`}
-                                                title={!isExamCleared ? '100% Tuition Clearance Required to sit for final exams' : 'Launch Examination'}
+                                                title={!isApproved ? 'Pending approval from Faculty Dean' : (!isExamCleared ? '100% Tuition Clearance Required to sit for final exams' : 'Launch Examination')}
                                               >
-                                                {!isExamCleared ? '🔒 100% Clearance Req.' : 'Launch'}
+                                                {!isApproved ? '⏳ Pending Approval' : (!isExamCleared ? '🔒 100% Clearance Req.' : 'Launch')}
                                               </button>
                                             )}
                                           </div>
@@ -6966,7 +6980,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 bg-black/20 p-3.5 rounded-xl border border-white/10 text-xs">
                   <div>
                     <span className="text-white/60 text-[10px] uppercase font-bold block">Pass Grade Target</span>
-                    <span className="font-extrabold text-emerald-300">{examScorecardPreviewData.pass_mark ?? 50.0}%</span>
+                    <span className="font-extrabold text-emerald-300">{examScorecardPreviewData.pass_mark ?? examScorecardPreviewData.pass_percentage ?? 50.0}%</span>
                   </div>
                   <div>
                     <span className="text-white/60 text-[10px] uppercase font-bold block">Exam Duration</span>
@@ -7472,20 +7486,31 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                   )}
 
                   {canApproveExam && (
-                    <button
-                      type="button"
-                      disabled={!examScorecardPreviewData.is_published && !examScorecardPreviewData.is_approved_by_dean}
-                      onClick={() => handleToggleDeanApproval(examScorecardPreviewData)}
-                      className={`px-5 py-2 text-xs font-extrabold rounded-xl transition-all shadow-sm cursor-pointer disabled:opacity-50 ${
-                        examScorecardPreviewData.is_approved_by_dean
-                          ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                          : 'bg-emerald-800 hover:bg-emerald-900 text-white'
-                      }`}
-                    >
-                      {examScorecardPreviewData.is_approved_by_dean
-                        ? '↩️ Revoke Faculty Dean Approval'
-                        : '✅ Approve Published Exam (Faculty Dean)'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!isAdmin && !examScorecardPreviewData.is_published && !examScorecardPreviewData.is_approved_by_dean}
+                        onClick={() => handleToggleDeanApproval(examScorecardPreviewData)}
+                        className={`px-5 py-2 text-xs font-extrabold rounded-xl transition-all shadow-sm cursor-pointer disabled:opacity-50 ${
+                          examScorecardPreviewData.is_approved_by_dean
+                            ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                            : 'bg-emerald-800 hover:bg-emerald-900 text-white'
+                        }`}
+                      >
+                        {examScorecardPreviewData.is_approved_by_dean
+                          ? '↩️ Revoke Faculty Dean Approval'
+                          : '✅ Approve Published Exam (Faculty Dean)'}
+                      </button>
+                      {(examScorecardPreviewData.is_published || examScorecardPreviewData.is_approved_by_dean) && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenSendBackModal(examScorecardPreviewData)}
+                          className="px-4 py-2 text-xs font-extrabold rounded-xl bg-amber-500 hover:bg-amber-600 text-white transition-all shadow-sm cursor-pointer"
+                        >
+                          ↩️ Send Back for Revision
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

@@ -209,6 +209,10 @@ class Exam(models.Model):
     special_students = models.ManyToManyField(User, blank=True, limit_choices_to={'role': 'student'}, related_name='special_exams', help_text="Specific students allowed to sit for this special exam")
     created_at = models.DateTimeField(auto_now_add=True)
 
+    @property
+    def pass_percentage(self):
+        return self.pass_mark
+
     def __str__(self):
         return f"{self.title} ({self.course.code})"
 
@@ -318,6 +322,7 @@ class Test(models.Model):
     scheduled_start = models.DateTimeField(null=True, blank=True)
     total_marks = models.IntegerField(default=100)
     pass_percentage = models.FloatField(default=50.0)
+    pass_mark = models.FloatField(default=50.0, help_text="Minimum percentage score required to pass (0.0 to 100.0)")
     allowed_attempts = models.IntegerField(default=1, help_text="Set to 0 or -1 for unlimited attempts")
     is_published = models.BooleanField(default=False, db_index=True)
     is_results_released = models.BooleanField(default=True, help_text="Whether test results & scorecards are released to students")
@@ -333,6 +338,17 @@ class Test(models.Model):
     is_special = models.BooleanField(default=False, db_index=True, help_text="Special test restricted to specific students (e.g. retakes, makeup)")
     special_students = models.ManyToManyField(User, blank=True, limit_choices_to={'role': 'student'}, related_name='special_tests', help_text="Specific students allowed to sit for this special test")
     created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if self.pass_mark is not None and (self.pass_percentage is None or (self.pass_percentage == 50.0 and self.pass_mark != 50.0)):
+            self.pass_percentage = self.pass_mark
+        elif self.pass_percentage is not None and (self.pass_mark is None or (self.pass_mark == 50.0 and self.pass_percentage != 50.0)):
+            self.pass_mark = self.pass_percentage
+        elif self.pass_mark is not None:
+            self.pass_percentage = self.pass_mark
+        elif self.pass_percentage is not None:
+            self.pass_mark = self.pass_percentage
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"[{self.get_category_display()}] {self.title} ({self.course.code})"

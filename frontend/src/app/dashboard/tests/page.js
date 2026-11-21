@@ -380,7 +380,10 @@ export default function TestPortalPage() {
       setFaculties(facsData || []);
       setAttempts(attemptsData || []);
       setProctoringSetting(procData || { is_proctoring_enabled: true });
-      if (gateData) setClearanceGateSetting(gateData);
+      if (gateData) {
+        const gateObj = Array.isArray(gateData) ? (gateData[0] || {}) : gateData;
+        setClearanceGateSetting(gateObj);
+      }
     } catch (err) {
       setErrorMsg('Failed to fetch test portal datasets.');
     } finally {
@@ -748,6 +751,7 @@ export default function TestPortalPage() {
         title: editTitle,
         duration_minutes: parseInt(editDuration),
         pass_percentage: parseFloat(editPassPercentage),
+        pass_mark: parseFloat(editPassPercentage),
         allowed_attempts: parseInt(editAllowedAttempts),
         scheduled_start: getUgandanISOString(editScheduledStart),
         due_date: getUgandanISOString(editDueDate),
@@ -824,6 +828,7 @@ export default function TestPortalPage() {
         category,
         duration_minutes: parseInt(duration),
         pass_percentage: parseFloat(passPercentage),
+        pass_mark: parseFloat(passPercentage),
         allowed_attempts: parseInt(allowedAttempts),
         year_of_study: parseInt(yearOfStudy),
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(yearOfStudy || 1)],
@@ -1267,7 +1272,10 @@ ANSWER: C`;
     setErrorMsg('');
     
     // Tuition Fee Gate Check: Must have at least 50% tuition clearance (TESTS API, EXAMS API, manual >= 50%, or temporary override)!
-    const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false || user?.is_test_50_gate_enabled === false;
+    const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false ||
+      String(clearanceGateSetting?.is_test_50_gate_enabled) === 'false' ||
+      user?.is_test_50_gate_enabled === false ||
+      String(user?.is_test_50_gate_enabled) === 'false';
     const tuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
     const isTestCleared = isTestGateOff || Boolean(user?.is_test_cleared) || (tuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
@@ -1450,7 +1458,10 @@ ANSWER: C`;
     }).filter(fg => fg.totalTests > 0 || !searchQuery);
   }, [activeFacultiesList, courses, filteredTests, searchQuery]);
 
-  const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false || user?.is_test_50_gate_enabled === false;
+  const isTestGateOff = clearanceGateSetting?.is_test_50_gate_enabled === false ||
+    String(clearanceGateSetting?.is_test_50_gate_enabled) === 'false' ||
+    user?.is_test_50_gate_enabled === false ||
+    String(user?.is_test_50_gate_enabled) === 'false';
   const studentTuitionPaid = Number(user?.tuition_paid_percentage ?? user?.effective_tuition_percentage ?? 0);
   const isStudentTestCleared = isTestGateOff || Boolean(user?.is_test_cleared) || (studentTuitionPaid >= 50.0) || Boolean(user?.is_temp_cleared);
 
@@ -4443,7 +4454,7 @@ ANSWER: C`;
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-black/20 p-4 rounded-xl border border-white/10 text-xs mt-4">
                 <div>
                   <span className="text-white/60 text-[10px] uppercase font-bold block">Pass Target</span>
-                  <span className="font-extrabold text-emerald-300">{scorecardPreviewData.pass_percentage}%</span>
+                  <span className="font-extrabold text-emerald-300">{scorecardPreviewData.pass_percentage ?? scorecardPreviewData.pass_mark ?? 50}%</span>
                 </div>
                 <div>
                   <span className="text-white/60 text-[10px] uppercase font-bold block">Duration</span>

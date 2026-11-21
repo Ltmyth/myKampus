@@ -97,7 +97,8 @@ export default function ExamResultsPage() {
     );
   }
 
-  const passed = (attempt?.score || 0) >= 50.0;
+  const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
+  const passed = attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passMark);
   const studentDisplayName = attempt.student_name || (user?.id === attempt.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt.student_username || 'Student');
   const studentRegNo = attempt.student_reg_number || attempt.registration_number || (user?.id === attempt.student ? user.reg_number : '') || 'N/A';
   const studentEmail = attempt.student_email || (user?.id === attempt.student ? user.email : '') || 'N/A';
@@ -171,7 +172,7 @@ export default function ExamResultsPage() {
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Examination Status</span>
             <span className={`font-extrabold block ${passed ? 'text-emerald-700' : 'text-red-700'}`}>
-              {passed ? 'PASSED (≥ 50%)' : 'FAILED (< 50%)'}
+              {passed ? `PASSED (≥ ${passMark}%)` : `FAILED (< ${passMark}%)`}
             </span>
           </div>
           <div>
@@ -192,7 +193,7 @@ export default function ExamResultsPage() {
         <div className="my-4">
           <span className="text-6xl sm:text-7xl font-black tracking-tight">{attempt.score}%</span>
           <p className="text-xs text-white/70 font-semibold mt-1.5">
-            Pass Mark Target: 50.0% · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
+            Pass Mark Target: {passMark}% · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
           </p>
         </div>
 

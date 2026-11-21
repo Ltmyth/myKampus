@@ -565,9 +565,14 @@ class ExamSerializer(serializers.ModelSerializer):
     additional_course_unit_details = serializers.SerializerMethodField()
     special_students_details = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
+    pass_percentage = serializers.FloatField(source='pass_mark', read_only=True)
 
     def to_internal_value(self, data):
         mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'pass_mark' in mutable_data and 'pass_percentage' not in mutable_data:
+            mutable_data['pass_percentage'] = mutable_data['pass_mark']
+        elif 'pass_percentage' in mutable_data and 'pass_mark' not in mutable_data:
+            mutable_data['pass_mark'] = mutable_data['pass_percentage']
         target_course_ids = mutable_data.get('target_course_ids')
         primary_course = mutable_data.get('course')
         if target_course_ids and isinstance(target_course_ids, list):
@@ -731,6 +736,8 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     faculty_code = serializers.SerializerMethodField()
     faculty_name = serializers.SerializerMethodField()
     duration_minutes = serializers.IntegerField(source='exam.duration_minutes', read_only=True)
+    pass_mark = serializers.SerializerMethodField()
+    pass_percentage = serializers.SerializerMethodField()
     is_results_released = serializers.BooleanField(source='exam.is_results_released', read_only=True)
     exam_scheduled_start = serializers.DateTimeField(source='exam.scheduled_start', read_only=True)
     exam_due_date = serializers.DateTimeField(source='exam.due_date', read_only=True)
@@ -740,6 +747,16 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
         model = ExamAttempt
         fields = '__all__'
         read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_pass_mark(self, obj):
+        if not obj.exam:
+            return 50.0
+        return float(getattr(obj.exam, 'pass_mark', 50.0) or 50.0)
+
+    def get_pass_percentage(self, obj):
+        if not obj.exam:
+            return 50.0
+        return float(getattr(obj.exam, 'pass_mark', 50.0) or 50.0)
 
     def get_security_logs(self, obj):
         from .models import SystemLog
@@ -900,6 +917,10 @@ class TestSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
+        if 'pass_mark' in mutable_data and 'pass_percentage' not in mutable_data:
+            mutable_data['pass_percentage'] = mutable_data['pass_mark']
+        elif 'pass_percentage' in mutable_data and 'pass_mark' not in mutable_data:
+            mutable_data['pass_mark'] = mutable_data['pass_percentage']
         target_course_ids = mutable_data.get('target_course_ids')
         primary_course = mutable_data.get('course')
         if target_course_ids and isinstance(target_course_ids, list):
@@ -1034,7 +1055,8 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     faculty_name = serializers.SerializerMethodField()
     test_category = serializers.CharField(source='test.category', read_only=True)
     duration_minutes = serializers.IntegerField(source='test.duration_minutes', read_only=True)
-    pass_percentage = serializers.FloatField(source='test.pass_percentage', read_only=True)
+    pass_mark = serializers.SerializerMethodField()
+    pass_percentage = serializers.SerializerMethodField()
     is_results_released = serializers.BooleanField(source='test.is_results_released', read_only=True)
     test_scheduled_start = serializers.DateTimeField(source='test.scheduled_start', read_only=True)
     test_due_date = serializers.DateTimeField(source='test.due_date', read_only=True)
@@ -1044,6 +1066,16 @@ class TestAttemptSerializer(serializers.ModelSerializer):
         model = TestAttempt
         fields = '__all__'
         read_only_fields = ('student', 'started_at', 'completed_at', 'score', 'passed')
+
+    def get_pass_mark(self, obj):
+        if not obj.test:
+            return 50.0
+        return float(getattr(obj.test, 'pass_mark', getattr(obj.test, 'pass_percentage', 50.0)) or 50.0)
+
+    def get_pass_percentage(self, obj):
+        if not obj.test:
+            return 50.0
+        return float(getattr(obj.test, 'pass_percentage', getattr(obj.test, 'pass_mark', 50.0)) or 50.0)
 
     def get_security_logs(self, obj):
         from .models import SystemLog

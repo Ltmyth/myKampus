@@ -4876,25 +4876,47 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsDean | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin])
     def approve_exam(self, request, pk=None):
-        exam = self.get_object()
+        try:
+            exam = self.get_object()
+        except Exception:
+            exam = Exam.objects.filter(pk=pk).first()
+            if not exam:
+                return Response({'detail': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
         user = request.user
+        is_admin_or_coord = user.role in ['admin', 'platform_coordinator'] or user.is_superuser
 
-        # Scope check for Dean / Faculty Admin
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        # Scope check for Dean / Faculty Admin: must belong to one of the exam's respective faculties unless bypassed by Admin / Platform Coordinator
+        if not is_admin_or_coord and user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
-            exam_fac = exam.course.faculty if exam.course else (exam.course_unit.course.faculty if exam.course_unit and exam.course_unit.course else None)
-            if exam_fac and exam_fac not in assigned_facs:
+            assigned_fac_ids = set(assigned_facs.values_list('id', flat=True))
+            exam_fac_ids = set()
+            if exam.course_id and exam.course and exam.course.faculty_id:
+                exam_fac_ids.add(exam.course.faculty_id)
+            if exam.course_unit_id and exam.course_unit and exam.course_unit.course and exam.course_unit.course.faculty_id:
+                exam_fac_ids.add(exam.course_unit.course.faculty_id)
+            for c in exam.additional_courses.all():
+                if c.faculty_id:
+                    exam_fac_ids.add(c.faculty_id)
+            for u in exam.additional_course_units.all():
+                if u.course and u.course.faculty_id:
+                    exam_fac_ids.add(u.course.faculty_id)
+
+            if exam_fac_ids and not assigned_fac_ids.intersection(exam_fac_ids):
                 return Response({'detail': 'Permission Denied: You can only approve examinations belonging to your respective faculty.'}, status=status.HTTP_403_FORBIDDEN)
 
         target_approval = not exam.is_approved_by_dean
         if 'is_approved_by_dean' in request.data:
             target_approval = bool(request.data.get('is_approved_by_dean'))
 
-        # Require exam to be published by author before Dean approval
+        # Require exam to be published by author before Dean approval (Admin and Platform Coordinator can bypass draft state)
         if target_approval and not (exam.is_published or exam.is_active):
-            return Response({
-                'detail': 'Cannot approve a draft examination. The examination must first be published by its author before Faculty Dean approval.'
-            }, status=status.HTTP_400_BAD_REQUEST)
+            if not is_admin_or_coord:
+                return Response({
+                    'detail': 'Cannot approve a draft examination. The examination must first be published by its author before Faculty Dean approval.'
+                }, status=status.HTTP_400_BAD_REQUEST)
+            else:
+                exam.is_published = True
+                exam.is_active = True
 
         exam.is_approved_by_dean = target_approval
         if target_approval:
@@ -4903,11 +4925,12 @@ class ExamViewSet(viewsets.ModelViewSet):
             exam.review_status = 'approved'
             exam.reviewed_by = user
             exam.reviewed_at = timezone.now()
+            exam.is_active = True
         else:
             exam.approved_by = None
             exam.approved_at = None
             exam.review_status = 'pending_approval'
-        exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at', 'review_status', 'reviewed_by', 'reviewed_at'])
+        exam.save(update_fields=['is_approved_by_dean', 'approved_by', 'approved_at', 'review_status', 'reviewed_by', 'reviewed_at', 'is_published', 'is_active'])
 
         if target_approval and exam.lecturer:
             create_notification(
@@ -4936,14 +4959,32 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsDean | IsAdmin | IsPlatformCoordinator | IsFacultyAdmin])
     def send_back_exam(self, request, pk=None):
-        exam = self.get_object()
+        try:
+            exam = self.get_object()
+        except Exception:
+            exam = Exam.objects.filter(pk=pk).first()
+            if not exam:
+                return Response({'detail': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
         user = request.user
+        is_admin_or_coord = user.role in ['admin', 'platform_coordinator'] or user.is_superuser
 
         # Scope check for Dean / Faculty Admin
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        if not is_admin_or_coord and user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
-            exam_fac = exam.course.faculty if exam.course else (exam.course_unit.course.faculty if exam.course_unit and exam.course_unit.course else None)
-            if exam_fac and exam_fac not in assigned_facs:
+            assigned_fac_ids = set(assigned_facs.values_list('id', flat=True))
+            exam_fac_ids = set()
+            if exam.course_id and exam.course and exam.course.faculty_id:
+                exam_fac_ids.add(exam.course.faculty_id)
+            if exam.course_unit_id and exam.course_unit and exam.course_unit.course and exam.course_unit.course.faculty_id:
+                exam_fac_ids.add(exam.course_unit.course.faculty_id)
+            for c in exam.additional_courses.all():
+                if c.faculty_id:
+                    exam_fac_ids.add(c.faculty_id)
+            for u in exam.additional_course_units.all():
+                if u.course and u.course.faculty_id:
+                    exam_fac_ids.add(u.course.faculty_id)
+
+            if exam_fac_ids and not assigned_fac_ids.intersection(exam_fac_ids):
                 return Response({'detail': 'Permission Denied: You can only review examinations belonging to your respective faculty.'}, status=status.HTTP_403_FORBIDDEN)
 
         comments = (request.data.get('comments') or request.data.get('dean_review_comments') or request.data.get('feedback') or '').strip()
@@ -5485,7 +5526,8 @@ class ExamViewSet(viewsets.ModelViewSet):
             'performance_summary': performance_summary,
             'is_results_released': bool(exam.is_results_released),
             'total_questions': questions.count(),
-            'pass_percentage': 50.0,
+            'pass_mark': float(getattr(exam, 'pass_mark', 50.0) or 50.0),
+            'pass_percentage': float(getattr(exam, 'pass_mark', 50.0) or 50.0),
             'questions': questions_data,
             'preview_mode': True,
             'card_type': 'exam_scorecard'
@@ -5598,7 +5640,12 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], permission_classes=[permissions.IsAuthenticated, IsStudent])
     def start_attempt(self, request, pk=None):
-        exam = self.get_object()
+        try:
+            exam = self.get_object()
+        except Exception:
+            exam = Exam.objects.filter(pk=pk).first()
+            if not exam:
+                return Response({'detail': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
         student = request.user
 
         if student.must_change_password:
@@ -5618,7 +5665,7 @@ class ExamViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_403_FORBIDDEN)
 
         # Dean Approval check (PDF Requirement: available upon respective dean approval)
-        if not exam.is_approved_by_dean:
+        if not (exam.is_approved_by_dean or exam.review_status == 'approved'):
             return Response({'detail': 'Exam Access Denied: This examination is pending approval from the Faculty Dean and is not yet available.'}, status=status.HTTP_400_BAD_REQUEST)
 
         if not exam.is_published and not exam.is_active:
@@ -5913,9 +5960,9 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if status_param and str(status_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
             st = str(status_param).strip().lower()
             if st == 'passed':
-                qs = qs.filter(score__gte=50.0)
+                qs = qs.filter(models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
             elif st == 'failed':
-                qs = qs.filter(score__lt=50.0)
+                qs = qs.filter(passed=False, score__lt=models.F('exam__pass_mark'))
             elif st == 'completed':
                 qs = qs.filter(completed_at__isnull=False)
             elif st == 'in_progress':
@@ -6692,7 +6739,8 @@ class TestViewSet(viewsets.ModelViewSet):
             'lecturer_name': test_obj.lecturer.get_full_name() or test_obj.lecturer.username,
             'duration_minutes': test_obj.duration_minutes,
             'total_marks': test_obj.total_marks,
-            'pass_percentage': test_obj.pass_percentage,
+            'pass_percentage': float(getattr(test_obj, 'pass_mark', getattr(test_obj, 'pass_percentage', 50.0)) or 50.0),
+            'pass_mark': float(getattr(test_obj, 'pass_mark', getattr(test_obj, 'pass_percentage', 50.0)) or 50.0),
             'allowed_attempts': test_obj.allowed_attempts,
             'is_published': test_obj.is_published,
             'is_results_released': test_obj.is_results_released,
@@ -7196,9 +7244,9 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if status_param and str(status_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
             st = str(status_param).strip().lower()
             if st == 'passed':
-                qs = qs.filter(score__gte=50.0)
+                qs = qs.filter(models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
             elif st == 'failed':
-                qs = qs.filter(score__lt=50.0)
+                qs = qs.filter(passed=False, score__lt=models.F('test__pass_percentage'))
             elif st == 'completed':
                 qs = qs.filter(completed_at__isnull=False)
             elif st == 'in_progress':
@@ -7648,7 +7696,7 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
         ex_agg = exam_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(score__gte=50.0))
+            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
         )
         ex_att_count = ex_agg['total'] or 0
         ex_passed_count = ex_agg['passed'] or 0
@@ -7661,7 +7709,7 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
         ts_agg = test_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
         )
         ts_att_count = ts_agg['total'] or 0
         ts_passed_count = ts_agg['passed'] or 0
@@ -7688,7 +7736,7 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             c_ex_agg = c_ex_attempts.aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(score__gte=50.0))
+                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
             )
             c_ex_total = c_ex_agg['total'] or 0
             c_ex_passed = c_ex_agg['passed'] or 0
@@ -7699,7 +7747,7 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             c_ts_agg = c_ts_attempts.aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
             )
             c_ts_total = c_ts_agg['total'] or 0
             c_ts_passed = c_ts_agg['passed'] or 0
@@ -8726,7 +8774,7 @@ class ReportsViewSet(viewsets.ViewSet):
         exam_agg = exam_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(score__gte=50.0))
+            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
         )
         exam_total = exam_agg['total'] or 0
         avg_exam_score = round(float(exam_agg['avg'] or 0.0), 1)
@@ -8735,7 +8783,7 @@ class ReportsViewSet(viewsets.ViewSet):
         test_agg = test_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
         )
         test_total = test_agg['total'] or 0
         avg_test_score = round(float(test_agg['avg'] or 0.0), 1)
@@ -8898,11 +8946,11 @@ class ReportsViewSet(viewsets.ViewSet):
 
                 ex_fac_agg = fac_exam_attempts.aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(score__gte=50.0))
+                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
                 )
                 ts_fac_agg = fac_test_attempts.aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
                 )
                 ex_fac_total = ex_fac_agg['total'] or 0
                 ts_fac_total = ts_fac_agg['total'] or 0
@@ -8928,12 +8976,12 @@ class ReportsViewSet(viewsets.ViewSet):
             ex_st_agg = student_exam_attempts.aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(score__gte=50.0))
+                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
             )
             ts_st_agg = student_test_attempts.aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
             )
 
             res_data['exams_done'] = ex_st_agg['total'] or 0
@@ -9069,11 +9117,11 @@ class ReportsViewSet(viewsets.ViewSet):
 
                 lex_agg = lecturer_exam_att.aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(score__gte=50.0))
+                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
                 )
                 lts_agg = lecturer_test_att.aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=50.0))
+                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
                 )
                 lex_total = lex_agg['total'] or 0
                 lts_total = lts_agg['total'] or 0

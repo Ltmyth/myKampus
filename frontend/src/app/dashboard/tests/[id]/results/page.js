@@ -93,7 +93,8 @@ export default function TestResultsPage({ params }) {
   }
 
   const { attempt, questions } = resultData;
-  const isPassed = attempt.passed;
+  const passThreshold = typeof attempt.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt.pass_percentage === 'number' ? attempt.pass_percentage : 50);
+  const isPassed = attempt.passed !== undefined && attempt.passed !== null ? Boolean(attempt.passed) : ((attempt.score || 0) >= passThreshold);
   const studentDisplayName = attempt.student_name || (user?.id === attempt.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt.student_username || 'Student');
   const studentRegNo = attempt.student_reg_number || attempt.registration_number || (user?.id === attempt.student ? user.reg_number : '') || 'N/A';
   const studentEmail = attempt.student_email || (user?.id === attempt.student ? user.email : '') || 'N/A';
@@ -170,7 +171,7 @@ export default function TestResultsPage({ params }) {
           </div>
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Pass Threshold</span>
-            <span className="font-extrabold text-slate-800 block">{attempt.pass_percentage || 50}% Mark</span>
+            <span className="font-extrabold text-slate-800 block">{passThreshold}% Mark</span>
           </div>
         </div>
       </div>
@@ -186,7 +187,7 @@ export default function TestResultsPage({ params }) {
         <div className="my-4">
           <span className="text-6xl sm:text-7xl font-black tracking-tight">{attempt.score}%</span>
           <p className="text-xs text-white/70 font-semibold mt-1.5">
-            Pass Mark Target: {attempt.pass_percentage}% · Result: {isPassed ? 'Satisfied Requirements' : 'Did Not Meet Minimum Threshold'}
+            Pass Mark Target: {passThreshold}% · Result: {isPassed ? 'Satisfied Requirements' : 'Did Not Meet Minimum Threshold'}
           </p>
         </div>
 

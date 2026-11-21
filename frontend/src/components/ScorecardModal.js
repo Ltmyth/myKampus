@@ -69,7 +69,8 @@ export default function ScorecardModal({
   if (!isOpen) return null;
 
   const isUngraded = (type === 'exam' || attempt?.card_type === 'exam_scorecard') && attempt?.is_graded === false;
-  const passed = isUngraded ? false : (((attempt?.score ?? 0) >= 50.0) || Boolean(attempt?.passed));
+  const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
+  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score ?? 0) >= passMark));
   const studentDisplayName = attempt?.student_name || candidateName || attempt?.student_username || 'Student Candidate';
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || 'N/A';
   const studentEmail = attempt?.student_email || 'N/A';
@@ -241,7 +242,7 @@ export default function ScorecardModal({
                     <div>
                       <span className="text-5xl sm:text-6xl font-black tracking-tight">{attempt.score ?? 0}%</span>
                       <p className="text-xs text-white/70 font-semibold mt-1">
-                        Pass Mark Benchmark: 50.0% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
+                        Pass Mark Benchmark: {passMark}% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
                       </p>
                     </div>
                   )}
