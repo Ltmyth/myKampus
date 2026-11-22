@@ -18,6 +18,20 @@ def resolve_user_faculty(user):
     fac = None
     if getattr(user, 'faculty_id', None):
         fac = user.faculty
+    elif getattr(user, 'role', '') in ['faculty_admin', 'faculty_secretary']:
+        if hasattr(user, 'assigned_faculties') and user.assigned_faculties.exists():
+            fac = user.assigned_faculties.first()
+        elif hasattr(user, 'administered_faculties') and user.administered_faculties.exists():
+            fac = user.administered_faculties.first()
+        else:
+            fac = Faculty.objects.filter(secretary=user).first()
+    elif getattr(user, 'role', '') == 'dean':
+        if hasattr(user, 'assigned_faculties') and user.assigned_faculties.exists():
+            fac = user.assigned_faculties.first()
+        elif hasattr(user, 'managed_faculties') and user.managed_faculties.exists():
+            fac = user.managed_faculties.first()
+        else:
+            fac = Faculty.objects.filter(dean=user).first()
     elif getattr(user, 'role', '') == 'student':
         # Check in-memory prefetched assigned_courses if available
         if hasattr(user, '_prefetched_objects_cache') and 'assigned_courses' in user._prefetched_objects_cache:
@@ -319,6 +333,18 @@ class AdminUserSerializer(serializers.ModelSerializer):
         if password and str(password).strip():
             user.set_password(str(password).strip())
             user.save()
+
+        # If user is a Faculty Secretary, sync their faculty assignment to Faculty.secretary
+        if user.role in ['faculty_admin', 'faculty_secretary']:
+            if user.faculty:
+                Faculty.objects.filter(secretary=user).exclude(id=user.faculty.id).update(secretary=None)
+                user.faculty.secretary = user
+                user.faculty.save(update_fields=['secretary'])
+                if not user.assigned_faculties.filter(id=user.faculty.id).exists():
+                    user.assigned_faculties.add(user.faculty)
+            elif not user.assigned_faculties.exists():
+                Faculty.objects.filter(secretary=user).update(secretary=None)
+
         return user
 
     def get_assigned_course_codes(self, obj):
@@ -1307,6 +1333,15 @@ class ExamTimetableSerializer(serializers.ModelSerializer):
                 if c_obj:
                     mutable['title'] = f"End of Semester Exam - {c_obj.name}"
         return super().to_internal_value(mutable)
+
+    def validate(self, attrs):
+        start_time = attrs.get('start_time') or (self.instance.start_time if self.instance else None)
+        end_time = attrs.get('end_time') or (self.instance.end_time if self.instance else None)
+        if start_time and end_time and end_time <= start_time:
+            raise serializers.ValidationError({
+                'end_time': 'Exam stop time cannot be earlier than or equal to start time.'
+            })
+        return attrs
 
     def _collect_lecturers(self, obj):
         lecturers = []

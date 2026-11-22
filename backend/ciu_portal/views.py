@@ -444,14 +444,17 @@ def get_user_assigned_faculties(user):
         return Faculty.objects.all()
     
     if user.role == 'lecturer':
-        facs = Faculty.objects.filter(
-            models.Q(id=user.faculty_id) |
-            models.Q(assigned_lecturers=user) |
-            models.Q(courses__units__lecturers=user) |
-            models.Q(courses__assigned_students=user) |
-            models.Q(courses__in=user.assigned_courses.all())
-        ).distinct()
-        return facs
+        fac_ids = set()
+        if user.faculty_id:
+            fac_ids.add(user.faculty_id)
+        fac_ids.update(user.assigned_faculties.values_list('id', flat=True))
+        if not fac_ids:
+            fac_ids.update(Faculty.objects.filter(
+                models.Q(assigned_lecturers=user) |
+                models.Q(courses__units__lecturers=user) |
+                models.Q(courses__in=user.assigned_courses.all())
+            ).values_list('id', flat=True))
+        return Faculty.objects.filter(id__in=fac_ids).distinct()
 
     if user.role == 'student':
         facs = Faculty.objects.filter(
@@ -462,6 +465,14 @@ def get_user_assigned_faculties(user):
         ).distinct()
         if not facs.exists() and getattr(user, 'faculty', None):
             facs = Faculty.objects.filter(id=user.faculty.id)
+        return facs
+
+    if user.role in ['faculty_admin', 'faculty_secretary']:
+        facs = Faculty.objects.filter(
+            models.Q(id=user.faculty_id) |
+            models.Q(secretary=user) |
+            models.Q(id__in=user.assigned_faculties.values_list('id', flat=True))
+        ).distinct()
         return facs
 
     facs = Faculty.objects.filter(
@@ -2862,14 +2873,30 @@ class FacultyViewSet(viewsets.ModelViewSet):
         faculty = self.get_object()
         secretary_id = request.data.get('secretary_id')
         if not secretary_id:
+            old_secretary = faculty.secretary
             faculty.secretary = None
             faculty.save()
+            if old_secretary:
+                if old_secretary.faculty == faculty:
+                    old_secretary.faculty = None
+                    old_secretary.save(update_fields=['faculty'])
+                old_secretary.assigned_faculties.remove(faculty)
             log_system_event(request.user, f"Faculty Secretary Unassigned from Faculty: {faculty.code}", level='INFO')
             return Response({'detail': f'Unassigned Faculty Secretary from {faculty.name}.', 'faculty': FacultySerializer(faculty).data})
         try:
-            secretary = User.objects.get(id=secretary_id, role='faculty_admin')
+            secretary = User.objects.get(id=secretary_id, role__in=['faculty_admin', 'faculty_secretary'])
+            if faculty.secretary and faculty.secretary != secretary:
+                old_sec = faculty.secretary
+                if old_sec.faculty == faculty:
+                    old_sec.faculty = None
+                    old_sec.save(update_fields=['faculty'])
+                old_sec.assigned_faculties.remove(faculty)
+            Faculty.objects.filter(secretary=secretary).exclude(id=faculty.id).update(secretary=None)
             faculty.secretary = secretary
             faculty.save()
+            secretary.faculty = faculty
+            secretary.save(update_fields=['faculty'])
+            secretary.assigned_faculties.set([faculty])
             log_system_event(request.user, f"Assigned Faculty Secretary {secretary.username} to Faculty {faculty.code}", level='INFO')
             return Response({'detail': f'Assigned Faculty Secretary {secretary.get_full_name()} to {faculty.name}.', 'faculty': FacultySerializer(faculty).data})
         except User.DoesNotExist:
@@ -4327,6 +4354,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(is_approved_by_dean=False)
         elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return Exam.objects.none()
             qs = Exam.objects.filter(
                 models.Q(course__faculty__in=assigned_facs) |
                 models.Q(course_unit__course__faculty__in=assigned_facs) |
@@ -4376,11 +4405,24 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(special_students=user)
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
-            assigned_course_ids = set(user.assigned_courses.values_list('id', flat=True))
-            assigned_units = CourseUnit.objects.filter(lecturers=user)
-            assigned_courses_from_units = set(Course.objects.filter(units__in=assigned_units).values_list('id', flat=True))
-            all_assigned_course_ids = assigned_course_ids | assigned_courses_from_units
             assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return Exam.objects.none()
+
+            assigned_course_ids = set(user.assigned_courses.filter(faculty__in=assigned_facs).values_list('id', flat=True))
+            assigned_units = CourseUnit.objects.filter(lecturers=user, course__faculty__in=assigned_facs)
+            assigned_courses_from_units = set(Course.objects.filter(units__in=assigned_units, faculty__in=assigned_facs).values_list('id', flat=True))
+            all_assigned_course_ids = assigned_course_ids | assigned_courses_from_units
+
+            if not all_assigned_course_ids and not assigned_units.exists():
+                return Exam.objects.none()
+
+            faculty_match = (
+                models.Q(course__faculty__in=assigned_facs) |
+                models.Q(course_unit__course__faculty__in=assigned_facs) |
+                models.Q(additional_courses__faculty__in=assigned_facs) |
+                models.Q(additional_course_units__course__faculty__in=assigned_facs)
+            )
 
             course_scope = (
                 models.Q(course__id__in=all_assigned_course_ids) |
@@ -4388,10 +4430,8 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(additional_courses__id__in=all_assigned_course_ids) |
                 models.Q(additional_course_units__in=assigned_units)
             )
-            if assigned_facs.exists():
-                course_scope &= (models.Q(course__faculty__in=assigned_facs) | models.Q(course_unit__course__faculty__in=assigned_facs))
 
-            qs = Exam.objects.filter(course_scope).filter(
+            qs = Exam.objects.filter(faculty_match & course_scope).filter(
                 models.Q(lecturer=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
@@ -4560,6 +4600,11 @@ class ExamViewSet(viewsets.ModelViewSet):
             return False
         if user.role in ['admin', 'platform_coordinator']:
             return True
+        assigned_facs = get_user_assigned_faculties(user)
+        if assigned_facs.exists():
+            slot_fac_id = timetable_obj.faculty_id or (timetable_obj.course.faculty_id if timetable_obj.course else None)
+            if slot_fac_id and not assigned_facs.filter(id=slot_fac_id).exists():
+                return False
         if timetable_obj.lecturer_id == user.id or timetable_obj.invigilator_id == user.id:
             return True
         if timetable_obj.course_unit and timetable_obj.course_unit.lecturers.filter(id=user.id).exists():
@@ -4588,6 +4633,12 @@ class ExamViewSet(viewsets.ModelViewSet):
         if user.role == 'lecturer':
             if not timetable_obj or not self._is_user_timetabled_for_slot(user, timetable_obj):
                 raise PermissionDenied("Permission Denied: Exams can only be set without timetabling by administrators and platform coordinators. For lecturers, ensure your course unit has been scheduled on the Faculty Exam Timetable and you are the assigned lecturer.")
+            assigned_facs = get_user_assigned_faculties(user)
+            scoped_courses = get_user_scoped_courses(user)
+            if course and not scoped_courses.filter(id=course.id).exists():
+                raise PermissionDenied("Permission Denied: You can only select from your assigned courses.")
+            if course and assigned_facs.exists() and course.faculty_id and not assigned_facs.filter(id=course.faculty_id).exists():
+                raise PermissionDenied("Permission Denied: You can only select courses from your assigned faculty.")
 
         # Automatically pick exam details from the Exam Timetable slot when available
         if timetable_obj:
@@ -5332,6 +5383,12 @@ class ExamViewSet(viewsets.ModelViewSet):
         if request.user.role == 'lecturer':
             if not timetable_obj or not self._is_user_timetabled_for_slot(request.user, timetable_obj):
                 return Response({'detail': 'Permission Denied: Exams can only be set without timetabling by administrators and platform coordinators. For lecturers, ensure your course unit has been scheduled on the Faculty Exam Timetable.'}, status=status.HTTP_403_FORBIDDEN)
+            assigned_facs = get_user_assigned_faculties(request.user)
+            scoped_courses = get_user_scoped_courses(request.user)
+            if course and not scoped_courses.filter(id=course.id).exists():
+                return Response({'detail': 'Permission Denied: You can only select from your assigned courses.'}, status=status.HTTP_403_FORBIDDEN)
+            if course and assigned_facs.exists() and course.faculty_id and not assigned_facs.filter(id=course.faculty_id).exists():
+                return Response({'detail': 'Permission Denied: You can only select courses from your assigned faculty.'}, status=status.HTTP_403_FORBIDDEN)
 
         if timetable_obj:
             course = timetable_obj.course or course
@@ -6388,6 +6445,8 @@ class TestViewSet(viewsets.ModelViewSet):
 
         if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return Test.objects.none()
             qs = Test.objects.filter(
                 models.Q(course__faculty__in=assigned_facs) |
                 models.Q(course_unit__course__faculty__in=assigned_facs) |
@@ -6431,13 +6490,38 @@ class TestViewSet(viewsets.ModelViewSet):
                 models.Q(special_students=user)
             ).distinct().order_by('-created_at')
         elif user.role == 'lecturer':
-            assigned_course_ids = user.assigned_courses.values_list('id', flat=True)
-            qs = Test.objects.filter(
+            assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return Test.objects.none()
+
+            assigned_course_ids = set(user.assigned_courses.filter(faculty__in=assigned_facs).values_list('id', flat=True))
+            assigned_units = CourseUnit.objects.filter(lecturers=user, course__faculty__in=assigned_facs)
+            assigned_courses_from_units = set(Course.objects.filter(units__in=assigned_units, faculty__in=assigned_facs).values_list('id', flat=True))
+            all_assigned_course_ids = assigned_course_ids | assigned_courses_from_units
+
+            if not all_assigned_course_ids and not assigned_units.exists():
+                return Test.objects.none()
+
+            faculty_match = (
+                models.Q(course__faculty__in=assigned_facs) |
+                models.Q(course_unit__course__faculty__in=assigned_facs) |
+                models.Q(additional_courses__faculty__in=assigned_facs) |
+                models.Q(additional_course_units__course__faculty__in=assigned_facs)
+            )
+
+            course_scope = (
+                models.Q(course__id__in=all_assigned_course_ids) |
+                models.Q(course_unit__in=assigned_units) |
+                models.Q(additional_courses__id__in=all_assigned_course_ids) |
+                models.Q(additional_course_units__in=assigned_units)
+            )
+
+            qs = Test.objects.filter(faculty_match & course_scope).filter(
                 models.Q(lecturer=user) |
                 models.Q(course_unit__lecturers=user) |
                 models.Q(additional_course_units__lecturers=user) |
-                models.Q(course__id__in=assigned_course_ids) |
-                models.Q(additional_courses__id__in=assigned_course_ids)
+                models.Q(course__id__in=all_assigned_course_ids) |
+                models.Q(additional_courses__id__in=all_assigned_course_ids)
             ).distinct().order_by('-created_at')
         elif user.role in ['vc', 'dvc', 'registrar', 'academic_registrar', 'rector', 'admin', 'platform_coordinator']:
             qs = Test.objects.all().order_by('-created_at')
@@ -9632,6 +9716,8 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
             )
         elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return qs.none()
             qs = qs.filter(
                 models.Q(faculty__in=assigned_facs) |
                 models.Q(course__faculty__in=assigned_facs) |
@@ -9639,17 +9725,26 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 models.Q(additional_courses__faculty__in=assigned_facs)
             ).distinct()
         elif user.role == 'lecturer':
-            assigned_units = CourseUnit.objects.filter(lecturers=user)
+            assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return qs.none()
+            assigned_units = CourseUnit.objects.filter(lecturers=user, course__faculty__in=assigned_facs)
             assigned_courses = Course.objects.filter(
                 models.Q(units__in=assigned_units) |
-                models.Q(id__in=user.assigned_courses.values_list('id', flat=True))
+                models.Q(id__in=user.assigned_courses.filter(faculty__in=assigned_facs).values_list('id', flat=True))
             ).distinct()
+            if not assigned_courses.exists() and not assigned_units.exists():
+                return qs.none()
             qs = qs.filter(
                 models.Q(lecturer=user) |
                 models.Q(invigilator=user) |
                 models.Q(course_unit__in=assigned_units) |
                 models.Q(course__in=assigned_courses) |
                 models.Q(additional_courses__in=assigned_courses)
+            ).filter(
+                models.Q(faculty__in=assigned_facs) |
+                models.Q(course__faculty__in=assigned_facs) |
+                models.Q(course_unit__course__faculty__in=assigned_facs)
             ).distinct()
 
         # Multi-course filtering
@@ -9740,7 +9835,12 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         return qs.distinct()
 
     def _populate_and_validate_timetable(self, user, serializer):
-        from rest_framework.exceptions import PermissionDenied
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+        start_time = serializer.validated_data.get('start_time')
+        end_time = serializer.validated_data.get('end_time')
+        if start_time and end_time and end_time <= start_time:
+            raise ValidationError({'end_time': 'Exam stop time cannot be earlier than or equal to start time.'})
+
         course = serializer.validated_data.get('course')
         course_unit = serializer.validated_data.get('course_unit')
         if not course and course_unit:

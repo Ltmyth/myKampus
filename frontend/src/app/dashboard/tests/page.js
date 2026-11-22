@@ -392,16 +392,42 @@ export default function TestPortalPage() {
   }
 
   // Filter assigned courses and course units based on user role
+  // Filter assigned courses and course units based on user role
+  const scopedFaculties = isLecturer
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        courses.some(c => (c.faculty === f.id || c.faculty_code === f.code) && ((user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code)))
+      )
+    : user?.role === 'student'
+    ? faculties.filter(f =>
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code)
+      )
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        (f.secretary === user?.id || (typeof f.secretary === 'object' && f.secretary?.id === user?.id)) ||
+        (f.dean === user?.id || (typeof f.dean === 'object' && f.dean?.id === user?.id))
+      )
+    : faculties;
+
   const assignedCourses = isLecturer
     ? courses.filter(c => {
         const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
         const teachesUnit = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
-        if (hasDirectAssign || teachesUnit) return true;
-        const hasAnyAssignedCourseOrUnit = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id));
-        if (!hasAnyAssignedCourseOrUnit) {
-          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)));
+        if (!hasDirectAssign && !teachesUnit) return false;
+        if (scopedFaculties.length > 0) {
+          return scopedFaculties.some(f => f.id === c.faculty || f.code === c.faculty_code);
         }
-        return false;
+        return true;
       })
     : user?.role === 'student'
     ? courses.filter(c => {
@@ -425,9 +451,7 @@ export default function TestPortalPage() {
   const studentYear = user?.year_of_study || 1;
   const studentSem = user?.semester || 1;
 
-  const effectiveFacultyFilter = (['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1))
-    ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty)))
-    : selectedFacultyFilter;
+  const effectiveFacultyFilter = selectedFacultyFilter;
 
   const filteredCoursesDropdown = assignedCourses.filter(c => {
     if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
@@ -439,11 +463,19 @@ export default function TestPortalPage() {
   });
 
   const assignedCourseUnits = isLecturer
-    ? courseUnits.filter(u =>
-        u.lecturer_details?.some(l => l.id === user.id) ||
-        u.lecturers?.includes(user.id) ||
-        (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course)
-      )
+    ? courseUnits.filter(u => {
+        const teaches = u.lecturer_details?.some(l => l.id === user.id) ||
+          u.lecturers?.includes(user.id) ||
+          (user?.assigned_course_units || []).includes(u.id) ||
+          (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course);
+        if (!teaches) return false;
+        if (scopedFaculties.length > 0) {
+          const unitFacId = u.faculty_id || (courses.find(c => c.id === u.course)?.faculty);
+          const unitFacCode = u.faculty_code || (courses.find(c => c.id === u.course)?.faculty_code);
+          return scopedFaculties.some(f => f.id === unitFacId || f.code === unitFacCode);
+        }
+        return true;
+      })
     : isAdmin
     ? courseUnits
     : user?.role === 'student'
@@ -500,31 +532,6 @@ export default function TestPortalPage() {
     const q = txtUnitSearchQuery.toLowerCase().trim();
     return (u.code || '').toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q);
   });
-
-  const scopedFaculties = isLecturer
-    ? faculties.filter(f =>
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code) ||
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code)
-      )
-    : user?.role === 'student'
-    ? faculties.filter(f =>
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code) ||
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code)
-      )
-    : (isDean || isFacultyAdmin || isFacultySecretary)
-    ? faculties.filter(f =>
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code)
-      )
-    : faculties;
 
   // Filtered Submissions Logic
   const filteredSubmissions = attempts.filter((att) => {
@@ -1358,20 +1365,18 @@ ANSWER: C`;
     }
 
     if (isLecturer) {
-      const assignedIds = user?.assigned_courses || [];
-      const assignedCodes = user?.assigned_course_codes || [];
-      const isAuthor = t.lecturer === user?.id || t.lecturer_name === user?.username;
-      const isAssigned = (assignedIds.length > 0 || assignedCodes.length > 0) && (
-        assignedIds.includes(t.course) ||
-        assignedCodes.includes(t.course_code) ||
-        (t.additional_courses && t.additional_courses.some(id => assignedIds.includes(id))) ||
-        (t.additional_course_details && t.additional_course_details.some(cd => assignedIds.includes(cd.id) || assignedCodes.includes(cd.code))) ||
-        courseUnits.some(u => (u.id === t.course_unit || (t.additional_course_units && t.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)))
-      );
-      if (!isAuthor && !isAssigned) {
-        if (assignedIds.length > 0 || assignedCodes.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
-          return false;
-        }
+      if (scopedFaculties.length > 0 && !scopedFaculties.some(f => f.code === fCode || f.id === t.faculty_id)) {
+        return false;
+      }
+      const isCourseScoped = (assignedCourses || []).some(c => c.id === t.course || c.code === t.course_code || (t.additional_courses && t.additional_courses.includes(c.id))) ||
+        courseUnits.some(u => (u.id === t.course_unit || (t.additional_course_units && t.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+      if (!isCourseScoped) {
+        return false;
+      }
+    }
+    if (isFacultyAdmin || isFacultySecretary) {
+      if (scopedFaculties.length > 0 && !scopedFaculties.some(f => f.code === fCode || f.id === t.faculty_id)) {
+        return false;
       }
     }
 
@@ -1939,23 +1944,19 @@ ANSWER: C`;
               <div className="flex items-center space-x-1">
                 <span className="text-[11px] font-extrabold text-slate-500 uppercase">Faculty:</span>
                 <select
-                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
-                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1)}
+                  value={selectedFacultyFilter}
                   onChange={(e) => {
                     setSelectedFacultyFilter(e.target.value);
                     setSelectedCourseFilter('');
                     setSelectedCourseUnitFilter('');
                   }}
-                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-light disabled:opacity-85"
+                  className="px-2.5 py-1.5 bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg focus:outline-none focus:ring-1 focus:ring-brand-light"
                 >
                   <option value="All">All Faculties ({activeFacultiesList.length})</option>
                   {activeFacultiesList.map((f) => (
                     <option key={f.id} value={f.code}>[{f.code}] {f.name}</option>
                   ))}
                 </select>
-                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) && (
-                  <span className="text-[10px] text-amber-700 font-bold">🔒 Locked</span>
-                )}
               </div>
             )}
 

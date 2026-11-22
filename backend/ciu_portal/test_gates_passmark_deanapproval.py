@@ -11,9 +11,9 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 from ciu_portal.models import (
     User, Faculty, Course, CourseUnit, Exam, Test, Question, TestQuestion,
-    ExamAttempt, TestAttempt, ClearanceGateSetting
+    ExamAttempt, TestAttempt, ClearanceGateSetting, ExamTimetable
 )
-from ciu_portal.views import ExamViewSet, TestViewSet, ClearanceGateSettingViewSet
+from ciu_portal.views import ExamViewSet, TestViewSet, ClearanceGateSettingViewSet, FacultyViewSet, ExamTimetableViewSet
 from ciu_portal.serializers import ExamAttemptSerializer, TestAttemptSerializer
 from ciu_portal.clearance import check_student_clearance
 
@@ -693,6 +693,306 @@ class TestGatesPassmarkDeanApproval(unittest.TestCase):
         self.assertIsNotNone(test_success_log)
         self.assertIn("Student Started (EAT):", test_success_log.details)
         self.assertIn("EAT", test_success_log.details)
+
+    def test_08_secretary_and_lecturer_scoping_and_timetable_validation(self):
+        """
+        Verify:
+        1. Faculty secretary can only see assessments from assigned faculty. Updates upon reassignment.
+        2. Lecturer can only see assessments from assigned faculty/courses. Updates upon reassignment.
+        3. Lecturers can only select from assigned slots/courses when setting exams.
+        4. Warning when timetable stop time <= start time and duration auto-calculated.
+        """
+        # --- 1. Faculty Secretary Scoping & Reassignment ---
+        sec_user, _ = User.objects.get_or_create(
+            username='sec_scoping_test',
+            defaults={'role': 'faculty_admin', 'email': 'sec_scoping@ciu.ac.ug'}
+        )
+        # Assign to faculty_health
+        Faculty.objects.filter(secretary=sec_user).update(secretary=None)
+        self.faculty_health.secretary = sec_user
+        self.faculty_health.save()
+        sec_user.faculty = self.faculty_health
+        sec_user.save()
+        sec_user.assigned_faculties.set([self.faculty_health])
+
+        # Create distinct exams and tests for Health vs Tech
+        exam_h = Exam.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Health Faculty Exam",
+            duration_minutes=60,
+            is_active=True,
+            is_published=True,
+            is_approved_by_dean=True
+        )
+        exam_t = Exam.objects.create(
+            course=self.course_cs,
+            course_unit=self.unit_cs,
+            lecturer=self.lecturer,
+            title="Tech Faculty Exam",
+            duration_minutes=60,
+            is_active=True,
+            is_published=True,
+            is_approved_by_dean=True
+        )
+        test_h = Test.objects.create(
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            title="Health Faculty Test",
+            duration_minutes=45,
+            is_published=True
+        )
+        test_t = Test.objects.create(
+            course=self.course_cs,
+            course_unit=self.unit_cs,
+            lecturer=self.lecturer,
+            title="Tech Faculty Test",
+            duration_minutes=45,
+            is_published=True
+        )
+
+        exam_list_view = ExamViewSet.as_view({'get': 'list'})
+        test_list_view = TestViewSet.as_view({'get': 'list'})
+
+        # Secretary queries as Health Secretary
+        req_sec_e = self.factory.get('/api/exams/')
+        force_authenticate(req_sec_e, user=sec_user)
+        res_sec_e = exam_list_view(req_sec_e)
+        self.assertEqual(res_sec_e.status_code, 200)
+        e_ids = [e['id'] for e in res_sec_e.data]
+        self.assertIn(exam_h.id, e_ids)
+        self.assertNotIn(exam_t.id, e_ids)
+
+        req_sec_t = self.factory.get('/api/tests/')
+        force_authenticate(req_sec_t, user=sec_user)
+        res_sec_t = test_list_view(req_sec_t)
+        self.assertEqual(res_sec_t.status_code, 200)
+        t_ids = [t['id'] for t in res_sec_t.data]
+        self.assertIn(test_h.id, t_ids)
+        self.assertNotIn(test_t.id, t_ids)
+
+        # Admin reassigns secretary to faculty_tech
+        assign_sec_view = FacultyViewSet.as_view({'post': 'assign_secretary'})
+        req_reassign = self.factory.post(
+            f'/api/faculties/{self.faculty_tech.id}/assign_secretary/',
+            {'secretary_id': sec_user.id},
+            format='json'
+        )
+        force_authenticate(req_reassign, user=self.admin)
+        res_reassign = assign_sec_view(req_reassign, pk=self.faculty_tech.id)
+        self.assertEqual(res_reassign.status_code, 200)
+
+        # Refresh secretary user and query again
+        sec_user.refresh_from_db()
+        req_sec_e2 = self.factory.get('/api/exams/')
+        force_authenticate(req_sec_e2, user=sec_user)
+        res_sec_e2 = exam_list_view(req_sec_e2)
+        e_ids2 = [e['id'] for e in res_sec_e2.data]
+        self.assertIn(exam_t.id, e_ids2)
+        self.assertNotIn(exam_h.id, e_ids2)
+
+        req_sec_t2 = self.factory.get('/api/tests/')
+        force_authenticate(req_sec_t2, user=sec_user)
+        res_sec_t2 = test_list_view(req_sec_t2)
+        t_ids2 = [t['id'] for t in res_sec_t2.data]
+        self.assertIn(test_t.id, t_ids2)
+        self.assertNotIn(test_h.id, t_ids2)
+
+        # --- 2. Lecturer Scoping & Reassignment ---
+        lec_scoped, _ = User.objects.get_or_create(
+            username='lec_scoping_test',
+            defaults={'role': 'lecturer', 'email': 'lec_scoping@ciu.ac.ug'}
+        )
+        lec_scoped.faculty = self.faculty_health
+        lec_scoped.save()
+        lec_scoped.assigned_faculties.set([self.faculty_health])
+        lec_scoped.assigned_courses.set([self.course_nursing])
+        self.unit_nursing.lecturers.add(lec_scoped)
+
+        exam_h.lecturer = lec_scoped
+        exam_h.save()
+        test_h.lecturer = lec_scoped
+        test_h.save()
+
+        # Lecturer queries assessments
+        req_lec_e = self.factory.get('/api/exams/')
+        force_authenticate(req_lec_e, user=lec_scoped)
+        res_lec_e = exam_list_view(req_lec_e)
+        lec_e_ids = [e['id'] for e in res_lec_e.data]
+        self.assertIn(exam_h.id, lec_e_ids)
+        self.assertNotIn(exam_t.id, lec_e_ids)
+
+        req_lec_t = self.factory.get('/api/tests/')
+        force_authenticate(req_lec_t, user=lec_scoped)
+        res_lec_t = test_list_view(req_lec_t)
+        lec_t_ids = [t['id'] for t in res_lec_t.data]
+        self.assertIn(test_h.id, lec_t_ids)
+        self.assertNotIn(test_t.id, lec_t_ids)
+
+        # Reassign lecturer to faculty_tech and course_cs
+        self.unit_nursing.lecturers.remove(lec_scoped)
+        lec_scoped.faculty = self.faculty_tech
+        lec_scoped.save()
+        lec_scoped.assigned_faculties.set([self.faculty_tech])
+        lec_scoped.assigned_courses.set([self.course_cs])
+        self.unit_cs.lecturers.add(lec_scoped)
+        exam_t.lecturer = lec_scoped
+        exam_t.save()
+        test_t.lecturer = lec_scoped
+        test_t.save()
+
+        req_lec_e2 = self.factory.get('/api/exams/')
+        force_authenticate(req_lec_e2, user=lec_scoped)
+        res_lec_e2 = exam_list_view(req_lec_e2)
+        lec_e_ids2 = [e['id'] for e in res_lec_e2.data]
+        self.assertIn(exam_t.id, lec_e_ids2)
+        self.assertNotIn(exam_h.id, lec_e_ids2)
+
+        req_lec_t2 = self.factory.get('/api/tests/')
+        force_authenticate(req_lec_t2, user=lec_scoped)
+        res_lec_t2 = test_list_view(req_lec_t2)
+        lec_t_ids2 = [t['id'] for t in res_lec_t2.data]
+        self.assertIn(test_t.id, lec_t_ids2)
+        self.assertNotIn(test_h.id, lec_t_ids2)
+
+        # --- 3. Lecturer Exam Creation Slot & Course Scoping ---
+        # Timetable slot in Tech (assigned to lec_scoped)
+        tt_tech = ExamTimetable.objects.create(
+            faculty=self.faculty_tech,
+            course=self.course_cs,
+            course_unit=self.unit_cs,
+            lecturer=lec_scoped,
+            exam_date=timezone.now().date(),
+            start_time="09:00:00",
+            end_time="11:00:00",
+            venue="Tech Lab 1"
+        )
+        # Timetable slot in Health (not assigned to lec_scoped)
+        tt_health = ExamTimetable.objects.create(
+            faculty=self.faculty_health,
+            course=self.course_nursing,
+            course_unit=self.unit_nursing,
+            lecturer=self.lecturer,
+            exam_date=timezone.now().date(),
+            start_time="09:00:00",
+            end_time="11:00:00",
+            venue="Nursing Hall"
+        )
+
+        exam_create_view = ExamViewSet.as_view({'post': 'create'})
+
+        # Trying to select unassigned slot in health faculty -> 403 PermissionDenied
+        req_deny_slot = self.factory.post(
+            '/api/exams/',
+            {
+                'title': 'Illegal Exam On Other Slot',
+                'course': self.course_nursing.id,
+                'course_unit': self.unit_nursing.id,
+                'timetable': tt_health.id,
+                'duration_minutes': 60
+            },
+            format='json'
+        )
+        force_authenticate(req_deny_slot, user=lec_scoped)
+        res_deny_slot = exam_create_view(req_deny_slot)
+        self.assertEqual(res_deny_slot.status_code, 403)
+
+        # Trying to set exam for unassigned course -> 403 PermissionDenied
+        req_deny_course = self.factory.post(
+            '/api/exams/',
+            {
+                'title': 'Illegal Exam On Other Course',
+                'course': self.course_nursing.id,
+                'course_unit': self.unit_nursing.id,
+                'timetable': tt_tech.id,
+                'duration_minutes': 60
+            },
+            format='json'
+        )
+        force_authenticate(req_deny_course, user=lec_scoped)
+        res_deny_course = exam_create_view(req_deny_course)
+        self.assertEqual(res_deny_course.status_code, 403)
+
+        # Selecting valid assigned slot and course -> 201 Created
+        req_allow = self.factory.post(
+            '/api/exams/',
+            {
+                'title': 'Legitimate CS Exam',
+                'course': self.course_cs.id,
+                'course_unit': self.unit_cs.id,
+                'timetable': tt_tech.id,
+                'duration_minutes': 120
+            },
+            format='json'
+        )
+        force_authenticate(req_allow, user=lec_scoped)
+        res_allow = exam_create_view(req_allow)
+        self.assertEqual(res_allow.status_code, 201)
+
+        # --- 4. Timetable Stop Time Warning & Auto Duration ---
+        tt_create_view = ExamTimetableViewSet.as_view({'post': 'create'})
+
+        # Stop time behind start time (11:00 to 09:00) -> 400 Bad Request
+        req_tt_invalid = self.factory.post(
+            '/api/exam-timetables/',
+            {
+                'faculty': self.faculty_tech.id,
+                'course': self.course_cs.id,
+                'course_unit': self.unit_cs.id,
+                'title': 'Invalid Stop Time Behind Start',
+                'exam_date': str(timezone.now().date()),
+                'start_time': '11:00:00',
+                'end_time': '09:00:00',
+                'venue': 'Main Hall'
+            },
+            format='json'
+        )
+        force_authenticate(req_tt_invalid, user=self.admin)
+        res_tt_invalid = tt_create_view(req_tt_invalid)
+        self.assertEqual(res_tt_invalid.status_code, 400)
+        self.assertIn('end_time', res_tt_invalid.data)
+
+        # Stop time equal to start time (10:00 to 10:00) -> 400 Bad Request
+        req_tt_equal = self.factory.post(
+            '/api/exam-timetables/',
+            {
+                'faculty': self.faculty_tech.id,
+                'course': self.course_cs.id,
+                'course_unit': self.unit_cs.id,
+                'title': 'Invalid Stop Time Equal Start',
+                'exam_date': str(timezone.now().date()),
+                'start_time': '10:00:00',
+                'end_time': '10:00:00',
+                'venue': 'Main Hall'
+            },
+            format='json'
+        )
+        force_authenticate(req_tt_equal, user=self.admin)
+        res_tt_equal = tt_create_view(req_tt_equal)
+        self.assertEqual(res_tt_equal.status_code, 400)
+        self.assertIn('end_time', res_tt_equal.data)
+
+        # Valid timing (09:00 to 12:00 = 180 minutes) -> 201 Created
+        req_tt_valid = self.factory.post(
+            '/api/exam-timetables/',
+            {
+                'faculty': self.faculty_tech.id,
+                'course': self.course_cs.id,
+                'course_unit': self.unit_cs.id,
+                'title': 'Valid Timetable Slot',
+                'exam_date': str(timezone.now().date()),
+                'start_time': '09:00:00',
+                'end_time': '12:00:00',
+                'venue': 'Main Hall'
+            },
+            format='json'
+        )
+        force_authenticate(req_tt_valid, user=self.admin)
+        res_tt_valid = tt_create_view(req_tt_valid)
+        self.assertEqual(res_tt_valid.status_code, 201)
+        self.assertEqual(res_tt_valid.data['duration_minutes'], 180)
 
 if __name__ == '__main__':
     unittest.main()

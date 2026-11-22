@@ -321,6 +321,54 @@ export default function ExamsPage() {
     venue: 'Main Examination Hall',
     invigilator: ''
   });
+
+  const timetableTiming = useMemo(() => {
+    if (!ttFormData.start_time || !ttFormData.end_time) return null;
+    const sParts = String(ttFormData.start_time).split(':');
+    const eParts = String(ttFormData.end_time).split(':');
+    const sH = parseInt(sParts[0], 10);
+    const sM = parseInt(sParts[1], 10);
+    const eH = parseInt(eParts[0], 10);
+    const eM = parseInt(eParts[1], 10);
+    if (isNaN(sH) || isNaN(sM) || isNaN(eH) || isNaN(eM)) return null;
+    const startMins = sH * 60 + sM;
+    const endMins = eH * 60 + eM;
+    const diffMins = endMins - startMins;
+
+    if (diffMins < 0) {
+      return {
+        status: 'behind',
+        isBehind: true,
+        diffMins,
+        message: `Stop time (${ttFormData.end_time}) is earlier than start time (${ttFormData.start_time}). Exam cannot end before it begins!`
+      };
+    }
+    if (diffMins === 0) {
+      return {
+        status: 'equal',
+        isEqual: true,
+        diffMins: 0,
+        message: 'Stop time cannot be identical to start time. Exam duration must be greater than 0 minutes.'
+      };
+    }
+    const hours = Math.floor(diffMins / 60);
+    const remMinutes = diffMins % 60;
+    let formatted = '';
+    if (hours > 0 && remMinutes > 0) {
+      formatted = `${hours} hr${hours > 1 ? 's' : ''} ${remMinutes} min${remMinutes > 1 ? 's' : ''} (${diffMins} mins total)`;
+    } else if (hours > 0) {
+      formatted = `${hours} hr${hours > 1 ? 's' : ''} (${diffMins} mins total)`;
+    } else {
+      formatted = `${remMinutes} mins total`;
+    }
+    return {
+      status: 'valid',
+      isValid: true,
+      diffMins,
+      formatted,
+      message: `⏱️ Auto-Calculated Duration: ${formatted}`
+    };
+  }, [ttFormData.start_time, ttFormData.end_time]);
   const [selectedTimetableId, setSelectedTimetableId] = useState('');
 
   // Live Assessment Proctoring Monitor State (Exams & Tests)
@@ -475,6 +523,16 @@ export default function ExamsPage() {
     ? examTimetables
     : examTimetables.filter(tt => {
         if (!user) return false;
+        // Verify faculty matches lecturer's assigned faculties if any
+        const slotFacCode = tt.faculty_code || (courses.find(c => c.id === tt.course)?.faculty_code);
+        const slotFacId = tt.faculty || (courses.find(c => c.id === tt.course)?.faculty);
+        const userFacIds = (user?.assigned_faculties || []).concat(user?.faculty ? [user.faculty] : []);
+        const userFacCodes = (user?.assigned_faculty_details || []).map(fd => fd.code).concat(user?.faculty_code ? [user.faculty_code] : []);
+        if (userFacIds.length > 0 || userFacCodes.length > 0) {
+          const matchesFac = userFacIds.some(id => String(id) === String(slotFacId)) || userFacCodes.some(cd => cd === slotFacCode);
+          if (!matchesFac) return false;
+        }
+
         if (tt.lecturer === user.id || tt.invigilator === user.id) return true;
         if ((tt.assigned_lecturers_details || []).some(l => l.id === user.id)) return true;
         if (tt.course_unit) {
@@ -633,16 +691,41 @@ export default function ExamsPage() {
   };
 
   // Filter assigned courses and course units based on user role
+  const scopedFaculties = isLecturer
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        courses.some(c => (c.faculty === f.id || c.faculty_code === f.code) && ((user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code)))
+      )
+    : user?.role === 'student'
+    ? faculties.filter(f =>
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code)
+      )
+    : (isDean || isFacultyAdmin || isFacultySecretary)
+    ? faculties.filter(f =>
+        (user?.assigned_faculties || []).includes(f.id) ||
+        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
+        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
+        (user?.faculty_code && f.code === user.faculty_code) ||
+        (f.secretary === user?.id || (typeof f.secretary === 'object' && f.secretary?.id === user?.id)) ||
+        (f.dean === user?.id || (typeof f.dean === 'object' && f.dean?.id === user?.id))
+      )
+    : faculties;
+
   const assignedCourses = isLecturer
     ? courses.filter(c => {
         const hasDirectAssign = (user?.assigned_courses || []).includes(c.id) || (user?.assigned_course_codes || []).includes(c.code);
         const teachesUnit = courseUnits.some(u => (u.course_code === c.code || u.course === c.id) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
-        if (hasDirectAssign || teachesUnit) return true;
-        const hasAnyAssignedCourseOrUnit = (user?.assigned_courses?.length > 0) || (user?.assigned_course_codes?.length > 0) || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id));
-        if (!hasAnyAssignedCourseOrUnit) {
-          return (user?.assigned_faculties || []).includes(c.faculty) || (user?.faculty && (c.faculty === user.faculty || String(c.faculty) === String(user.faculty)));
+        if (!hasDirectAssign && !teachesUnit) return false;
+        if (scopedFaculties.length > 0) {
+          return scopedFaculties.some(f => f.id === c.faculty || f.code === c.faculty_code);
         }
-        return false;
+        return true;
       })
     : user?.role === 'student'
     ? courses.filter(c => {
@@ -666,9 +749,7 @@ export default function ExamsPage() {
   const studentYear = user?.year_of_study || 1;
   const studentSem = user?.semester || 1;
 
-  const effectiveFacultyFilter = (['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1))
-    ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty)))
-    : selectedFacultyFilter;
+  const effectiveFacultyFilter = selectedFacultyFilter;
 
   const filteredCoursesDropdown = assignedCourses.filter(c => {
     if (effectiveFacultyFilter && effectiveFacultyFilter !== 'All') {
@@ -680,11 +761,19 @@ export default function ExamsPage() {
   });
 
   const assignedCourseUnits = isLecturer
-    ? courseUnits.filter(u =>
-        u.lecturer_details?.some(l => l.id === user.id) ||
-        u.lecturers?.includes(user.id) ||
-        (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course)
-      )
+    ? courseUnits.filter(u => {
+        const teaches = u.lecturer_details?.some(l => l.id === user.id) ||
+          u.lecturers?.includes(user.id) ||
+          (user?.assigned_course_units || []).includes(u.id) ||
+          (assignedCourses || []).some(c => c.code === u.course_code || c.id === u.course);
+        if (!teaches) return false;
+        if (scopedFaculties.length > 0) {
+          const unitFacId = u.faculty_id || (courses.find(c => c.id === u.course)?.faculty);
+          const unitFacCode = u.faculty_code || (courses.find(c => c.id === u.course)?.faculty_code);
+          return scopedFaculties.some(f => f.id === unitFacId || f.code === unitFacCode);
+        }
+        return true;
+      })
     : isAdmin
     ? courseUnits
     : user?.role === 'student'
@@ -728,31 +817,6 @@ export default function ExamsPage() {
     const q = examTxtUnitSearchQuery.toLowerCase().trim();
     return (u.code || '').toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q);
   });
-
-  const scopedFaculties = isLecturer
-    ? faculties.filter(f =>
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code) ||
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code)
-      )
-    : user?.role === 'student'
-    ? faculties.filter(f =>
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code) ||
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (assignedCourses || []).some(c => c.faculty === f.id || c.faculty_code === f.code)
-      )
-    : (isDean || isFacultyAdmin || isFacultySecretary)
-    ? faculties.filter(f =>
-        (user?.assigned_faculties || []).includes(f.id) ||
-        (user?.assigned_faculty_details || []).some(fd => fd.id === f.id || fd.code === f.code) ||
-        (user?.faculty && (f.id === user.faculty || String(f.id) === String(user.faculty))) ||
-        (user?.faculty_code && f.code === user.faculty_code)
-      )
-    : faculties;
 
   // Filtered Exam Submissions Logic
   const filteredExamSubmissions = (isStaff ? allAttempts : attempts).filter((att) => {
@@ -2050,6 +2114,14 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
       setErrorMsg('Faculty, Course, Title, and Exam Date are required.');
       return;
     }
+    if (timetableTiming?.isBehind) {
+      setErrorMsg(`Cannot save timetable slot: Stop time (${ttFormData.end_time}) is earlier than start time (${ttFormData.start_time}). Exam cannot end before it begins.`);
+      return;
+    }
+    if (timetableTiming?.isEqual) {
+      setErrorMsg('Cannot save timetable slot: Stop time cannot be identical to start time. Exam duration must be greater than 0 minutes.');
+      return;
+    }
     setErrorMsg('');
     setSuccessMsg('');
     setSubmitting(true);
@@ -2244,20 +2316,18 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
     }
 
     if (isLecturer) {
-      const assignedIds = user?.assigned_courses || [];
-      const assignedCodes = user?.assigned_course_codes || [];
-      const isAuthor = e.lecturer === user?.id || e.lecturer_name === user?.username;
-      const isAssigned = (assignedIds.length > 0 || assignedCodes.length > 0) && (
-        assignedIds.includes(e.course) ||
-        assignedCodes.includes(e.course_code) ||
-        (e.additional_courses && e.additional_courses.some(id => assignedIds.includes(id))) ||
-        (e.additional_course_details && e.additional_course_details.some(cd => assignedIds.includes(cd.id) || assignedCodes.includes(cd.code))) ||
-        courseUnits.some(u => (u.id === e.course_unit || (e.additional_course_units && e.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)))
-      );
-      if (!isAuthor && !isAssigned) {
-        if (assignedIds.length > 0 || assignedCodes.length > 0 || courseUnits.some(u => u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id))) {
-          return false;
-        }
+      if (scopedFaculties.length > 0 && !scopedFaculties.some(f => f.code === fCode || f.id === e.faculty_id)) {
+        return false;
+      }
+      const isCourseScoped = (assignedCourses || []).some(c => c.id === e.course || c.code === e.course_code || (e.additional_courses && e.additional_courses.includes(c.id))) ||
+        courseUnits.some(u => (u.id === e.course_unit || (e.additional_course_units && e.additional_course_units.includes(u.id))) && (u.lecturer_details?.some(l => l.id === user.id) || u.lecturers?.includes(user.id)));
+      if (!isCourseScoped) {
+        return false;
+      }
+    }
+    if (isFacultyAdmin || isFacultySecretary) {
+      if (scopedFaculties.length > 0 && !scopedFaculties.some(f => f.code === fCode || f.id === e.faculty_id)) {
+        return false;
       }
     }
     if (selectedFacultyFilter !== 'All') {
@@ -2658,23 +2728,19 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
               <div className="flex items-center space-x-1.5">
                 <span className="text-[11px] font-extrabold text-slate-500 uppercase">Faculty:</span>
                 <select
-                  value={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) ? (user?.faculty_code || (typeof user?.faculty === 'object' ? user?.faculty?.code : String(user?.faculty))) : selectedFacultyFilter}
-                  disabled={['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && Boolean(user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1)}
+                  value={selectedFacultyFilter}
                   onChange={(e) => {
                     setSelectedFacultyFilter(e.target.value);
                     setSelectedCourseFilter('All');
                     setSelectedCourseUnitFilter('All');
                   }}
-                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light disabled:opacity-85"
+                  className="bg-slate-50 border border-slate-200 text-slate-800 text-xs font-bold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-1 focus:ring-brand-light"
                 >
                   <option value="All">All Faculties ({activeFacultiesList.length})</option>
                   {activeFacultiesList.map(f => (
                     <option key={f.id} value={f.code}>[{f.code}] {f.name}</option>
                   ))}
                 </select>
-                {['lecturer', 'student', 'faculty_admin', 'dean'].includes(user?.role) && (user?.faculty_code || user?.faculty) && !(user?.assigned_faculties?.length > 1) && (
-                  <span className="text-[10px] text-amber-700 font-bold">🔒 Locked to Faculty</span>
-                )}
               </div>
             )}
 
@@ -5857,21 +5923,59 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                       type="time"
                       value={ttFormData.start_time}
                       onChange={(e) => setTtFormData({ ...ttFormData, start_time: e.target.value })}
-                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      className={`w-full px-2.5 py-2 bg-slate-50 border rounded-xl font-bold ${timetableTiming?.isBehind ? 'border-rose-400 focus:ring-rose-500' : 'border-slate-200'}`}
                       required
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-700 font-bold uppercase mb-1">End Time *</label>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">End Time (Stop Time) *</label>
                     <input
                       type="time"
                       value={ttFormData.end_time}
                       onChange={(e) => setTtFormData({ ...ttFormData, end_time: e.target.value })}
-                      className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+                      className={`w-full px-2.5 py-2 bg-slate-50 border rounded-xl font-bold ${timetableTiming?.isBehind ? 'border-rose-400 focus:ring-rose-500 text-rose-700 bg-rose-50/50' : 'border-slate-200'}`}
                       required
                     />
                   </div>
                 </div>
+
+                {/* Auto-Calculated Duration & Stop Time Warning Alerts */}
+                {timetableTiming && (
+                  <div>
+                    {timetableTiming.isBehind && (
+                      <div className="p-2.5 bg-rose-50 border border-rose-300 rounded-xl text-rose-800 text-xs flex items-center gap-2 animate-fade-in font-bold">
+                        <span className="text-base">⚠️</span>
+                        <div>
+                          <p className="font-extrabold text-rose-900">Warning: Exam stop time is behind start time!</p>
+                          <p className="text-[11px] font-medium text-rose-700">{timetableTiming.message}</p>
+                        </div>
+                      </div>
+                    )}
+                    {timetableTiming.isEqual && (
+                      <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-amber-900 text-xs flex items-center gap-2 animate-fade-in font-bold">
+                        <span className="text-base">⚠️</span>
+                        <div>
+                          <p className="font-extrabold text-amber-950">Warning: Stop time cannot equal start time</p>
+                          <p className="text-[11px] font-medium text-amber-800">{timetableTiming.message}</p>
+                        </div>
+                      </div>
+                    )}
+                    {timetableTiming.isValid && (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-900 text-xs flex items-center justify-between animate-fade-in">
+                        <div className="flex items-center gap-2 font-bold">
+                          <span className="text-sm">⏱️</span>
+                          <span className="text-emerald-950 font-bold">Exam Duration:</span>
+                          <span className="font-extrabold text-emerald-950 font-mono bg-white px-2.5 py-0.5 rounded-lg border border-emerald-200 shadow-2xs">
+                            {timetableTiming.formatted}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-emerald-700 font-bold uppercase tracking-wider bg-emerald-100/70 px-2 py-0.5 rounded">
+                          ✓ Auto-Calculated
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-slate-700 font-bold uppercase mb-1">Examination Hall / Venue *</label>
