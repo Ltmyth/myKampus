@@ -5,6 +5,33 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
+import StudentGraphCanvas from '@/components/StudentGraphCanvas';
+
+export function isQuestionAttempted(qId, allAnswers) {
+  if (!allAnswers) return false;
+  const ans = allAnswers[qId];
+  if (ans === null || ans === undefined) {
+    return Boolean(allAnswers[`${qId}_graph`]);
+  }
+  if (typeof ans === 'string') {
+    return ans.trim().length > 0;
+  }
+  if (typeof ans === 'number') {
+    return true;
+  }
+  if (typeof ans === 'object') {
+    if (ans.text && typeof ans.text === 'string' && ans.text.trim().length > 0) return true;
+    if (ans.graph_image) return true;
+    if (allAnswers[`${qId}_graph`]) return true;
+    if (ans.table_data && Array.isArray(ans.table_data.rows)) {
+      return ans.table_data.rows.some(row =>
+        Array.isArray(row) && row.some(cell => cell !== null && cell !== undefined && String(cell).trim().length > 0)
+      );
+    }
+    return false;
+  }
+  return false;
+}
 
 export default function TestRunnerPage({ params }) {
   const unwrappedParams = use(params);
@@ -65,6 +92,15 @@ export default function TestRunnerPage({ params }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
+
+  // Student Interactive Table / Graph Helper State
+  const [showStudentTablePad, setShowStudentTablePad] = useState(false);
+  const [showGraphCanvas, setShowGraphCanvas] = useState(false);
+  const [studentTableGrid, setStudentTableGrid] = useState({
+    headers: ['Column 1', 'Column 2', 'Column 3'],
+    rows: [['', '', ''], ['', '', '']]
+  });
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   useEffect(() => {
     answersRef.current = answers;
@@ -207,6 +243,14 @@ export default function TestRunnerPage({ params }) {
       } catch (e) { }
       setAnswers(loadedAnswers);
 
+      // Immediately sync merged progress to backend so resumed test session is safely secured
+      if (attemptData?.id && Object.keys(loadedAnswers).length > 0) {
+        api.post(`/test-attempts/${attemptData.id}/save-progress/`, {
+          answers: loadedAnswers,
+          tab_switches: attemptData.tab_switches_count || 0
+        }).catch(() => { });
+      }
+
       // Calculate initial timer value (in seconds) synchronized with server time
       const now = Date.now() + (serverTime?.iso_timestamp ? (new Date(serverTime.iso_timestamp).getTime() - Date.now()) : 0);
       const startedAt = new Date(attemptData.started_at || attemptData.start_time || now).getTime();
@@ -272,9 +316,6 @@ export default function TestRunnerPage({ params }) {
               if (res?.active_warnings && res.active_warnings.length > 0) {
                 const latest = res.active_warnings[0];
                 setProctorWarning(latest);
-                if (latest.action_type === 'terminate') {
-                  handleAutoSubmit(`Proctor Termination: ${latest.message}`, null, 'proctor termination');
-                }
               }
             }).catch(() => { });
           }
@@ -313,9 +354,6 @@ export default function TestRunnerPage({ params }) {
         if (res?.active_warnings && res.active_warnings.length > 0) {
           const latest = res.active_warnings[0];
           setProctorWarning(latest);
-          if (latest.action_type === 'terminate') {
-            handleAutoSubmit(`Proctor Termination: ${latest.message}`, null, 'proctor termination');
-          }
         }
       } catch (err) {
         // silent fail
@@ -561,8 +599,105 @@ export default function TestRunnerPage({ params }) {
   };
 
   const currentQuestion = questions[currentIndex];
-  const answeredCount = Object.keys(answers).length;
-  const totalQuestions = questions.count || questions.length;
+  const rawCurrentAns = currentQuestion ? answers[currentQuestion.id] : null;
+  let currentAnswerText = '';
+  let currentAnswerGraph = null;
+  let currentAnswerTable = null;
+
+  if (typeof rawCurrentAns === 'string') {
+    currentAnswerText = rawCurrentAns;
+  } else if (rawCurrentAns && typeof rawCurrentAns === 'object') {
+    currentAnswerText = rawCurrentAns.text || '';
+    currentAnswerGraph = rawCurrentAns.graph_image || answers[`${currentQuestion?.id}_graph`] || null;
+    currentAnswerTable = rawCurrentAns.table_data || null;
+  }
+  if (!currentAnswerGraph && currentQuestion && answers[`${currentQuestion.id}_graph`]) {
+    currentAnswerGraph = answers[`${currentQuestion.id}_graph`];
+  }
+
+  const handleUpdateText = (newText) => {
+    if (inGracePeriod || !currentQuestion) return;
+    const updated = (currentAnswerGraph || currentAnswerTable) ? {
+      text: newText,
+      graph_image: currentAnswerGraph,
+      table_data: currentAnswerTable
+    } : newText;
+    handleSelectAnswer(currentQuestion.id, updated);
+  };
+
+  const handleSaveGraph = (graphDataUrl) => {
+    if (!currentQuestion) return;
+    const updated = {
+      text: currentAnswerText,
+      graph_image: graphDataUrl,
+      table_data: currentAnswerTable
+    };
+    handleSelectAnswer(currentQuestion.id, updated);
+    setAnswers(prev => ({
+      ...prev,
+      [currentQuestion.id]: updated,
+      [`${currentQuestion.id}_graph`]: graphDataUrl
+    }));
+    setShowGraphCanvas(false);
+  };
+
+  const handleRemoveGraph = () => {
+    if (!currentQuestion) return;
+    const updated = {
+      text: currentAnswerText,
+      graph_image: null,
+      table_data: currentAnswerTable
+    };
+    handleSelectAnswer(currentQuestion.id, updated);
+    setAnswers(prev => {
+      const next = { ...prev };
+      delete next[`${currentQuestion.id}_graph`];
+      next[currentQuestion.id] = updated;
+      return next;
+    });
+  };
+
+  const handleAttachTable = () => {
+    if (!currentQuestion) return;
+    const cleanText = (currentAnswerText || '')
+      .split('\n')
+      .filter(line => !line.trim().startsWith('|'))
+      .join('\n')
+      .trim();
+
+    const updated = {
+      text: cleanText,
+      graph_image: currentAnswerGraph,
+      table_data: {
+        headers: [...studentTableGrid.headers],
+        rows: studentTableGrid.rows.map(r => [...r])
+      }
+    };
+    handleSelectAnswer(currentQuestion.id, updated);
+    setAnswers(prev => ({
+      ...prev,
+      [currentQuestion.id]: updated
+    }));
+    setShowStudentTablePad(false);
+  };
+
+  const handleRemoveTable = () => {
+    if (!currentQuestion) return;
+    const updated = {
+      text: currentAnswerText,
+      graph_image: currentAnswerGraph,
+      table_data: null
+    };
+    handleSelectAnswer(currentQuestion.id, updated);
+    setAnswers(prev => ({
+      ...prev,
+      [currentQuestion.id]: updated
+    }));
+  };
+
+  const answeredCount = questions.filter(q => isQuestionAttempted(q.id, answers)).length;
+  const totalQuestions = questions.length || 0;
+  const unattemptedCount = Math.max(0, totalQuestions - answeredCount);
   const progressPercent = totalQuestions > 0 ? (answeredCount / totalQuestions) * 100 : 0;
 
   return (
@@ -590,21 +725,15 @@ export default function TestRunnerPage({ params }) {
               {proctorWarning.message}
             </div>
 
-            {proctorWarning.action_type === 'terminate' ? (
-              <p className="text-xs font-bold text-red-600">
-                This assessment session has been terminated by the proctor. Your paper is being automatically submitted.
-              </p>
-            ) : (
-              <div className="flex justify-end pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleAcknowledgeProctorWarning(proctorWarning.id)}
-                  className="px-5 py-2.5 bg-brand text-white font-bold text-xs rounded-xl shadow hover:bg-brand/90 transition-all cursor-pointer"
-                >
-                  I Understand & Acknowledge
-                </button>
-              </div>
-            )}
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => handleAcknowledgeProctorWarning(proctorWarning.id)}
+                className="px-5 py-2.5 bg-brand-light text-white font-bold text-xs rounded-xl shadow hover:bg-brand-medium transition-all cursor-pointer"
+              >
+                I Understand & Acknowledge
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -643,8 +772,18 @@ export default function TestRunnerPage({ params }) {
               >
                 {requestingMedia ? 'Verifying Devices...' : '📷 🎙️ Allow Camera & Microphone Access'}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMediaPermissionsGranted(true);
+                  setCameraActive(false);
+                }}
+                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <span>⚠️ Continue to Test with Camera/Mic Off</span>
+              </button>
               <p className="text-[10px] text-slate-400">
-                Your video stream is encrypted and transmitted directly to the institutional proctoring server.
+                You may continue your test. The proctoring system flags the session and will not auto-submit until duration timeout or 3 tab switches.
               </p>
             </div>
           </div>
@@ -660,7 +799,22 @@ export default function TestRunnerPage({ params }) {
             <span className="hidden md:inline text-red-300">| Camera stream and tab switches are monitored in real time</span>
           </div>
           <span className="bg-red-900 px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border border-red-700">
-            {cameraActive ? 'Camera Connected 🟢' : 'Camera Disconnected 🔴'}
+            {cameraActive ? 'Camera Connected 🟢' : 'Camera Off (Flagged) ⚠️'}
+          </span>
+        </div>
+      )}
+
+      {/* Camera Off Warning Banner */}
+      {proctoringSetting.is_proctoring_enabled && !cameraActive && (
+        <div className="bg-amber-50 border-2 border-amber-500 text-amber-950 p-3.5 rounded-2xl flex items-center justify-between text-xs shadow-md animate-fade-in font-medium">
+          <div className="flex items-center space-x-2">
+            <span className="text-xl">⚠️</span>
+            <span>
+              <strong>PROCTORING NOTICE:</strong> Camera / microphone stream is currently inactive or off. Your session is flagged and logged for academic verification. Auto-submission will <strong>NOT</strong> occur until duration timeout or 3 tab switches.
+            </span>
+          </div>
+          <span className="px-2.5 py-1 bg-amber-200 border border-amber-400 text-amber-950 rounded-lg text-[10px] font-black uppercase shrink-0">
+            Attempt Permitted
           </span>
         </div>
       )}
@@ -918,18 +1072,326 @@ export default function TestRunnerPage({ params }) {
                 </div>
               )}
 
-              {/* Short Answer Input */}
+              {/* Short / Written Answer Input with Graph & Table Tools */}
               {currentQuestion.question_type === 'short' && (
-                <div className="pt-2 space-y-2">
-                  <label className="block text-xs font-bold text-slate-700 uppercase">Type your answer below:</label>
-                  <input
-                    type="text"
+                <div className="pt-2 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                    <label className="block text-xs font-bold text-slate-700 uppercase">
+                      Candidate Written Answer &amp; Explanations:
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={inGracePeriod}
+                        onClick={() => setShowGraphCanvas(prev => !prev)}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer ${showGraphCanvas
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
+                          : 'bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border-indigo-300'
+                          }`}
+                      >
+                        📈 {showGraphCanvas ? 'Close Graph Canvas' : (currentAnswerGraph ? 'Edit Plotted Graph' : 'Draw / Plot Graph')}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={inGracePeriod}
+                        onClick={() => {
+                          if (!showStudentTablePad && currentAnswerTable && Array.isArray(currentAnswerTable.headers) && currentAnswerTable.headers.length > 0) {
+                            setStudentTableGrid({
+                              headers: [...currentAnswerTable.headers],
+                              rows: (currentAnswerTable.rows || []).map(r => [...r])
+                            });
+                          }
+                          setShowStudentTablePad(prev => !prev);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border cursor-pointer transition ${showStudentTablePad
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                          : (currentAnswerTable ? 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400 ring-1 ring-amber-400' : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-300')
+                          }`}
+                      >
+                        📊 {showStudentTablePad ? 'Close Table Builder' : (currentAnswerTable ? 'Edit Attached Table' : 'Build & Attach Table')}
+                      </button>
+                    </div>
+
+                    <div className="text-[11px] font-bold text-slate-500 w-full flex items-center justify-between">
+                      <span>{currentAnswerText.trim() ? `${currentAnswerText.trim().split(/\s+/).filter(Boolean).length} words` : 'Empty response'}</span>
+                      <div className="flex items-center gap-1.5">
+                        {currentAnswerGraph && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black border border-emerald-300">
+                            ✓ Graph Attached
+                          </span>
+                        )}
+                        {currentAnswerTable && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-black border border-amber-300">
+                            ✓ Table Attached
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <textarea
+                    rows={4}
                     disabled={inGracePeriod}
-                    value={answers[currentQuestion.id] || ''}
-                    onChange={(e) => handleSelectAnswer(currentQuestion.id, e.target.value)}
-                    placeholder={inGracePeriod ? 'Locked during 3-minute grace period' : 'Enter answer key...'}
-                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-light disabled:opacity-80 disabled:cursor-not-allowed"
+                    value={currentAnswerText}
+                    onChange={(e) => handleUpdateText(e.target.value)}
+                    placeholder={inGracePeriod ? 'Locked during 3-minute grace period' : 'Type your answer, observations or solution steps here...'}
+                    className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-brand-light disabled:opacity-80 disabled:cursor-not-allowed resize-y"
                   />
+
+                  {/* Student Graph Canvas Drawing Tool */}
+                  {showGraphCanvas && (
+                    <StudentGraphCanvas
+                      initialImage={currentAnswerGraph}
+                      onSaveGraph={handleSaveGraph}
+                      onCancel={() => setShowGraphCanvas(false)}
+                      disabled={inGracePeriod}
+                      title={`Draw & Plot Graph for Question #${currentIndex + 1}`}
+                    />
+                  )}
+
+                  {/* Attached Graph Preview Card */}
+                  {!showGraphCanvas && currentAnswerGraph && (
+                    <div className="p-3.5 bg-gradient-to-r from-sky-50 to-blue-50/50 border border-sky-300 rounded-2xl space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <span className="text-lg">📈</span>
+                          <div>
+                            <span className="text-xs font-black text-sky-950 uppercase tracking-wide">
+                              Candidate Attached Graph / Curve
+                            </span>
+                            <span className="text-[10.5px] text-sky-700 block">
+                              This plot will be submitted and evaluated by your lecturer.
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={inGracePeriod}
+                            onClick={() => setShowGraphCanvas(true)}
+                            className="px-2.5 py-1 bg-white hover:bg-sky-100 text-sky-900 border border-sky-300 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                          >
+                            ✏️ Edit Graph
+                          </button>
+                          <button
+                            type="button"
+                            disabled={inGracePeriod}
+                            onClick={handleRemoveGraph}
+                            className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                          >
+                            🗑️ Remove
+                          </button>
+                        </div>
+                      </div>
+                      <div
+                        className="text-center group relative cursor-pointer inline-block"
+                        onClick={() => setLightboxImage({ src: currentAnswerGraph, caption: `Candidate Plotted Graph for Question #${currentIndex + 1}` })}
+                      >
+                        <img
+                          src={currentAnswerGraph}
+                          alt="Candidate Plotted Graph"
+                          className="max-h-56 mx-auto rounded-xl border border-sky-200 bg-white p-1 hover:brightness-95 transition shadow-sm"
+                        />
+                        <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/75 text-white text-[9px] font-bold rounded flex items-center gap-1">
+                          🔍 Click to Enlarge
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Attached Table Preview Card */}
+                  {!showStudentTablePad && currentAnswerTable && Array.isArray(currentAnswerTable.headers) && currentAnswerTable.headers.length > 0 && (
+                    <div className="p-3.5 bg-gradient-to-r from-amber-50 to-orange-50/50 border border-amber-300 rounded-2xl space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center space-x-2">
+                          <span className="text-lg">📊</span>
+                          <div>
+                            <span className="text-xs font-black text-amber-950 uppercase tracking-wide">
+                              Candidate Attached Table / Schedule
+                            </span>
+                            <span className="text-[10.5px] text-amber-700 block">
+                              This structured table has been attached to your answer submission.
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={inGracePeriod}
+                            onClick={() => {
+                              setStudentTableGrid({
+                                headers: [...currentAnswerTable.headers],
+                                rows: (currentAnswerTable.rows || []).map(r => [...r])
+                              });
+                              setShowStudentTablePad(true);
+                            }}
+                            className="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                          >
+                            ✏️ Edit Table
+                          </button>
+                          <button
+                            type="button"
+                            disabled={inGracePeriod}
+                            onClick={handleRemoveTable}
+                            className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[10.5px] font-bold cursor-pointer"
+                          >
+                            🗑️ Remove Table
+                          </button>
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto bg-white rounded-xl border border-amber-200 p-1">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-amber-100/80 border-b border-amber-200">
+                              {currentAnswerTable.headers.map((h, hi) => (
+                                <th key={hi} className="p-2 border-r border-amber-200 font-bold text-amber-950">{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(currentAnswerTable.rows || []).map((row, ri) => (
+                              <tr key={ri} className="border-b border-slate-100 hover:bg-amber-50/30">
+                                {row.map((cell, ci) => (
+                                  <td key={ci} className="p-2 border-r border-slate-100 text-slate-800 font-medium">{cell || '-'}</td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Interactive Student Table Builder Pad */}
+                  {showStudentTablePad && (
+                    <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-2xl space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-amber-950 uppercase">
+                          📊 Interactive Student Schedule / Table Builder
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentTableGrid(prev => ({
+                                headers: [...prev.headers, `Col ${prev.headers.length + 1}`],
+                                rows: prev.rows.map(r => [...r, ''])
+                              }));
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            + Column
+                          </button>
+                          {studentTableGrid.headers.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudentTableGrid(prev => ({
+                                  headers: prev.headers.slice(0, -1),
+                                  rows: prev.rows.map(r => r.slice(0, -1))
+                                }));
+                              }}
+                              className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            >
+                              - Column
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudentTableGrid(prev => ({
+                                ...prev,
+                                rows: [...prev.rows, Array(prev.headers.length).fill('')]
+                              }));
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            + Row
+                          </button>
+                          {studentTableGrid.rows.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudentTableGrid(prev => ({
+                                  ...prev,
+                                  rows: prev.rows.slice(0, -1)
+                                }));
+                              }}
+                              className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 rounded text-[10px] font-bold cursor-pointer"
+                            >
+                              - Row
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleAttachTable}
+                            className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10.5px] font-extrabold shadow-xs cursor-pointer flex items-center gap-1"
+                          >
+                            <span>✓</span>
+                            <span>Attach Table to Answer</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowStudentTablePad(false)}
+                            className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded text-[10px] font-bold cursor-pointer"
+                          >
+                            Close
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto bg-white rounded-xl border border-amber-200">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-amber-100/70 border-b border-amber-200">
+                              {studentTableGrid.headers.map((h, hi) => (
+                                <th key={hi} className="p-1.5 border-r border-amber-200">
+                                  <input
+                                    type="text"
+                                    value={h}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setStudentTableGrid(prev => {
+                                        const nextH = [...prev.headers];
+                                        nextH[hi] = val;
+                                        return { ...prev, headers: nextH };
+                                      });
+                                    }}
+                                    className="w-full p-1 bg-amber-50/50 font-bold text-amber-950 border border-amber-200 rounded text-xs focus:ring-1 focus:ring-amber-500"
+                                  />
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {studentTableGrid.rows.map((row, ri) => (
+                              <tr key={ri} className="border-b border-slate-100">
+                                {row.map((cell, ci) => (
+                                  <td key={ci} className="p-1.5 border-r border-slate-100">
+                                    <input
+                                      type="text"
+                                      value={cell}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setStudentTableGrid(prev => {
+                                          const nextRows = prev.rows.map(r => [...r]);
+                                          nextRows[ri][ci] = val;
+                                          return { ...prev, rows: nextRows };
+                                        });
+                                      }}
+                                      placeholder="Value..."
+                                      className="w-full p-1 bg-slate-50 border border-slate-200 rounded text-xs focus:ring-1 focus:ring-amber-500"
+                                    />
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -969,7 +1431,7 @@ export default function TestRunnerPage({ params }) {
 
           <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
             {questions.map((q, idx) => {
-              const isAnswered = Boolean(answers[q.id]);
+              const isAnswered = isQuestionAttempted(q.id, answers);
               const isCurrent = idx === currentIndex;
               const isFlagged = Boolean(flagged[q.id]);
 
@@ -1004,7 +1466,7 @@ export default function TestRunnerPage({ params }) {
             </div>
             <div className="flex items-center space-x-2">
               <span className="w-3 h-3 rounded bg-slate-100 border border-slate-200"></span>
-              <span>Unanswered ({totalQuestions - answeredCount})</span>
+              <span>Unanswered ({unattemptedCount})</span>
             </div>
           </div>
         </div>
@@ -1020,8 +1482,8 @@ export default function TestRunnerPage({ params }) {
 
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-100 text-xs space-y-1">
               <p>Total Questions: <span className="font-bold">{totalQuestions}</span></p>
-              <p>Answered: <span className="font-bold text-emerald-700">{answeredCount}</span></p>
-              <p>Unanswered: <span className="font-bold text-slate-500">{totalQuestions - answeredCount}</span></p>
+              <p>Answered / Attempted: <span className="font-bold text-emerald-700">{answeredCount}</span></p>
+              <p>Unanswered / Skipped: <span className="font-bold text-slate-500">{unattemptedCount}</span></p>
             </div>
 
             {/* Late Submission Comments */}
@@ -1093,6 +1555,34 @@ export default function TestRunnerPage({ params }) {
               >
                 I Understand & Acknowledge — Proceed to Test
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Image Lightbox Modal */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="relative max-w-4xl max-h-[90vh] bg-white rounded-2xl p-4 shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200">
+              <span className="text-xs font-bold text-slate-800">{lightboxImage.caption || 'Enlarged Image'}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                className="px-2.5 py-1 text-xs font-bold bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-700 cursor-pointer"
+              >
+                ✕ Close
+              </button>
+            </div>
+            <div className="pt-2 flex items-center justify-center">
+              <img
+                src={lightboxImage.src}
+                alt="Enlarged"
+                className="max-h-[75vh] w-auto object-contain rounded-lg"
+              />
             </div>
           </div>
         </div>

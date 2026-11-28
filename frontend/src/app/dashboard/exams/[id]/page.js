@@ -12,6 +12,32 @@ import QuestionTableViewer from '@/components/QuestionTableViewer';
 import StudentGraphCanvas from '@/components/StudentGraphCanvas';
 import StudentCalculationPad from '@/components/StudentCalculationPad';
 
+export function isQuestionAttempted(qId, allAnswers) {
+  if (!allAnswers) return false;
+  const ans = allAnswers[qId];
+  if (ans === null || ans === undefined) {
+    return Boolean(allAnswers[`${qId}_graph`]);
+  }
+  if (typeof ans === 'string') {
+    return ans.trim().length > 0;
+  }
+  if (typeof ans === 'number') {
+    return true;
+  }
+  if (typeof ans === 'object') {
+    if (ans.text && typeof ans.text === 'string' && ans.text.trim().length > 0) return true;
+    if (ans.graph_image) return true;
+    if (allAnswers[`${qId}_graph`]) return true;
+    if (ans.table_data && Array.isArray(ans.table_data.rows)) {
+      return ans.table_data.rows.some(row =>
+        Array.isArray(row) && row.some(cell => cell !== null && cell !== undefined && String(cell).trim().length > 0)
+      );
+    }
+    return false;
+  }
+  return false;
+}
+
 export default function TakeExamPage() {
   const { id: examId } = useParams();
   const { user } = useAuth();
@@ -237,9 +263,6 @@ export default function TakeExamPage() {
               if (res?.active_warnings && res.active_warnings.length > 0) {
                 const latest = res.active_warnings[0];
                 setProctorWarning(latest);
-                if (latest.action_type === 'terminate') {
-                  autoSubmitExam(attemptRef.current?.id, null, tabSwitchesRef.current, `Proctor Termination: ${latest.message}`, 'proctor termination');
-                }
               }
             }).catch(() => { });
           }
@@ -277,9 +300,6 @@ export default function TakeExamPage() {
         if (res?.active_warnings && res.active_warnings.length > 0) {
           const latest = res.active_warnings[0];
           setProctorWarning(latest);
-          if (latest.action_type === 'terminate') {
-            autoSubmitExam(attemptRef.current?.id, null, tabSwitchesRef.current, `Proctor Termination: ${latest.message}`, 'proctor termination');
-          }
         }
       } catch (err) {
         // silent
@@ -384,6 +404,14 @@ export default function TakeExamPage() {
         }
       } catch (_) { }
       setAnswers(loadedAnswers);
+
+      // Immediately sync merged progress to backend so resumed session is immediately secure
+      if (attemptData?.id && Object.keys(loadedAnswers).length > 0) {
+        api.post(`/attempts/${attemptData.id}/save-progress/`, {
+          answers: loadedAnswers,
+          tab_switches: attemptData.tab_switches_count || 0
+        }).catch(() => { });
+      }
 
       // Check for late start (> 1/3 of set duration)
       if (examData.scheduled_start) {
@@ -619,6 +647,8 @@ export default function TakeExamPage() {
 
   const currentQ = questions[currentIdx];
   const isLast = currentIdx === questions.length - 1;
+  const attemptedCount = questions.filter(q => isQuestionAttempted(q.id, answers)).length;
+  const unattemptedCount = Math.max(0, questions.length - attemptedCount);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto animate-fade-in relative">
@@ -657,8 +687,18 @@ export default function TakeExamPage() {
               >
                 {requestingMedia ? 'Verifying Devices...' : '📷 🎙️ Allow Camera & Microphone Access'}
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMediaPermissionsGranted(true);
+                  setCameraActive(false);
+                }}
+                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                <span>⚠️ Continue to Examination with Camera/Mic Off</span>
+              </button>
               <p className="text-[10px] text-slate-400">
-                Your video stream is encrypted and transmitted directly to the institutional proctoring server.
+                You may continue your assessment. The proctoring system flags the session and will not auto-submit until duration timeout or 3 tab switches.
               </p>
             </div>
           </div>
@@ -674,7 +714,22 @@ export default function TakeExamPage() {
             <span className="hidden md:inline text-red-300">| Final Examination stream monitored by Academic Registrar & System Admin</span>
           </div>
           <span className="bg-red-900 px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border border-red-700">
-            {cameraActive ? 'Camera Connected 🟢' : 'Anti-Cheat ON'}
+            {cameraActive ? 'Camera Connected 🟢' : 'Camera Off (Flagged) ⚠️'}
+          </span>
+        </div>
+      )}
+
+      {/* Camera Off Warning Banner */}
+      {proctoringSetting.is_proctoring_enabled && !cameraActive && (
+        <div className="bg-amber-50 border-2 border-amber-500 text-amber-950 p-3.5 rounded-2xl flex items-center justify-between text-xs shadow-md animate-fade-in font-medium">
+          <div className="flex items-center space-x-2">
+            <span className="text-xl">⚠️</span>
+            <span>
+              <strong>PROCTORING NOTICE:</strong> Camera / microphone stream is currently inactive or off. Your session is flagged and logged for academic verification. Auto-submission will <strong>NOT</strong> occur until duration timeout or 3 tab switches.
+            </span>
+          </div>
+          <span className="px-2.5 py-1 bg-amber-200 border border-amber-400 text-amber-950 rounded-lg text-[10px] font-black uppercase shrink-0">
+            Attempt Permitted
           </span>
         </div>
       )}
@@ -783,21 +838,15 @@ export default function TakeExamPage() {
               {proctorWarning.message}
             </div>
 
-            {proctorWarning.action_type === 'terminate' ? (
-              <p className="text-xs font-bold text-red-600">
-                This examination session has been terminated by the proctor. Your paper is being automatically submitted.
-              </p>
-            ) : (
-              <div className="flex justify-end pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleAcknowledgeProctorWarning(proctorWarning.id)}
-                  className="px-5 py-2.5 bg-brand text-white font-bold text-xs rounded-xl shadow hover:bg-brand/90 transition-all cursor-pointer"
-                >
-                  I Understand & Acknowledge
-                </button>
-              </div>
-            )}
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => handleAcknowledgeProctorWarning(proctorWarning.id)}
+                className="px-5 py-2.5 bg-brand-light text-white font-bold text-xs rounded-xl shadow hover:bg-brand-medium transition-all cursor-pointer"
+              >
+                I Understand & Acknowledge
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1102,14 +1151,15 @@ export default function TakeExamPage() {
                 };
 
                 const handleAttachTable = () => {
-                  const headerLine = `| ${studentTableGrid.headers.join(' | ')} |`;
-                  const sepLine = `| ${studentTableGrid.headers.map(() => '---').join(' | ')} |`;
-                  const rowLines = studentTableGrid.rows.map(r => `| ${r.map(c => c || ' ').join(' | ')} |`).join('\n');
-                  const formattedTable = `\n${headerLine}\n${sepLine}\n${rowLines}\n`;
-                  const updatedText = currentAnswerText ? `${currentAnswerText}\n${formattedTable}` : formattedTable;
+                  // Keep candidate written answer clean without markdown pipe lines in the text field
+                  const cleanText = (currentAnswerText || '')
+                    .split('\n')
+                    .filter(line => !line.trim().startsWith('|'))
+                    .join('\n')
+                    .trim();
 
                   const updated = {
-                    text: updatedText,
+                    text: cleanText,
                     graph_image: currentAnswerGraph,
                     table_data: {
                       headers: [...studentTableGrid.headers],
@@ -1620,7 +1670,7 @@ export default function TakeExamPage() {
                     <div className="grid grid-cols-4 gap-2">
                       {secItems.map(({ q, idx }) => {
                         const isCurrent = idx === currentIdx;
-                        const isAnswered = !!answers[q.id];
+                        const isAnswered = isQuestionAttempted(q.id, answers);
                         return (
                           <button
                             key={q.id}
@@ -1640,8 +1690,8 @@ export default function TakeExamPage() {
 
             {/* Quick stats details */}
             <div className="pt-2 border-t border-slate-100 flex justify-between text-[11px] font-medium text-slate-500">
-              <span>Answered: <strong className="text-slate-700">{Object.keys(answers).length}</strong></span>
-              <span>Remaining: <strong className="text-slate-700">{questions.length - Object.keys(answers).length}</strong></span>
+              <span>Answered: <strong className="text-slate-700">{attemptedCount}</strong></span>
+              <span>Unattempted: <strong className="text-slate-700">{unattemptedCount}</strong></span>
             </div>
 
             <button
@@ -1685,19 +1735,19 @@ export default function TakeExamPage() {
                 <span className="text-slate-800 font-bold">{questions.length}</span>
               </div>
               <div className="flex justify-between">
-                <span>Answered:</span>
-                <span className="text-brand-medium font-bold">{Object.keys(answers).length}</span>
+                <span>Attempted:</span>
+                <span className="text-brand-medium font-bold">{attemptedCount}</span>
               </div>
               <div className="flex justify-between">
-                <span>Unanswered / Skipped:</span>
-                <span className={questions.length - Object.keys(answers).length > 0 ? 'text-red-650 font-bold' : 'text-slate-850 font-bold'}>
-                  {questions.length - Object.keys(answers).length}
+                <span>Unattempted / Skipped:</span>
+                <span className={unattemptedCount > 0 ? 'text-red-650 font-bold' : 'text-slate-850 font-bold'}>
+                  {unattemptedCount}
                 </span>
               </div>
 
-              {questions.length - Object.keys(answers).length > 0 && (
+              {unattemptedCount > 0 && (
                 <div className="mt-3 p-3 bg-red-50 border-l-4 border-red-500 rounded text-red-700 text-[11px] font-semibold leading-relaxed">
-                  ⚠️ Caution: You have left {questions.length - Object.keys(answers).length} question(s) unanswered. Submit anyway?
+                  ⚠️ Caution: You have left {unattemptedCount} question(s) unattempted. Submit anyway?
                 </div>
               )}
             </div>

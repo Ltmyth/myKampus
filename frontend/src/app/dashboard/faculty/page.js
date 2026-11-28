@@ -7,7 +7,7 @@ import ConfirmationModal from '@/components/ConfirmationModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 
 export default function FacultyManagementPage() {
-  const { user } = useAuth();
+  const { user, refreshUserProfile } = useAuth();
   const [faculties, setFaculties] = useState([]);
   const [courses, setCourses] = useState([]);
   const [courseUnits, setCourseUnits] = useState([]);
@@ -260,7 +260,7 @@ export default function FacultyManagementPage() {
   const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
   const isAdmin = (user?.role === 'admin' || user?.role === 'platform_coordinator') && !isExecutiveReadOnly;
   const isSecretaryOrStaff = ['faculty_admin', 'admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
-  const canManageExamTimetable = ['faculty_admin', 'registrar', 'admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
+  const canManageExamTimetable = ['registrar', 'admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
   const isStudent = user?.role === 'student';
   const isLecturer = user?.role === 'lecturer';
   const canAssignLecturer = ['admin', 'faculty_admin', 'platform_coordinator'].includes(user?.role) && !isExecutiveReadOnly;
@@ -329,6 +329,10 @@ export default function FacultyManagementPage() {
         semester: parseInt(targetSemester || 1)
       });
       setSuccessMsg(res.detail || 'Student assigned to faculty, year of study, semester, and courses successfully!');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('ciu:user-profile-refresh'));
+      }
+      refreshUserProfile?.();
       setShowSingleAllocModal(false);
       setSelectedStudentId('');
       setTargetCourseIds([]);
@@ -650,6 +654,10 @@ export default function FacultyManagementPage() {
         dean_id: deanId ? parseInt(deanId) : null
       });
       setSuccessMsg(res.detail || 'Dean assignment updated.');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('ciu:user-profile-refresh'));
+      }
+      refreshUserProfile?.();
       loadFacultyData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to update Dean assignment.');
@@ -664,6 +672,10 @@ export default function FacultyManagementPage() {
         secretary_id: secretaryId ? parseInt(secretaryId) : null
       });
       setSuccessMsg(res.detail || 'Faculty Secretary assignment updated.');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('ciu:user-profile-refresh'));
+      }
+      refreshUserProfile?.();
       loadFacultyData();
     } catch (err) {
       setErrorMsg(err.message || 'Failed to update Faculty Secretary assignment.');
@@ -4525,164 +4537,192 @@ export default function FacultyManagementPage() {
       {/* MODAL: CREATE CLASS TIMETABLE */}
       {showTimetableModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl border border-slate-100">
+          <div className="bg-white rounded-3xl max-w-4xl w-full p-6 space-y-4 shadow-2xl border border-slate-100">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-850">Publish Class Timetable Slot</h3>
-              <button onClick={() => setShowTimetableModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+              <div className="flex items-center space-x-2.5">
+                <span className="text-2xl p-2 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600">
+                  🗓️
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-850">Publish Class Timetable Slot</h3>
+                  <p className="text-slate-500 text-xs">Schedule academic lectures, practical labs, and tutorials for courses.</p>
+                </div>
+              </div>
+              <button onClick={() => setShowTimetableModal(false)} className="text-slate-400 hover:text-slate-600 font-bold p-1 cursor-pointer">✕</button>
             </div>
 
             <form onSubmit={handleCreateTimetable} className="space-y-4 text-xs">
-              
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Faculty</label>
-                <select
-                  value={ttFormData.faculty}
-                  onChange={(e) => setTtFormData({ ...ttFormData, faculty: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  required
-                >
-                  <option value="">Select Faculty...</option>
-                  {faculties.map(f => (
-                    <option key={f.id} value={f.id}>{f.code} - {f.name}</option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                
+                {/* Left Column: Curriculum & Lecturer Allocation */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
+                  <div className="flex items-center space-x-2 border-b border-slate-200/60 pb-2">
+                    <span className="text-sm">📚</span>
+                    <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">Curriculum &amp; Staff Allocation</h4>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Faculty *</label>
+                    <select
+                      value={ttFormData.faculty}
+                      onChange={(e) => setTtFormData({ ...ttFormData, faculty: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                      required
+                    >
+                      <option value="">Select Faculty...</option>
+                      {faculties.map(f => (
+                        <option key={f.id} value={f.id}>{f.code} - {f.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Course Program *</label>
+                    <select
+                      value={ttFormData.course}
+                      onChange={(e) => setTtFormData({ ...ttFormData, course: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                      required
+                    >
+                      <option value="">Select Course...</option>
+                      {courses.map(c => (
+                        <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Course Unit (Optional)</label>
+                    <select
+                      value={ttFormData.course_unit}
+                      onChange={(e) => setTtFormData({ ...ttFormData, course_unit: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                    >
+                      <option value="">Select Unit...</option>
+                      {courseUnits.map(u => (
+                        <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Assigned Lecturer *</label>
+                    <select
+                      value={ttFormData.lecturer}
+                      onChange={(e) => setTtFormData({ ...ttFormData, lecturer: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                      required
+                    >
+                      <option value="">Select Lecturer...</option>
+                      {lecturers.map(l => (
+                        <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Right Column: Schedule, Timing & Venue */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
+                  <div className="flex items-center space-x-2 border-b border-slate-200/60 pb-2">
+                    <span className="text-sm">⏰</span>
+                    <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">Timing, Venue &amp; Session Type</h4>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Date</label>
+                      <input
+                        type="date"
+                        value={ttFormData.class_date}
+                        onChange={(e) => setTtFormData({ ...ttFormData, class_date: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Day of Week</label>
+                      <select
+                        value={ttFormData.day_of_week}
+                        onChange={(e) => setTtFormData({ ...ttFormData, day_of_week: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold"
+                      >
+                        {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(d => (
+                          <option key={d} value={d}>{d}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Start Time *</label>
+                      <input
+                        type="time"
+                        value={ttFormData.start_time}
+                        onChange={(e) => setTtFormData({ ...ttFormData, start_time: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">End Time *</label>
+                      <input
+                        type="time"
+                        value={ttFormData.end_time}
+                        onChange={(e) => setTtFormData({ ...ttFormData, end_time: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Room / Venue *</label>
+                      <input
+                        type="text"
+                        value={ttFormData.room}
+                        onChange={(e) => setTtFormData({ ...ttFormData, room: e.target.value })}
+                        placeholder="e.g. Hall A, Lab 2"
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl"
+                        required
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Class Type</label>
+                      <select
+                        value={ttFormData.class_type}
+                        onChange={(e) => setTtFormData({ ...ttFormData, class_type: e.target.value })}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-bold"
+                      >
+                        <option value="lecture">Lecture</option>
+                        <option value="tutorial">Tutorial</option>
+                        <option value="lab">Practical Lab</option>
+                        <option value="workshop">Workshop</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Course Program</label>
-                  <select
-                    value={ttFormData.course}
-                    onChange={(e) => setTtFormData({ ...ttFormData, course: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  >
-                    <option value="">Select Course...</option>
-                    {courses.map(c => (
-                      <option key={c.id} value={c.id}>{c.code} - {c.name}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Course Unit (Optional)</label>
-                  <select
-                    value={ttFormData.course_unit}
-                    onChange={(e) => setTtFormData({ ...ttFormData, course_unit: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  >
-                    <option value="">Select Unit...</option>
-                    {courseUnits.map(u => (
-                      <option key={u.id} value={u.id}>{u.code} - {u.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Assigned Lecturer</label>
-                <select
-                  value={ttFormData.lecturer}
-                  onChange={(e) => setTtFormData({ ...ttFormData, lecturer: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  required
-                >
-                  <option value="">Select Lecturer...</option>
-                  {lecturers.map(l => (
-                    <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Date</label>
-                  <input
-                    type="date"
-                    value={ttFormData.class_date}
-                    onChange={(e) => setTtFormData({ ...ttFormData, class_date: e.target.value })}
-                    className="w-full px-2 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Day</label>
-                  <select
-                    value={ttFormData.day_of_week}
-                    onChange={(e) => setTtFormData({ ...ttFormData, day_of_week: e.target.value })}
-                    className="w-full px-2 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  >
-                    {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map(d => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Start Time</label>
-                  <input
-                    type="time"
-                    value={ttFormData.start_time}
-                    onChange={(e) => setTtFormData({ ...ttFormData, start_time: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">End Time</label>
-                  <input
-                    type="time"
-                    value={ttFormData.end_time}
-                    onChange={(e) => setTtFormData({ ...ttFormData, end_time: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Room / Venue</label>
-                  <input
-                    type="text"
-                    value={ttFormData.room}
-                    onChange={(e) => setTtFormData({ ...ttFormData, room: e.target.value })}
-                    placeholder="e.g. Hall A, Lab 2"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Class Type</label>
-                  <select
-                    value={ttFormData.class_type}
-                    onChange={(e) => setTtFormData({ ...ttFormData, class_type: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  >
-                    <option value="lecture">Lecture</option>
-                    <option value="tutorial">Tutorial</option>
-                    <option value="lab">Practical Lab</option>
-                    <option value="workshop">Workshop</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end space-x-3 pt-3">
+              {/* Symmetrical Action Buttons */}
+              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowTimetableModal(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200"
+                  className="py-2.5 px-4 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition-all text-center cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 bg-brand-light hover:bg-brand-medium text-white font-bold rounded-xl shadow-md"
+                  className="py-2.5 px-4 bg-brand-light hover:bg-brand-medium text-white font-bold rounded-xl shadow-md transition-all text-center cursor-pointer"
                 >
-                  {submitting ? 'Publishing...' : 'Publish Timetable Slot'}
+                  {submitting ? 'Publishing Slot...' : 'Publish Timetable Slot'}
                 </button>
               </div>
 
@@ -4694,291 +4734,319 @@ export default function FacultyManagementPage() {
       {/* MODAL: CREATE / EDIT EXAM TIMETABLE SLOT */}
       {showExamTimetableModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+          <div className="bg-white rounded-3xl max-w-5xl w-full p-5 sm:p-6 space-y-3.5 shadow-2xl border border-slate-100">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-2.5">
               <div>
                 <h3 className="text-base font-extrabold text-slate-850">
                   {editingExamTimetable ? 'Edit Exam Timetable Slot' : 'Create Faculty Exam Timetable Slot'}
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p className="text-[11px] text-slate-500 font-medium">
                   Assigned lecturers for the selected course unit are automatically populated and indicated.
                 </p>
               </div>
-              <button onClick={() => setShowExamTimetableModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+              <button
+                type="button"
+                onClick={() => setShowExamTimetableModal(false)}
+                className="text-slate-400 hover:text-slate-600 font-extrabold text-lg p-1 cursor-pointer"
+              >
+                ✕
+              </button>
             </div>
 
-            <form onSubmit={handleSaveExamTimetable} className="space-y-3.5 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Faculty *</label>
-                  <select
-                    value={examTtFormData.faculty}
-                    disabled={user?.role === 'faculty_admin' && Boolean(user?.faculty)}
-                    onChange={(e) => {
-                      const facId = e.target.value;
-                      const firstCourse = courses.find(c => String(c.faculty) === String(facId));
-                      const firstUnit = firstCourse ? courseUnits.find(u => String(u.course) === String(firstCourse.id)) : null;
-                      const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
-                      setExamTtFormData(prev => ({
-                        ...prev,
-                        faculty: facId,
-                        course: firstCourse?.id || '',
-                        course_unit: firstUnit?.id || '',
-                        lecturer: autoLec,
-                        year_of_study: firstUnit?.year_of_study || 1,
-                        semester: firstUnit?.semester || 1,
-                        title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : prev.title
-                      }));
-                    }}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
-                    required
-                  >
-                    <option value="">Select Faculty...</option>
-                    {faculties.map(f => (
-                      <option key={f.id} value={f.id}>[{f.code}] {f.name}</option>
-                    ))}
-                  </select>
-                </div>
+            <form onSubmit={handleSaveExamTimetable} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                
+                {/* LEFT COLUMN: Academic & Unit Allocation */}
+                <div className="space-y-2.5 bg-slate-50/60 p-3.5 rounded-2xl border border-slate-200/80">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-950 block border-b border-slate-200/60 pb-1">
+                    🏛️ 1. Curriculum &amp; Teaching Staff
+                  </span>
 
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Course Program *</label>
-                  <select
-                    value={examTtFormData.course}
-                    onChange={(e) => {
-                      const cid = e.target.value;
-                      const cObj = courses.find(c => String(c.id) === String(cid));
-                      const firstUnit = courseUnits.find(u => String(u.course) === String(cid));
-                      const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
-                      setExamTtFormData(prev => ({
-                        ...prev,
-                        faculty: cObj?.faculty || prev.faculty,
-                        course: cid,
-                        course_unit: firstUnit?.id || '',
-                        lecturer: autoLec,
-                        year_of_study: firstUnit?.year_of_study || prev.year_of_study,
-                        semester: firstUnit?.semester || prev.semester,
-                        title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : (cObj ? `End of Semester Exam - ${cObj.name}` : prev.title)
-                      }));
-                    }}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
-                    required
-                  >
-                    <option value="">Select Course...</option>
-                    {courses
-                      .filter(c => !examTtFormData.faculty || String(c.faculty) === String(examTtFormData.faculty))
-                      .map(c => (
-                        <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
-                      ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Course Unit *</label>
-                <select
-                  value={examTtFormData.course_unit}
-                  onChange={(e) => {
-                    const uid = e.target.value;
-                    const uObj = courseUnits.find(u => String(u.id) === String(uid));
-                    const autoLec = uObj?.lecturer_details?.[0]?.id || uObj?.lecturers?.[0] || '';
-                    setExamTtFormData(prev => ({
-                      ...prev,
-                      course_unit: uid,
-                      course: uObj?.course || prev.course,
-                      lecturer: autoLec || prev.lecturer,
-                      year_of_study: uObj?.year_of_study || prev.year_of_study,
-                      semester: uObj?.semester || prev.semester,
-                      title: uObj ? `End of Semester Exam - ${uObj.name}` : prev.title
-                    }));
-                  }}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800"
-                >
-                  <option value="">-- Select Course Unit --</option>
-                  {courseUnits
-                    .filter(u => !examTtFormData.course || String(u.course) === String(examTtFormData.course))
-                    .map(u => (
-                      <option key={u.id} value={u.id}>
-                        [{u.code}] {u.name} (Year {u.year_of_study || 1}, Sem {u.semester || 1})
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              {/* Automatically Populated Assigned Lecturer(s) Box */}
-              {(() => {
-                const selectedUnitObj = courseUnits.find(u => String(u.id) === String(examTtFormData.course_unit));
-                const unitLecs = selectedUnitObj?.lecturer_details || [];
-                return (
-                  <div className="p-3 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-extrabold text-indigo-950 uppercase">
-                        👨‍🏫 Assigned Lecturer(s) (Auto-Populated from Course Unit)
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
-                        {unitLecs.length > 0 ? `${unitLecs.length} Assigned` : 'Select / Override Below'}
-                      </span>
-                    </div>
-                    {unitLecs.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {unitLecs.map(l => (
-                          <span
-                            key={l.id}
-                            onClick={() => setExamTtFormData(prev => ({ ...prev, lecturer: l.id }))}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border transition-all ${
-                              String(examTtFormData.lecturer) === String(l.id)
-                                ? 'bg-indigo-600 text-white border-indigo-700 shadow-xs'
-                                : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100'
-                            }`}
-                          >
-                            ✓ {l.first_name || l.username} {l.last_name || ''} (@{l.username})
-                          </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Faculty *</label>
+                      <select
+                        value={examTtFormData.faculty}
+                        disabled={user?.role === 'faculty_admin' && Boolean(user?.faculty)}
+                        onChange={(e) => {
+                          const facId = e.target.value;
+                          const firstCourse = courses.find(c => String(c.faculty) === String(facId));
+                          const firstUnit = firstCourse ? courseUnits.find(u => String(u.course) === String(firstCourse.id)) : null;
+                          const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
+                          setExamTtFormData(prev => ({
+                            ...prev,
+                            faculty: facId,
+                            course: firstCourse?.id || '',
+                            course_unit: firstUnit?.id || '',
+                            lecturer: autoLec,
+                            year_of_study: firstUnit?.year_of_study || 1,
+                            semester: firstUnit?.semester || 1,
+                            title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : prev.title
+                          }));
+                        }}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-slate-800 text-xs"
+                        required
+                      >
+                        <option value="">Select Faculty...</option>
+                        {faculties.map(f => (
+                          <option key={f.id} value={f.id}>[{f.code}] {f.name}</option>
                         ))}
-                      </div>
-                    ) : (
-                      <p className="text-[11px] text-indigo-700 italic">
-                        No lecturer pre-assigned on this unit yet. You can select the timetabled lecturer below:
-                      </p>
-                    )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Course Program *</label>
+                      <select
+                        value={examTtFormData.course}
+                        onChange={(e) => {
+                          const cid = e.target.value;
+                          const cObj = courses.find(c => String(c.id) === String(cid));
+                          const firstUnit = courseUnits.find(u => String(u.course) === String(cid));
+                          const autoLec = firstUnit?.lecturer_details?.[0]?.id || firstUnit?.lecturers?.[0] || '';
+                          setExamTtFormData(prev => ({
+                            ...prev,
+                            faculty: cObj?.faculty || prev.faculty,
+                            course: cid,
+                            course_unit: firstUnit?.id || '',
+                            lecturer: autoLec,
+                            year_of_study: firstUnit?.year_of_study || prev.year_of_study,
+                            semester: firstUnit?.semester || prev.semester,
+                            title: firstUnit ? `End of Semester Exam - ${firstUnit.name}` : (cObj ? `End of Semester Exam - ${cObj.name}` : prev.title)
+                          }));
+                        }}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-slate-800 text-xs"
+                        required
+                      >
+                        <option value="">Select Course...</option>
+                        {courses
+                          .filter(c => !examTtFormData.faculty || String(c.faculty) === String(examTtFormData.faculty))
+                          .map(c => (
+                            <option key={c.id} value={c.id}>[{c.code}] {c.name}</option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Course Unit *</label>
                     <select
-                      value={examTtFormData.lecturer}
-                      onChange={(e) => setExamTtFormData({ ...examTtFormData, lecturer: e.target.value })}
-                      className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl font-bold text-slate-800 text-xs"
+                      value={examTtFormData.course_unit}
+                      onChange={(e) => {
+                        const uid = e.target.value;
+                        const uObj = courseUnits.find(u => String(u.id) === String(uid));
+                        const autoLec = uObj?.lecturer_details?.[0]?.id || uObj?.lecturers?.[0] || '';
+                        setExamTtFormData(prev => ({
+                          ...prev,
+                          course_unit: uid,
+                          course: uObj?.course || prev.course,
+                          lecturer: autoLec || prev.lecturer,
+                          year_of_study: uObj?.year_of_study || prev.year_of_study,
+                          semester: uObj?.semester || prev.semester,
+                          title: uObj ? `End of Semester Exam - ${uObj.name}` : prev.title
+                        }));
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-slate-800 text-xs"
                     >
-                      <option value="">-- Auto-Assign from Course Unit / Select Lecturer --</option>
-                      {lecturers.map(l => (
-                        <option key={l.id} value={l.id}>
-                          {l.first_name || l.username} {l.last_name || ''} (@{l.username})
-                        </option>
-                      ))}
+                      <option value="">-- Select Course Unit --</option>
+                      {courseUnits
+                        .filter(u => !examTtFormData.course || String(u.course) === String(examTtFormData.course))
+                        .map(u => (
+                          <option key={u.id} value={u.id}>
+                            [{u.code}] {u.name} (Year {u.year_of_study || 1}, Sem {u.semester || 1})
+                          </option>
+                        ))}
                     </select>
                   </div>
-                );
-              })()}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
-                  <input
-                    type="text"
-                    value={examTtFormData.academic_year}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, academic_year: e.target.value })}
-                    placeholder="2026/2027"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                    required
-                  />
+                  {/* Automatically Populated Assigned Lecturer(s) Box */}
+                  {(() => {
+                    const selectedUnitObj = courseUnits.find(u => String(u.id) === String(examTtFormData.course_unit));
+                    const unitLecs = selectedUnitObj?.lecturer_details || [];
+                    return (
+                      <div className="p-2.5 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-extrabold text-indigo-950 uppercase flex items-center gap-1">
+                            <span>👨‍🏫</span>
+                            <span>Assigned Lecturer (Auto-Populated)</span>
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[9px] font-bold">
+                            {unitLecs.length > 0 ? `${unitLecs.length} Assigned` : 'Select Below'}
+                          </span>
+                        </div>
+                        {unitLecs.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {unitLecs.map(l => (
+                              <span
+                                key={l.id}
+                                onClick={() => setExamTtFormData(prev => ({ ...prev, lecturer: l.id }))}
+                                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold cursor-pointer border transition-all ${
+                                  String(examTtFormData.lecturer) === String(l.id)
+                                    ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                                    : 'bg-white text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                                }`}
+                              >
+                                ✓ {l.first_name || l.username} {l.last_name || ''}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-indigo-700 italic">
+                            Select a course unit above to auto-populate the assigned lecturer.
+                          </p>
+                        )}
+                        <select
+                          value={examTtFormData.lecturer}
+                          onChange={(e) => setExamTtFormData({ ...examTtFormData, lecturer: e.target.value })}
+                          className="w-full px-2 py-1 bg-white border border-indigo-200 rounded-lg font-bold text-slate-800 text-[11px]"
+                        >
+                          <option value="">-- Auto-Assign / Select Lecturer --</option>
+                          {lecturers.map(l => (
+                            <option key={l.id} value={l.id}>
+                              {l.first_name || l.username} {l.last_name || ''} (@{l.username})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })()}
+
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
-                  <select
-                    value={examTtFormData.year_of_study}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, year_of_study: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                  >
-                    <option value={1}>Year 1</option>
-                    <option value={2}>Year 2</option>
-                    <option value={3}>Year 3</option>
-                    <option value={4}>Year 4</option>
-                  </select>
+
+                {/* RIGHT COLUMN: Timings, Date, Venue */}
+                <div className="space-y-2.5 bg-slate-50/60 p-3.5 rounded-2xl border border-slate-200/80">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-800 block border-b border-slate-200/60 pb-1">
+                    ⏱️ 2. Exam Schedule &amp; Venue
+                  </span>
+
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Exam Paper Title</label>
+                    <input
+                      type="text"
+                      value={examTtFormData.title}
+                      onChange={(e) => setExamTtFormData({ ...examTtFormData, title: e.target.value })}
+                      placeholder="e.g. End of Semester Examination - Biostatistics"
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Academic Year</label>
+                      <input
+                        type="text"
+                        value={examTtFormData.academic_year}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, academic_year: e.target.value })}
+                        placeholder="2026/2027"
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Year of Study</label>
+                      <select
+                        value={examTtFormData.year_of_study}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, year_of_study: e.target.value })}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                      >
+                        <option value={1}>Year 1</option>
+                        <option value={2}>Year 2</option>
+                        <option value={3}>Year 3</option>
+                        <option value={4}>Year 4</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Semester</label>
+                      <select
+                        value={examTtFormData.semester}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, semester: e.target.value })}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                      >
+                        <option value={1}>Semester 1</option>
+                        <option value={2}>Semester 2</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Exam Date *</label>
+                      <input
+                        type="date"
+                        value={examTtFormData.exam_date}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, exam_date: e.target.value })}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Start Time *</label>
+                      <input
+                        type="time"
+                        value={examTtFormData.start_time}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, start_time: e.target.value })}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">End Time *</label>
+                      <input
+                        type="time"
+                        value={examTtFormData.end_time}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, end_time: e.target.value })}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-xl font-bold text-xs"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Venue / Examination Hall *</label>
+                      <input
+                        type="text"
+                        value={examTtFormData.venue}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, venue: e.target.value })}
+                        placeholder="e.g. Main Exam Hall / Online Portal"
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Invigilator (Optional)</label>
+                      <select
+                        value={examTtFormData.invigilator}
+                        onChange={(e) => setExamTtFormData({ ...examTtFormData, invigilator: e.target.value })}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-xs"
+                      >
+                        <option value="">-- Optional Invigilator --</option>
+                        {lecturers.map(l => (
+                          <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
                 </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Semester</label>
-                  <select
-                    value={examTtFormData.semester}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, semester: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                  >
-                    <option value={1}>Semester 1</option>
-                    <option value={2}>Semester 2</option>
-                  </select>
-                </div>
+
               </div>
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Exam Paper Title</label>
-                <input
-                  type="text"
-                  value={examTtFormData.title}
-                  onChange={(e) => setExamTtFormData({ ...examTtFormData, title: e.target.value })}
-                  placeholder="e.g. End of Semester Examination - Biostatistics"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Exam Date *</label>
-                  <input
-                    type="date"
-                    value={examTtFormData.exam_date}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, exam_date: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Start Time *</label>
-                  <input
-                    type="time"
-                    value={examTtFormData.start_time}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, start_time: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">End Time *</label>
-                  <input
-                    type="time"
-                    value={examTtFormData.end_time}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, end_time: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Venue / Examination Hall *</label>
-                  <input
-                    type="text"
-                    value={examTtFormData.venue}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, venue: e.target.value })}
-                    placeholder="e.g. Main Exam Hall / Online Portal"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Invigilator (Optional)</label>
-                  <select
-                    value={examTtFormData.invigilator}
-                    onChange={(e) => setExamTtFormData({ ...examTtFormData, invigilator: e.target.value })}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-                  >
-                    <option value="">-- Optional Invigilator --</option>
-                    {lecturers.map(l => (
-                      <option key={l.id} value={l.id}>{l.first_name || l.username} {l.last_name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end space-x-3 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-end space-x-3 pt-2.5 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setShowExamTimetableModal(false)}
-                  className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 cursor-pointer"
+                  className="px-5 py-2.5 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 cursor-pointer text-xs transition-all"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer"
+                  className="px-6 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-md cursor-pointer text-xs transition-all flex items-center space-x-1.5"
                 >
-                  {submitting ? 'Saving...' : editingExamTimetable ? 'Update Exam Timetable' : 'Publish Exam Timetable Slot'}
+                  <span>{editingExamTimetable ? '💾' : '🗓️'}</span>
+                  <span>{submitting ? 'Saving...' : editingExamTimetable ? 'Update Exam Timetable' : 'Publish Exam Timetable Slot'}</span>
                 </button>
               </div>
             </form>

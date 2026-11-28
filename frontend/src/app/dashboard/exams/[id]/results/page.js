@@ -269,7 +269,11 @@ export default function ExamResultsPage() {
         <div className="space-y-6 divide-y divide-slate-150">
           {questions.map((q, idx) => {
             const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
-            const studentAns = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+            const rawAnsText = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+            // Clean written response without raw pipe table text lines
+            const studentAns = typeof rawAnsText === 'string'
+              ? rawAnsText.split('\n').filter(line => !line.trim().startsWith('|')).join('\n').trim()
+              : rawAnsText;
             const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
             const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
             const correctAns = q.correct_option;

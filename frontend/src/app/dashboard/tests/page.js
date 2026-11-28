@@ -11,6 +11,70 @@ import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 export default function TestPortalPage() {
   const { user } = useAuth();
   const router = useRouter();
+
+  const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
+  const isStrictAdmin = user?.role === 'admin' || Boolean(user?.is_superuser);
+  const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
+  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
+  const isLecturer = user?.role === 'lecturer';
+  const isDean = user?.role === 'dean';
+  const isFacultyAdmin = user?.role === 'faculty_admin';
+  const isFacultySecretary = user?.role === 'faculty_secretary';
+  const canBuildTest = ['lecturer', 'admin', 'platform_coordinator'].includes(user?.role) && !['faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
+
+  // Reattempt Modal State (for false submissions)
+  const [reattemptModal, setReattemptModal] = useState({
+    isOpen: false,
+    attemptId: null,
+    candidateName: '',
+    paperTitle: '',
+    courseCode: '',
+    submissionTime: null,
+    submissionType: '',
+    autoSubmittedReason: '',
+    additionalMinutes: 0,
+    resetAnswers: false,
+    force: false,
+    loading: false
+  });
+
+  const handleOpenReattemptModal = (att) => {
+    setReattemptModal({
+      isOpen: true,
+      attemptId: att.id,
+      candidateName: att.student_name || att.student_username || 'Student',
+      paperTitle: att.test_title || 'Continuous Assessment Test',
+      courseCode: att.test_course_code || '',
+      submissionTime: att.completed_at || att.submission_time,
+      submissionType: att.submission_type || 'manual',
+      autoSubmittedReason: att.auto_submitted_reason || '',
+      additionalMinutes: 0,
+      resetAnswers: false,
+      force: false,
+      loading: false
+    });
+  };
+
+  const handleConfirmReattempt = async (e) => {
+    e?.preventDefault();
+    if (!reattemptModal.attemptId) return;
+    setReattemptModal(prev => ({ ...prev, loading: true }));
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post(`/test-attempts/${reattemptModal.attemptId}/allow-reattempt/`, {
+        additional_minutes: Number(reattemptModal.additionalMinutes) || 0,
+        reset_answers: reattemptModal.resetAnswers,
+        force: reattemptModal.force
+      });
+      setSuccessMsg(res?.detail || `Reattempt granted successfully for ${reattemptModal.candidateName}. Assessment has been reopened.`);
+      setReattemptModal({ isOpen: false, attemptId: null, candidateName: '', paperTitle: '', courseCode: '', submissionTime: null, submissionType: '', autoSubmittedReason: '', additionalMinutes: 0, resetAnswers: false, force: false, loading: false });
+      loadPortalData();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to grant reattempt.');
+      setReattemptModal(prev => ({ ...prev, loading: false }));
+    }
+  };
   const [tests, setTests] = useState([]);
   const [courses, setCourses] = useState([]);
   const [courseUnits, setCourseUnits] = useState([]);
@@ -290,6 +354,79 @@ export default function TestPortalPage() {
     setLiveStudentsModal(prev => ({ ...prev, isOpen: false, test: null, data: null }));
   };
 
+  // Live Assessment Proctoring Monitor State (Exams & Tests)
+  const [liveProctorFeeds, setLiveProctorFeeds] = useState([]);
+  const [loadingProctorFeeds, setLoadingProctorFeeds] = useState(false);
+  const [proctorFilterType, setProctorFilterType] = useState('ALL');
+  const [proctorSearch, setProctorSearch] = useState('');
+  const [proctorModal, setProctorModal] = useState({
+    isOpen: false,
+    studentId: null,
+    studentName: '',
+    actionType: 'warning',
+    message: '',
+    loading: false
+  });
+
+  const fetchLiveProctorFeeds = async (type = proctorFilterType, search = proctorSearch) => {
+    setLoadingProctorFeeds(true);
+    try {
+      const params = new URLSearchParams();
+      if (type && type !== 'ALL') params.append('type', type.toLowerCase());
+      if (search && search.trim()) params.append('search', search.trim());
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const res = await api.get(`/proctoring-monitor/live_feeds/${query}`);
+      setLiveProctorFeeds(res || []);
+    } catch (err) {
+      console.warn('Failed to load live proctoring feeds:', err);
+    } finally {
+      setLoadingProctorFeeds(false);
+    }
+  };
+
+  const handleOpenProctorModal = (studentId, studentName, actionType) => {
+    setProctorModal({
+      isOpen: true,
+      studentId,
+      studentName: studentName || 'Candidate',
+      actionType,
+      message: actionType === 'terminate' ? 'Violation of examination/test proctoring regulations' : 'Please ensure your face is fully visible on webcam stream',
+      loading: false
+    });
+  };
+
+  const handleConfirmProctorAction = async (e) => {
+    e?.preventDefault();
+    if (!proctorModal.message.trim() || proctorModal.loading) return;
+
+    setProctorModal(prev => ({ ...prev, loading: true }));
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/proctoring-monitor/issue_warning/', {
+        student_id: proctorModal.studentId,
+        message: proctorModal.message.trim(),
+        action: proctorModal.actionType
+      });
+      setSuccessMsg(res?.detail || 'Proctor action executed successfully.');
+      setProctorModal({ isOpen: false, studentId: null, studentName: '', actionType: 'warning', message: '', loading: false });
+      fetchLiveProctorFeeds();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to dispatch proctor action.');
+      setProctorModal(prev => ({ ...prev, loading: false }));
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'proctoring' && isStaff) {
+      fetchLiveProctorFeeds();
+      const interval = setInterval(() => {
+        fetchLiveProctorFeeds();
+      }, 10000);
+      return () => clearInterval(interval);
+    }
+  }, [activeTab, isStaff, proctorFilterType]);
+
   // Question Builder State
   const [selectedTest, setSelectedTest] = useState(null);
   const [questions, setQuestions] = useState([]);
@@ -342,16 +479,6 @@ export default function TestPortalPage() {
     points: 1.0,
     explanation: ''
   });
-
-  const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
-  const isStrictAdmin = user?.role === 'admin' || Boolean(user?.is_superuser);
-  const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
-  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
-  const isLecturer = user?.role === 'lecturer';
-  const isDean = user?.role === 'dean';
-  const isFacultyAdmin = user?.role === 'faculty_admin';
-  const isFacultySecretary = user?.role === 'faculty_secretary';
-  const canBuildTest = ['lecturer', 'admin', 'platform_coordinator'].includes(user?.role) && !['faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
 
   useEffect(() => {
     setMounted(true);
@@ -1859,6 +1986,25 @@ ANSWER: C`;
                 activeTab === 'analytics' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
               }`}>
                 {totalSubmissions}
+              </span>
+            </button>
+          )}
+
+          {isStaff && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('proctoring')}
+              className={`pb-3 text-xs font-extrabold border-b-2 transition-all flex items-center space-x-2 shrink-0 cursor-pointer ${
+                activeTab === 'proctoring'
+                  ? 'border-brand-light text-brand-dark'
+                  : 'border-transparent text-slate-400 hover:text-slate-600'
+              }`}
+            >
+              <span>🎥 Live Proctoring</span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                activeTab === 'proctoring' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
+              }`}>
+                {liveProctorFeeds.length}
               </span>
             </button>
           )}
@@ -4105,12 +4251,25 @@ ANSWER: C`;
                                 </span>
                               </td>
                               <td className="px-4 py-3 text-right">
-                                <button
-                                  onClick={() => setSelectedScorecardAttempt({ id: att.id, paperId: att.test, type: 'test', candidateName: att.student_name })}
-                                  className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap"
-                                >
-                                  📋 View Scorecard
-                                </button>
+                                <div className="flex items-center justify-end space-x-1.5">
+                                  {isAdmin && att.completed_at && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenReattemptModal(att)}
+                                      className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold rounded-lg text-xs transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1 shadow-xs"
+                                      title="Allow student to reattempt this test after a false submission while test is active"
+                                    >
+                                      <span>🔄</span>
+                                      <span>Allow Reattempt</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => setSelectedScorecardAttempt({ id: att.id, paperId: att.test, type: 'test', candidateName: att.student_name })}
+                                    className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap"
+                                  >
+                                    📋 View Scorecard
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -4175,233 +4334,455 @@ ANSWER: C`;
         </div>
       )}
 
+      {/* TAB 4: LIVE PROCTORING MONITOR (Staff - Lecturers, Deans, Admins) */}
+      {isStaff && activeTab === 'proctoring' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="green-card p-5 rounded-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4 border border-emerald-200 shadow-sm">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                <h3 className="font-extrabold text-slate-900 text-base">🎥 Live Assessment Proctoring Monitor</h3>
+              </div>
+              <p className="text-slate-500 text-xs mt-0.5">
+                Real-time webcam frames and anti-cheating browser tab-switch alerts for candidates attempting continuous tests and examinations. Scoped to your authorized course units &amp; faculties.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fetchLiveProctorFeeds(proctorFilterType, proctorSearch)}
+                className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
+              >
+                <span>{loadingProctorFeeds ? '🔄' : '⚡'}</span>
+                <span>{loadingProctorFeeds ? 'Refreshing...' : 'Refresh Now'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Assessment Filter Pills and Search Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-700">Filter Assessment:</span>
+              <div className="flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('ALL');
+                    fetchLiveProctorFeeds('ALL', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Active ({liveProctorFeeds.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('TEST');
+                    fetchLiveProctorFeeds('TEST', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'TEST' ? 'bg-blue-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🧪 Continuous Tests
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProctorFilterType('EXAM');
+                    fetchLiveProctorFeeds('EXAM', proctorSearch);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    proctorFilterType === 'EXAM' ? 'bg-purple-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  📝 Examinations
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                placeholder="Search candidate name, reg, unit..."
+                value={proctorSearch}
+                onChange={(e) => setProctorSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') fetchLiveProctorFeeds(proctorFilterType, proctorSearch);
+                }}
+                className="bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-xl px-3 py-1.5 focus:outline-none focus:ring-1 focus:ring-brand-light w-56"
+              />
+            </div>
+          </div>
+
+          {/* Feeds Grid */}
+          {liveProctorFeeds.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+              {liveProctorFeeds.map((feed) => (
+                <div key={feed.id} className="green-card rounded-2xl p-4 space-y-3 border border-slate-200 shadow-sm flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="relative aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
+                      {feed.image_data ? (
+                        <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="text-slate-500 text-xs font-bold">No Video Signal</div>
+                      )}
+                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur text-white text-[10px] font-bold flex items-center space-x-1">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                        <span>LIVE</span>
+                      </div>
+                      <div className="absolute top-2 right-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase shadow-xs ${
+                          feed.assessment_type === 'Exam'
+                            ? 'bg-purple-600 text-white'
+                            : 'bg-blue-600 text-white'
+                        }`}>
+                          {feed.assessment_type === 'Exam' ? '📝 EXAM' : '🧪 TEST'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between items-start gap-2">
+                      <div>
+                        <h4 className="font-bold text-slate-900 text-xs leading-tight">{feed.student_name}</h4>
+                        <p className="text-[10px] font-mono text-brand-medium font-bold">{feed.student_reg_number}</p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                        feed.tab_switches_count >= 3
+                          ? 'bg-red-50 text-red-700 border-red-200 animate-pulse'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}>
+                        {feed.tab_switches_count >= 3 ? '⚠️ ' : '✓ '}Tabs: {feed.tab_switches_count}
+                      </span>
+                    </div>
+
+                    {/* Categorized assessment information */}
+                    <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-[11px] space-y-1">
+                      <p className="font-extrabold text-slate-800 truncate" title={feed.category_title || feed.assessment_title}>
+                        {feed.category_title || feed.assessment_title}
+                      </p>
+                      {feed.course_unit_name && (
+                        <p className="text-[10px] text-brand-dark font-bold">
+                          Unit: [{feed.course_unit_code}] {feed.course_unit_name}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between text-[10px] text-slate-500 pt-0.5">
+                        <span>Faculty: <strong>{feed.faculty_code || 'CIU'}</strong></span>
+                        {feed.duration_minutes && <span>Duration: <strong>{feed.duration_minutes}m</strong></span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProctorModal(feed.student, feed.student_name, 'warning')}
+                      className="flex-1 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-lg border border-amber-200 transition-all cursor-pointer"
+                    >
+                      ⚠️ Warn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProctorModal(feed.student, feed.student_name, 'terminate')}
+                      className="flex-1 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-bold rounded-lg border border-red-200 transition-all cursor-pointer"
+                    >
+                      🛑 Terminate
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="p-16 text-center bg-white rounded-3xl border border-slate-200 text-slate-500 text-xs space-y-2">
+              <div className="text-3xl">📡</div>
+              <div className="font-bold text-slate-800">No Live Candidate Feeds Currently Streaming</div>
+              <p className="max-w-md mx-auto text-slate-500">
+                When candidates launch tests or examinations for your courses and units, their real-time surveillance frames and browser activity logs will appear here automatically.
+              </p>
+              <button
+                type="button"
+                onClick={() => fetchLiveProctorFeeds(proctorFilterType, proctorSearch)}
+                className="mt-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs shadow-sm transition-all cursor-pointer"
+              >
+                Refresh Active Streams
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* MODAL: EDIT TEST (Staff) */}
       {editingTestModal && !isExecutiveReadOnly && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-emerald-200 max-h-[90vh] overflow-y-auto custom-scrollbar">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-              <h3 className="text-sm font-bold text-slate-850">Edit Test Paper Details</h3>
-              <button onClick={() => setEditingTestModal(null)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+          <div className="bg-white rounded-3xl max-w-4xl lg:max-w-5xl w-full p-6 md:p-7 space-y-4 shadow-2xl border border-emerald-200">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2.5">
+                <span className="text-2xl p-2 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600">
+                  📝
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-850">Edit Test Paper Details</h3>
+                  <p className="text-slate-500 text-xs">Update duration, pass marks, target semester, schedule, and candidate restrictions.</p>
+                </div>
+              </div>
+              <button onClick={() => setEditingTestModal(null)} className="text-slate-400 hover:text-slate-600 font-bold p-1 cursor-pointer">✕</button>
             </div>
 
-            <form onSubmit={handleSaveEditTest} className="space-y-3 text-xs">
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Test Title</label>
-                <input
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Duration (Mins)</label>
-                  <input
-                    type="number"
-                    value={editDuration}
-                    onChange={(e) => setEditDuration(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Pass Mark %</label>
-                  <input
-                    type="number"
-                    value={editPassPercentage}
-                    onChange={(e) => setEditPassPercentage(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Target Semester</label>
-                  <select
-                    value={editSemester}
-                    onChange={(e) => setEditSemester(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
-                  >
-                    <option value="0">All Semesters (0)</option>
-                    <option value="1">Semester 1</option>
-                    <option value="2">Semester 2</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Year of Study</label>
-                  <select
-                    value={editYearOfStudy}
-                    onChange={(e) => setEditYearOfStudy(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
-                  >
-                    <option value="0">All Years (0)</option>
-                    <option value="1">Year 1</option>
-                    <option value="2">Year 2</option>
-                    <option value="3">Year 3</option>
-                    <option value="4">Year 4</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold uppercase mb-1">Academic Year</label>
-                  <select
-                    value={editAcademicYear}
-                    onChange={(e) => setEditAcademicYear(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-800"
-                  >
-                    <option value="2026/2027">2026/2027</option>
-                    <option value="2025/2026">2025/2026</option>
-                    <option value="2024/2025">2024/2025</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="p-2 rounded-xl border-2 border-emerald-400 bg-emerald-50/30">
-                  <label className="block text-[10px] text-emerald-800 font-extrabold mb-1 flex items-center space-x-1">
-                    <span>🟢</span>
-                    <span>Start Date & Time (EAT)</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    min={mounted ? getUgandanNowDatetimeLocal() : undefined}
-                    value={editScheduledStart}
-                    onChange={(e) => handleEditScheduledStartChange(e.target.value)}
-                    className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
-                    suppressHydrationWarning
-                  />
-                </div>
-                <div className="p-2 rounded-xl border-2 border-red-400 bg-red-50/30">
-                  <label className="block text-[10px] text-red-800 font-extrabold mb-1 flex items-center space-x-1">
-                    <span>🔴</span>
-                    <span>Stop Date & Time (EAT)</span>
-                  </label>
-                  <input
-                    type="datetime-local"
-                    min={mounted ? (editScheduledStart || getUgandanNowDatetimeLocal()) : undefined}
-                    value={editDueDate}
-                    onChange={(e) => handleEditDueDateChange(e.target.value)}
-                    className="w-full px-2 py-1.5 bg-white border border-red-300 rounded text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
-                    suppressHydrationWarning
-                  />
-                </div>
-              </div>
-
-              {/* Special Test Configuration in Edit Modal */}
-              <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-2.5">
-                <label className="flex items-center space-x-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editTestIsSpecial}
-                    onChange={(e) => setEditTestIsSpecial(e.target.checked)}
-                    className="rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
-                  />
-                  <div className="text-xs">
-                    <span className="font-extrabold text-amber-950 flex items-center gap-1.5">
-                      <span>⭐ Special Test (Designated Students Only)</span>
-                    </span>
-                    <p className="text-[10px] text-amber-800">
-                      Restrict this test paper specifically to designated enrolled students (e.g. retakes, makeup tests).
-                    </p>
+            <form onSubmit={handleSaveEditTest} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                
+                {/* Left Column: Timing, Pass Mark & Duration */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
+                  <div className="flex items-center space-x-2 border-b border-slate-200/60 pb-2">
+                    <span className="text-sm">⏱️</span>
+                    <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">Schedule &amp; Assessment Setup</h4>
                   </div>
-                </label>
 
-                {editTestIsSpecial && (
-                  <div className="pt-2 border-t border-amber-200/60 space-y-2 animate-slide-up">
-                    <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-amber-950 uppercase">
-                        Authorized Students ({editTestSpecialStudents.length} Selected)
-                      </label>
-                      {editEnrolledStudents.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (editTestSpecialStudents.length === editEnrolledStudents.length) {
-                              setEditTestSpecialStudents([]);
-                            } else {
-                              setEditTestSpecialStudents(editEnrolledStudents.map(s => s.id));
-                            }
-                          }}
-                          className="text-[10px] text-amber-800 hover:text-amber-950 font-bold underline cursor-pointer"
-                        >
-                          {editTestSpecialStudents.length === editEnrolledStudents.length ? 'Deselect All' : 'Select All'}
-                        </button>
-                      )}
+                  <div>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">Test Title *</label>
+                    <input
+                      type="text"
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold"
+                      required
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Duration (Mins) *</label>
+                      <input
+                        type="number"
+                        value={editDuration}
+                        onChange={(e) => setEditDuration(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold"
+                        required
+                      />
                     </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1">Pass Mark % *</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={editPassPercentage}
+                        onChange={(e) => setEditPassPercentage(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold"
+                        required
+                      />
+                    </div>
+                  </div>
 
-                    {loadingEditEnrolledStudents ? (
-                      <div className="py-2 text-center text-xs text-amber-800 font-medium">
-                        <span className="inline-block animate-spin mr-1">⏳</span> Loading enrolled students...
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Target Semester</label>
+                      <select
+                        value={editSemester}
+                        onChange={(e) => setEditSemester(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
+                      >
+                        <option value="0">All Semesters (0)</option>
+                        <option value="1">Semester 1</option>
+                        <option value="2">Semester 2</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Year of Study</label>
+                      <select
+                        value={editYearOfStudy}
+                        onChange={(e) => setEditYearOfStudy(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
+                      >
+                        <option value="0">All Years (0)</option>
+                        <option value="1">Year 1</option>
+                        <option value="2">Year 2</option>
+                        <option value="3">Year 3</option>
+                        <option value="4">Year 4</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-700 font-bold uppercase mb-1 text-[10px]">Academic Year</label>
+                      <select
+                        value={editAcademicYear}
+                        onChange={(e) => setEditAcademicYear(e.target.value)}
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
+                      >
+                        <option value="2026/2027">2026/2027</option>
+                        <option value="2025/2026">2025/2026</option>
+                        <option value="2024/2025">2024/2025</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-2.5 rounded-xl border-2 border-emerald-400 bg-white shadow-2xs">
+                      <label className="block text-[10px] text-emerald-800 font-extrabold mb-1 flex items-center space-x-1">
+                        <span>🟢</span>
+                        <span>Start Date & Time (EAT)</span>
+                      </label>
+                      <input
+                        type="datetime-local"
+                        min={mounted ? getUgandanNowDatetimeLocal() : undefined}
+                        value={editScheduledStart}
+                        onChange={(e) => handleEditScheduledStartChange(e.target.value)}
+                        className="w-full px-2 py-1.5 bg-slate-50 border border-emerald-300 rounded-lg text-xs font-bold text-emerald-950 focus:ring-1 focus:ring-emerald-500"
+                        suppressHydrationWarning
+                      />
+                    </div>
+                    <div className="p-2.5 rounded-xl border-2 border-red-400 bg-white shadow-2xs">
+                      <label className="block text-[10px] text-red-800 font-extrabold mb-1 flex items-center space-x-1">
+                        <span>🔴</span>
+                        <span>Stop Date & Time (EAT)</span>
+                      </label>
+                      <input
+                        type="datetime-local"
+                        min={mounted ? (editScheduledStart || getUgandanNowDatetimeLocal()) : undefined}
+                        value={editDueDate}
+                        onChange={(e) => handleEditDueDateChange(e.target.value)}
+                        className="w-full px-2 py-1.5 bg-slate-50 border border-red-300 rounded-lg text-xs font-bold text-red-950 focus:ring-1 focus:ring-red-500"
+                        suppressHydrationWarning
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Special Test Configuration & Enrolled Students */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
+                  <div className="flex items-center space-x-2 border-b border-slate-200/60 pb-2">
+                    <span className="text-sm">⭐</span>
+                    <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider">Candidate Access &amp; Special Tests</h4>
+                  </div>
+
+                  <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl space-y-2.5">
+                    <label className="flex items-center space-x-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editTestIsSpecial}
+                        onChange={(e) => setEditTestIsSpecial(e.target.checked)}
+                        className="rounded text-amber-600 focus:ring-amber-500 cursor-pointer h-4 w-4"
+                      />
+                      <div className="text-xs">
+                        <span className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                          <span>Special Test (Designated Students Only)</span>
+                        </span>
+                        <p className="text-[10px] text-amber-800">
+                          Restrict this test paper specifically to designated candidates (e.g. retakes, makeup tests).
+                        </p>
                       </div>
-                    ) : editEnrolledStudents.length === 0 ? (
-                      <p className="text-[11px] text-amber-800 italic bg-white/60 p-2 rounded-lg border border-amber-100 text-center">
-                        No enrolled students found for this unit/course.
-                      </p>
-                    ) : (
-                      <>
-                        <input
-                          type="text"
-                          placeholder="🔍 Search enrolled student name, reg no or username..."
-                          value={editTestStudentSearch}
-                          onChange={(e) => setEditTestStudentSearch(e.target.value)}
-                          className="w-full px-2.5 py-1 bg-white border border-amber-200 rounded-lg text-xs placeholder:text-amber-600/50 outline-none"
-                        />
-                        <div className="max-h-32 overflow-y-auto space-y-1 pr-1 custom-scrollbar bg-white/80 rounded-lg p-2 border border-amber-200/60">
-                          {editEnrolledStudents
-                            .filter(s => {
-                              if (!editTestStudentSearch.trim()) return true;
-                              const term = editTestStudentSearch.toLowerCase().trim();
-                              const name = (s.name || '').toLowerCase();
-                              const uname = (s.username || '').toLowerCase();
-                              const reg = (s.reg_number || '').toLowerCase();
-                              return name.includes(term) || uname.includes(term) || reg.includes(term);
-                            })
-                            .map(student => (
-                              <label
-                                key={student.id}
-                                className={`flex items-center justify-between p-1 rounded text-xs cursor-pointer transition-all ${
-                                  editTestSpecialStudents.includes(student.id)
-                                    ? 'bg-amber-100 text-amber-950 font-bold'
-                                    : 'hover:bg-amber-50 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center space-x-2 min-w-0 pr-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={editTestSpecialStudents.includes(student.id)}
-                                    onChange={() => {
-                                      setEditTestSpecialStudents(prev =>
-                                        prev.includes(student.id)
-                                          ? prev.filter(id => id !== student.id)
-                                          : [...prev, student.id]
-                                      );
-                                    }}
-                                    className="rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
-                                  />
-                                  <div className="truncate">
-                                    <p className="text-[11px] font-bold truncate">{student.name} (@{student.username})</p>
-                                    <p className="text-[9px] text-slate-400 font-mono">{student.reg_number || 'No Reg No'} · Yr {student.year_of_study}, Sem {student.semester}</p>
-                                  </div>
-                                </div>
-                              </label>
-                            ))}
+                    </label>
+
+                    {editTestIsSpecial ? (
+                      <div className="pt-2 border-t border-amber-200/60 space-y-2 animate-slide-up">
+                        <div className="flex items-center justify-between">
+                          <label className="text-[11px] font-bold text-amber-950 uppercase">
+                            Authorized Students ({editTestSpecialStudents.length} Selected)
+                          </label>
+                          {editEnrolledStudents.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editTestSpecialStudents.length === editEnrolledStudents.length) {
+                                  setEditTestSpecialStudents([]);
+                                } else {
+                                  setEditTestSpecialStudents(editEnrolledStudents.map(s => s.id));
+                                }
+                              }}
+                              className="text-[10px] text-amber-800 hover:text-amber-950 font-bold underline cursor-pointer"
+                            >
+                              {editTestSpecialStudents.length === editEnrolledStudents.length ? 'Deselect All' : 'Select All'}
+                            </button>
+                          )}
                         </div>
-                      </>
+
+                        {loadingEditEnrolledStudents ? (
+                          <div className="py-2 text-center text-xs text-amber-800 font-medium">
+                            <span className="inline-block animate-spin mr-1">⏳</span> Loading enrolled students...
+                          </div>
+                        ) : editEnrolledStudents.length === 0 ? (
+                          <p className="text-[11px] text-amber-800 italic bg-white/60 p-2 rounded-lg border border-amber-100 text-center">
+                            No enrolled students found for this unit/course.
+                          </p>
+                        ) : (
+                          <>
+                            <input
+                              type="text"
+                              placeholder="🔍 Search enrolled student name, reg no or username..."
+                              value={editTestStudentSearch}
+                              onChange={(e) => setEditTestStudentSearch(e.target.value)}
+                              className="w-full px-2.5 py-1.5 bg-white border border-amber-200 rounded-lg text-xs placeholder:text-amber-600/50 outline-none"
+                            />
+                            <div className="max-h-36 overflow-y-auto space-y-1 pr-1 custom-scrollbar bg-white rounded-lg p-2 border border-amber-200/60">
+                              {editEnrolledStudents
+                                .filter(s => {
+                                  if (!editTestStudentSearch.trim()) return true;
+                                  const term = editTestStudentSearch.toLowerCase().trim();
+                                  const name = (s.name || '').toLowerCase();
+                                  const uname = (s.username || '').toLowerCase();
+                                  const reg = (s.reg_number || '').toLowerCase();
+                                  return name.includes(term) || uname.includes(term) || reg.includes(term);
+                                })
+                                .map(student => (
+                                  <label
+                                    key={student.id}
+                                    className={`flex items-center justify-between p-1.5 rounded text-xs cursor-pointer transition-all ${
+                                      editTestSpecialStudents.includes(student.id)
+                                        ? 'bg-amber-100 text-amber-950 font-bold'
+                                        : 'hover:bg-amber-50 text-slate-700'
+                                    }`}
+                                  >
+                                    <div className="flex items-center space-x-2 min-w-0 pr-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={editTestSpecialStudents.includes(student.id)}
+                                        onChange={() => {
+                                          setEditTestSpecialStudents(prev =>
+                                            prev.includes(student.id)
+                                              ? prev.filter(id => id !== student.id)
+                                              : [...prev, student.id]
+                                          );
+                                        }}
+                                        className="rounded text-amber-600 focus:ring-amber-500 cursor-pointer"
+                                      />
+                                      <div className="truncate">
+                                        <p className="text-[11px] font-bold truncate">{student.name} (@{student.username})</p>
+                                        <p className="text-[9px] text-slate-400 font-mono">{student.reg_number || 'No Reg No'} · Yr {student.year_of_study}, Sem {student.semester}</p>
+                                      </div>
+                                    </div>
+                                  </label>
+                                ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-2 bg-white/70 rounded-lg border border-amber-200/50 text-[11px] text-amber-900 leading-relaxed">
+                        ✓ Standard Paper: Accessible to all active students enrolled in the assigned course and unit.
+                      </div>
                     )}
                   </div>
-                )}
+                </div>
+
               </div>
 
-              <div className="flex space-x-2 pt-2">
-                <button type="submit" disabled={submitting} className="flex-1 py-2 bg-brand-light text-white text-xs font-bold rounded-lg">
-                  Save Changes
-                </button>
-                <button type="button" onClick={() => setEditingTestModal(null)} className="px-4 py-2 bg-slate-100 text-slate-600 text-xs font-bold rounded-lg">
+              {/* Symmetrical Action Buttons */}
+              <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingTestModal(null)}
+                  className="py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-all cursor-pointer text-center"
+                >
                   Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-md transition-all cursor-pointer text-center"
+                >
+                  {submitting ? 'Saving Changes...' : 'Save Changes'}
                 </button>
               </div>
             </form>
@@ -4937,167 +5318,183 @@ ANSWER: C`;
       {/* MODAL: AIKEN TXT IMPORT & TRANSLATION */}
       {showTxtModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl border border-slate-100 max-h-[90vh] overflow-y-auto custom-scrollbar">
+          <div className="bg-white rounded-3xl max-w-4xl lg:max-w-5xl w-full p-6 md:p-7 space-y-4 shadow-2xl border border-teal-200">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-850">
-                  {txtMode === 'append' ? `Import Questions into "${selectedTest?.title}"` : 'Translate .TXT File into Test Paper'}
-                </h3>
-                <p className="text-xs text-slate-500 font-medium">Standard Aiken Format Parser (Questions, Options A-D, ANSWER: X)</p>
-              </div>
-              <button onClick={() => setShowTxtModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
-            </div>
-
-            <form onSubmit={handleUploadTxtTest} className="space-y-3 text-xs">
-              <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl space-y-1.5 text-teal-900">
-                <p className="font-bold flex items-center justify-between">
-                  <span>Aiken Format Structure:</span>
-                  <span className="text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded font-extrabold">Instant Auto-Translation</span>
-                </p>
-                <div className="font-mono text-[10.5px] bg-white p-2 rounded-lg border border-teal-200 text-slate-700 leading-relaxed">
-                  Question text goes here on line 1<br/>
-                  A. First option<br/>
-                  B. Second option<br/>
-                  C. Third option<br/>
-                  D. Fourth option<br/>
-                  ANSWER: B
+              <div className="flex items-center space-x-2.5">
+                <span className="text-2xl p-2 rounded-2xl bg-teal-50 border border-teal-200 text-teal-700">
+                  📄
+                </span>
+                <div>
+                  <h3 className="text-base font-bold text-slate-850">
+                    {txtMode === 'append' ? `Import Questions into "${selectedTest?.title}"` : 'Translate .TXT File into Test Paper'}
+                  </h3>
+                  <p className="text-xs text-slate-500 font-medium">Standard Aiken Format Parser (Questions, Options A-D, ANSWER: X)</p>
                 </div>
               </div>
+              <button onClick={() => setShowTxtModal(false)} className="text-slate-400 hover:text-slate-600 font-bold p-1 cursor-pointer">✕</button>
+            </div>
 
-              {txtMode === 'new' && (
-                <div className="space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="block text-[11px] font-bold text-slate-700 uppercase">Target Course Unit *</label>
-                        <span className="text-[10px] text-slate-400 font-semibold">{filteredTxtCourseUnits.length} available</span>
-                      </div>
-                      <input
-                        type="text"
-                        placeholder="🔍 Filter unit name / code..."
-                        value={txtUnitSearchQuery}
-                        onChange={(e) => setTxtUnitSearchQuery(e.target.value)}
-                        className="w-full px-2 py-1 mb-1 bg-white border border-slate-200 rounded text-[11px] placeholder:text-slate-400 focus:ring-1 focus:ring-brand-light"
-                      />
-                      <select
-                        value={txtCourseUnit}
-                        onChange={(e) => setTxtCourseUnit(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
-                        required
-                      >
-                        <option value="">-- Select Course Unit --</option>
-                        {filteredTxtCourseUnits.map(u => (
-                          <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Category</label>
-                      <select
-                        value={txtCategory}
-                        onChange={(e) => setTxtCategory(e.target.value)}
-                        className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
-                      >
-                        <option value="unit_test">Unit Test</option>
-                        <option value="quiz">Quiz</option>
-                        <option value="practice">Practice Test</option>
-                        <option value="midterm">Midterm Test</option>
-                      </select>
+            <form onSubmit={handleUploadTxtTest} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                
+                {/* Left Column: Scope, Metadata & Syntax Guide */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
+                  <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl space-y-1.5 text-teal-900">
+                    <p className="font-bold flex items-center justify-between">
+                      <span>Aiken Format Structure:</span>
+                      <span className="text-[10px] bg-teal-100 text-teal-800 px-2 py-0.5 rounded font-extrabold">Instant Auto-Translation</span>
+                    </p>
+                    <div className="font-mono text-[10.5px] bg-white p-2 rounded-lg border border-teal-200 text-slate-700 leading-relaxed">
+                      Question text goes here on line 1<br/>
+                      A. First option<br/>
+                      B. Second option<br/>
+                      C. Third option<br/>
+                      D. Fourth option<br/>
+                      ANSWER: B
                     </div>
                   </div>
 
+                  {txtMode === 'new' && (
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[11px] font-bold text-slate-700 uppercase">Target Course Unit *</label>
+                            <span className="text-[10px] text-slate-400 font-semibold">{filteredTxtCourseUnits.length} available</span>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="🔍 Filter unit..."
+                            value={txtUnitSearchQuery}
+                            onChange={(e) => setTxtUnitSearchQuery(e.target.value)}
+                            className="w-full px-2 py-1 mb-1 bg-white border border-slate-200 rounded text-[11px] placeholder:text-slate-400 focus:ring-1 focus:ring-brand-light"
+                          />
+                          <select
+                            value={txtCourseUnit}
+                            onChange={(e) => setTxtCourseUnit(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                            required
+                          >
+                            <option value="">-- Select Course Unit --</option>
+                            {filteredTxtCourseUnits.map(u => (
+                              <option key={u.id} value={u.id}>[{u.code}] {u.name}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Category</label>
+                          <select
+                            value={txtCategory}
+                            onChange={(e) => setTxtCategory(e.target.value)}
+                            className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                          >
+                            <option value="unit_test">Unit Test</option>
+                            <option value="quiz">Quiz</option>
+                            <option value="practice">Practice Test</option>
+                            <option value="midterm">Midterm Test</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Test Title *</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Neurology Clinical Assessment Test"
+                          value={txtTitle}
+                          onChange={(e) => setTxtTitle(e.target.value)}
+                          className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold"
+                          required
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Duration (mins)</label>
+                          <input
+                            type="number"
+                            value={txtDuration}
+                            onChange={(e) => setTxtDuration(e.target.value)}
+                            className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Start Time (EAT)</label>
+                          <input
+                            type="datetime-local"
+                            value={txtScheduledStart}
+                            onChange={(e) => setTxtScheduledStart(e.target.value)}
+                            className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Due Date (EAT)</label>
+                          <input
+                            type="datetime-local"
+                            value={txtDueDate}
+                            onChange={(e) => setTxtDueDate(e.target.value)}
+                            className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Column: File Upload or Direct Paste */}
+                <div className="space-y-3 bg-slate-50/70 p-4 rounded-2xl border border-slate-200/80">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">Test Title *</label>
+                    <label className="block text-slate-700 font-bold uppercase mb-1">1. Select .txt File (e.g. neuro.txt)</label>
                     <input
-                      type="text"
-                      placeholder="e.g. Neurology Clinical Assessment Test"
-                      value={txtTitle}
-                      onChange={(e) => setTxtTitle(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold"
-                      required
+                      type="file"
+                      accept=".txt"
+                      onChange={(e) => setTxtFile(e.target.files[0])}
+                      className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-800 hover:file:bg-teal-100 cursor-pointer"
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Duration (mins)</label>
-                      <input
-                        type="number"
-                        value={txtDuration}
-                        onChange={(e) => setTxtDuration(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Start Time (EAT)</label>
-                      <input
-                        type="datetime-local"
-                        value={txtScheduledStart}
-                        onChange={(e) => setTxtScheduledStart(e.target.value)}
-                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-600 font-bold uppercase mb-0.5">Due Date (EAT)</label>
-                      <input
-                        type="datetime-local"
-                        value={txtDueDate}
-                        onChange={(e) => setTxtDueDate(e.target.value)}
-                        className="w-full px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-semibold"
-                      />
-                    </div>
+                  <div className="relative flex py-0.5 items-center">
+                    <div className="flex-grow border-t border-slate-200"></div>
+                    <span className="flex-shrink mx-3 text-slate-400 text-[10px] uppercase font-bold">Or Paste Aiken Content Directly</span>
+                    <div className="flex-grow border-t border-slate-200"></div>
+                  </div>
+
+                  <div>
+                    <textarea
+                      rows={txtMode === 'new' ? 7 : 10}
+                      value={txtText}
+                      onChange={(e) => setTxtText(e.target.value)}
+                      placeholder="Paste question text, options A-D, and ANSWER: X here..."
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-[11px] resize-none"
+                    />
                   </div>
                 </div>
-              )}
 
-              <div>
-                <label className="block text-slate-700 font-bold uppercase mb-1">Select .txt File (e.g. neuro.txt)</label>
-                <input
-                  type="file"
-                  accept=".txt"
-                  onChange={(e) => setTxtFile(e.target.files[0])}
-                  className="w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-800 hover:file:bg-teal-100"
-                />
               </div>
 
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-slate-200"></div>
-                <span className="flex-shrink mx-3 text-slate-400 text-[10px] uppercase font-bold">Or Paste Aiken Content</span>
-                <div className="flex-grow border-t border-slate-200"></div>
-              </div>
-
-              <div>
-                <textarea
-                  rows={4}
-                  value={txtText}
-                  onChange={(e) => setTxtText(e.target.value)}
-                  placeholder="Paste question text, options A-D, and ANSWER: X here..."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono text-[11px] resize-none"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              {/* Symmetrical Action Buttons with Template Download */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={downloadSampleAiken}
-                  className="text-teal-700 hover:text-teal-800 text-[11px] font-bold underline flex items-center space-x-1"
+                  className="text-teal-700 hover:text-teal-800 text-[11px] font-bold underline flex items-center space-x-1 cursor-pointer"
                 >
                   <span>📥 Download Sample Aiken .txt</span>
                 </button>
 
-                <div className="flex items-center space-x-2">
+                <div className="grid grid-cols-2 gap-3 sm:w-auto min-w-[280px]">
                   <button
                     type="button"
                     onClick={() => setShowTxtModal(false)}
-                    className="px-4 py-2 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200"
+                    className="py-2.5 px-4 bg-slate-100 text-slate-600 font-bold rounded-xl hover:bg-slate-200 transition-all text-center cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={submitting}
-                    className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50"
+                    className="py-2.5 px-4 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl shadow-md disabled:opacity-50 transition-all text-center cursor-pointer"
                   >
                     {submitting ? 'Translating...' : txtMode === 'append' ? 'Translate & Append' : 'Translate & Create Test'}
                   </button>
@@ -5387,6 +5784,156 @@ ANSWER: C`;
         type="test"
         candidateName={selectedScorecardAttempt?.candidateName}
       />
+
+      {/* MODAL: PROCTOR WARNING / TERMINATION ACTION */}
+      {proctorModal.isOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center space-x-3">
+              <span className="text-3xl">{proctorModal.actionType === 'terminate' ? '🛑' : '⚠️'}</span>
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {proctorModal.actionType === 'terminate' ? 'Terminate Assessment Attempt' : 'Issue Proctoring Warning'}
+                </h3>
+                <p className="text-xs text-slate-500 font-medium">Candidate: {proctorModal.studentName}</p>
+              </div>
+            </div>
+            <form onSubmit={handleConfirmProctorAction} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold uppercase mb-1">Message to Candidate:</label>
+                <textarea
+                  rows={3}
+                  value={proctorModal.message}
+                  onChange={(e) => setProctorModal(prev => ({ ...prev, message: e.target.value }))}
+                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-1 focus:ring-brand-light"
+                  required
+                />
+              </div>
+              <div className="flex items-center justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setProctorModal(prev => ({ ...prev, isOpen: false }))}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-xl"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={proctorModal.loading}
+                  className={`px-4 py-2 text-white font-bold rounded-xl shadow cursor-pointer ${
+                    proctorModal.actionType === 'terminate' ? 'bg-red-600 hover:bg-red-700' : 'bg-amber-600 hover:bg-amber-700'
+                  }`}
+                >
+                  {proctorModal.loading ? 'Dispatching...' : proctorModal.actionType === 'terminate' ? 'Confirm Termination' : 'Send Warning'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ALLOW REATTEMPT FOR FALSE SUBMISSION (SYSTEM ADMIN ONLY) */}
+      {reattemptModal.isOpen && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2.5">
+                <span className="text-2xl p-2 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700">🔄</span>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-base">Allow Assessment Reattempt</h3>
+                  <p className="text-xs text-slate-500 font-medium">System Admin Override for False Submissions</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={reattemptModal.loading}
+                onClick={() => setReattemptModal(prev => ({ ...prev, isOpen: false }))}
+                className="text-slate-400 hover:text-slate-700 text-lg font-bold p-1 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="bg-amber-50/60 border border-amber-200 rounded-2xl p-3.5 space-y-1.5 text-xs text-slate-700">
+              <p>Candidate: <strong className="text-slate-900">{reattemptModal.candidateName}</strong></p>
+              <p>Test: <strong className="text-slate-900">[{reattemptModal.courseCode}] {reattemptModal.paperTitle}</strong></p>
+              {reattemptModal.submissionTime && (
+                <p>Submitted At: <strong className="text-slate-900 font-mono">{formatUgandanTime(reattemptModal.submissionTime)}</strong></p>
+              )}
+              {reattemptModal.autoSubmittedReason && (
+                <p className="text-amber-900">Trigger: <em>{reattemptModal.autoSubmittedReason}</em></p>
+              )}
+              <p className="text-[11px] text-slate-500 pt-1 border-t border-amber-200/60">
+                Reopening restores the attempt to &ldquo;In Progress&rdquo;, clears tab-switch lockdowns, refunds lockout time, and allows the candidate to resume while the assessment window is active.
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmReattempt} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-slate-700 font-bold uppercase mb-1">
+                  Additional Time Extension (Minutes, optional):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="180"
+                  value={reattemptModal.additionalMinutes}
+                  onChange={(e) => setReattemptModal(prev => ({ ...prev, additionalMinutes: Math.max(0, parseInt(e.target.value) || 0) }))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-850 focus:bg-white focus:ring-1 focus:ring-brand-light"
+                  placeholder="0 (defaults to refunding locked-out duration)"
+                />
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <label className="flex items-center space-x-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reattemptModal.resetAnswers}
+                    onChange={(e) => setReattemptModal(prev => ({ ...prev, resetAnswers: e.target.checked }))}
+                    className="w-4 h-4 rounded border-slate-300 text-brand-dark focus:ring-brand-light"
+                  />
+                  <span className="text-slate-700 font-semibold">Reset candidate answers (Leave unchecked to preserve saved progress)</span>
+                </label>
+
+                <label className="flex items-center space-x-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reattemptModal.force}
+                    onChange={(e) => setReattemptModal(prev => ({ ...prev, force: e.target.checked }))}
+                    className="w-4 h-4 rounded border-slate-300 text-brand-dark focus:ring-brand-light"
+                  />
+                  <span className="text-slate-700 font-semibold">Force override if scheduled test deadline has passed</span>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end space-x-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={reattemptModal.loading}
+                  onClick={() => setReattemptModal(prev => ({ ...prev, isOpen: false }))}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={reattemptModal.loading}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl shadow-sm transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  {reattemptModal.loading ? (
+                    <span>Reopening Attempt...</span>
+                  ) : (
+                    <>
+                      <span>🔄</span>
+                      <span>Allow Reattempt &amp; Reopen</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
     </div>
   );

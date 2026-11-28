@@ -55,6 +55,15 @@ export default function StudentGraphCanvas({
   const [plotPoints, setPlotPoints] = useState(true);
   const [plotTrendline, setPlotTrendline] = useState(true);
 
+  // Dynamic Curve Parameters State (Normal Bell Curve, Sigmoid, etc.)
+  const [activeCurveMode, setActiveCurveMode] = useState('cartesian'); // 'cartesian' | 'normal' | 'sigmoid'
+  const [normalMean, setNormalMean] = useState(0);
+  const [normalStdDev, setNormalStdDev] = useState(1);
+  const [normalShading, setNormalShading] = useState('none'); // 'none' | 'left_tail' | 'right_tail' | 'two_tails' | 'middle'
+  const [normalZCutoff, setNormalZCutoff] = useState(1.96);
+  const [sigmoidEC50, setSigmoidEC50] = useState(10);
+  const [sigmoidSlope, setSigmoidSlope] = useState(1);
+
   // Initialize canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -366,16 +375,25 @@ export default function StudentGraphCanvas({
     renderCustomGraph(updated);
   };
 
-  // Preset: Draw Normal Distribution Bell Curve (with μ, ±1σ, ±2σ, ±3σ)
-  const drawNormalCurve = (shadeRegion = 'none') => {
+  // Preset: Draw Normal Distribution Bell Curve (with μ, ±1σ, ±2σ, ±3σ, custom mean, std dev, and shading)
+  const drawNormalCurve = (
+    shadeRegion = normalShading,
+    meanVal = normalMean,
+    sdVal = normalStdDev,
+    cutoffVal = normalZCutoff,
+    cTitle = graphTitle
+  ) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
-    const baselineY = h - 65;
+    const baselineY = h - 70;
     const centerX = w / 2;
-    const sigmaPx = 90;
+    const sigmaPx = 95;
+    const muNum = parseFloat(meanVal) || 0;
+    const sdNum = parseFloat(sdVal) > 0 ? parseFloat(sdVal) : 1;
+    const zCut = parseFloat(cutoffVal) || 1.96;
 
     ctx.save();
     ctx.fillStyle = '#ffffff';
@@ -385,36 +403,61 @@ export default function StudentGraphCanvas({
     ctx.strokeStyle = '#334155';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(40, baselineY);
-    ctx.lineTo(w - 40, baselineY);
+    ctx.moveTo(35, baselineY);
+    ctx.lineTo(w - 35, baselineY);
     ctx.stroke();
 
     // Bell Curve Points
     const points = [];
-    for (let px = 40; px <= w - 40; px += 2) {
+    for (let px = 35; px <= w - 35; px += 2) {
       const z = (px - centerX) / sigmaPx;
       const heightVal = Math.exp(-0.5 * z * z);
-      const py = baselineY - (heightVal * (h - 130));
+      const py = baselineY - (heightVal * (h - 140));
       points.push({ x: px, y: py, z });
     }
 
     // Optional Shading
     if (shadeRegion === 'left_tail') {
-      ctx.fillStyle = 'rgba(239, 68, 68, 0.25)'; // light red
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.3)'; // light red
       ctx.beginPath();
-      ctx.moveTo(40, baselineY);
-      points.filter(p => p.z <= -2.0).forEach(p => ctx.lineTo(p.x, p.y));
-      const z2px = centerX - (2 * sigmaPx);
-      ctx.lineTo(z2px, baselineY);
+      ctx.moveTo(35, baselineY);
+      points.filter(p => p.z <= -zCut).forEach(p => ctx.lineTo(p.x, p.y));
+      const cutPx = centerX - (zCut * sigmaPx);
+      ctx.lineTo(cutPx, baselineY);
+      ctx.closePath();
+      ctx.fill();
+    } else if (shadeRegion === 'right_tail') {
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.3)'; // light red
+      ctx.beginPath();
+      const cutPx = centerX + (zCut * sigmaPx);
+      ctx.moveTo(cutPx, baselineY);
+      points.filter(p => p.z >= zCut).forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(w - 35, baselineY);
+      ctx.closePath();
+      ctx.fill();
+    } else if (shadeRegion === 'two_tails') {
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.3)'; // light red
+      // Left tail
+      ctx.beginPath();
+      ctx.moveTo(35, baselineY);
+      points.filter(p => p.z <= -zCut).forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(centerX - (zCut * sigmaPx), baselineY);
+      ctx.closePath();
+      ctx.fill();
+      // Right tail
+      ctx.beginPath();
+      ctx.moveTo(centerX + (zCut * sigmaPx), baselineY);
+      points.filter(p => p.z >= zCut).forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.lineTo(w - 35, baselineY);
       ctx.closePath();
       ctx.fill();
     } else if (shadeRegion === 'middle') {
       ctx.fillStyle = 'rgba(37, 99, 235, 0.25)'; // light blue
       ctx.beginPath();
-      const z1px = centerX - (1.5 * sigmaPx);
-      const z2px = centerX + (2.5 * sigmaPx);
+      const z1px = centerX - (zCut * sigmaPx);
+      const z2px = centerX + (zCut * sigmaPx);
       ctx.moveTo(z1px, baselineY);
-      points.filter(p => p.z >= -1.5 && p.z <= 2.5).forEach(p => ctx.lineTo(p.x, p.y));
+      points.filter(p => p.z >= -zCut && p.z <= zCut).forEach(p => ctx.lineTo(p.x, p.y));
       ctx.lineTo(z2px, baselineY);
       ctx.closePath();
       ctx.fill();
@@ -432,23 +475,26 @@ export default function StudentGraphCanvas({
 
     // Center Mean Line (μ)
     ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = '#64748b';
+    ctx.strokeStyle = '#475569';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(centerX, baselineY);
-    ctx.lineTo(centerX, baselineY - (h - 130));
+    ctx.lineTo(centerX, baselineY - (h - 140));
     ctx.stroke();
     ctx.setLineDash([]);
 
     // μ label
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 12px sans-serif';
-    ctx.fillText('μ (Mean)', centerX - 24, baselineY + 22);
+    ctx.fillText(`μ = ${muNum}`, centerX - 20, baselineY + 20);
+    ctx.font = '10px sans-serif';
+    ctx.fillStyle = '#64748b';
+    ctx.fillText('(Center)', centerX - 18, baselineY + 34);
 
     // Standard deviation ticks: -3σ to +3σ
     const tickLabels = [
       { z: -3, lbl: '-3σ' },
-      { z: -2, lbl: '-2σ (Z=-2)' },
+      { z: -2, lbl: '-2σ' },
       { z: -1, lbl: '-1σ' },
       { z: 1, lbl: '+1σ' },
       { z: 2, lbl: '+2σ' },
@@ -457,23 +503,133 @@ export default function StudentGraphCanvas({
 
     tickLabels.forEach(t => {
       const tx = centerX + (t.z * sigmaPx);
-      if (tx >= 40 && tx <= w - 40) {
+      if (tx >= 35 && tx <= w - 35) {
         ctx.beginPath();
         ctx.moveTo(tx, baselineY - 6);
         ctx.lineTo(tx, baselineY + 6);
         ctx.strokeStyle = '#475569';
         ctx.stroke();
 
+        ctx.font = 'bold 10px sans-serif';
+        ctx.fillStyle = '#334155';
+        ctx.fillText(t.lbl, tx - 10, baselineY + 18);
+
+        // Actual numerical value under tick: X = μ + z*σ
+        const xVal = muNum + (t.z * sdNum);
+        const xStr = Number.isInteger(xVal) ? String(xVal) : xVal.toFixed(1);
         ctx.font = '10px sans-serif';
-        ctx.fillStyle = '#475569';
-        ctx.fillText(t.lbl, tx - 16, baselineY + 22);
+        ctx.fillStyle = '#0369a1';
+        ctx.fillText(`x=${xStr}`, tx - 14, baselineY + 32);
       }
     });
 
     // Title banner
     ctx.font = 'bold 13px sans-serif';
     ctx.fillStyle = '#0f172a';
-    ctx.fillText('Normal Distribution Curve: f(x) ~ N(μ, σ²)', 50, 36);
+    const displayTitle = cTitle?.trim() || `Normal Distribution Curve: N(μ=${muNum}, σ=${sdNum})`;
+    ctx.fillText(displayTitle, 40, 32);
+
+    // Parameters badge
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillStyle = '#0369a1';
+    let shadingText = 'No shading';
+    if (shadeRegion === 'left_tail') shadingText = `P(Z ≤ -${zCut})`;
+    else if (shadeRegion === 'right_tail') shadingText = `P(Z ≥ +${zCut})`;
+    else if (shadeRegion === 'two_tails') shadingText = `Two-tailed: |Z| ≥ ${zCut}`;
+    else if (shadeRegion === 'middle') shadingText = `Central area: -${zCut} ≤ Z ≤ +${zCut}`;
+    ctx.fillText(`μ = ${muNum}  |  σ = ${sdNum}  |  Z-cutoff = ${zCut}  |  Area: ${shadingText}`, 40, 50);
+
+    ctx.restore();
+    saveHistoryState();
+  };
+
+  // Preset: Draw Sigmoidal / Logistic Dose-Response Curve
+  const drawSigmoidCurve = (ec50 = sigmoidEC50, slope = sigmoidSlope, cTitle = graphTitle) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    const originX = 65;
+    const originY = h - 60;
+    const plotW = w - 120;
+    const plotH = h - 120;
+
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
+    // Axes
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(originX, originY - plotH);
+    ctx.lineTo(originX, originY);
+    ctx.lineTo(originX + plotW, originY);
+    ctx.stroke();
+
+    // Title & Axis Labels
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText(cTitle?.trim() || 'Sigmoidal / Logistic Dose-Response Curve', originX, 30);
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillStyle = '#334155';
+    ctx.fillText(yAxisLabel || 'Response (%)', originX + 10, originY - plotH + 15);
+    ctx.fillText(xAxisLabel || 'Log [Dose] (mg/L)', originX + plotW - 140, originY + 38);
+
+    // Y ticks: 0%, 25%, 50%, 75%, 100%
+    [0, 25, 50, 75, 100].forEach(pct => {
+      const py = originY - (pct / 100) * plotH;
+      ctx.beginPath();
+      ctx.moveTo(originX - 5, py);
+      ctx.lineTo(originX + 5, py);
+      ctx.strokeStyle = '#64748b';
+      ctx.stroke();
+      ctx.font = '10px sans-serif';
+      ctx.fillStyle = '#64748b';
+      ctx.fillText(`${pct}%`, originX - 35, py + 4);
+    });
+
+    // Draw Sigmoidal Curve: f(x) = 100 / (1 + exp(-k * (x - x0)))
+    const k = parseFloat(slope) || 1;
+    const x0 = parseFloat(ec50) || 10;
+    const minDose = x0 - 15;
+    const maxDose = x0 + 15;
+    const points = [];
+
+    for (let px = originX; px <= originX + plotW; px += 2) {
+      const frac = (px - originX) / plotW;
+      const xVal = minDose + frac * (maxDose - minDose);
+      const yVal = 100 / (1 + Math.exp(-k * (xVal - x0) * 0.3));
+      const py = originY - (yVal / 100) * plotH;
+      points.push({ x: px, y: py });
+    }
+
+    ctx.strokeStyle = '#059669';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    points.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.stroke();
+
+    // EC50 dashed line
+    const ec50X = originX + ((x0 - minDose) / (maxDose - minDose)) * plotW;
+    const ec50Y = originY - 0.5 * plotH;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(ec50X, originY);
+    ctx.lineTo(ec50X, ec50Y);
+    ctx.lineTo(originX, ec50Y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText(`EC50 = ${x0}`, ec50X + 8, ec50Y - 8);
 
     ctx.restore();
     saveHistoryState();
@@ -785,6 +941,37 @@ export default function StudentGraphCanvas({
             <span className="text-[10px] text-slate-400">Values update instantly on canvas</span>
           </div>
 
+          {/* Curve Type Selector Tabs */}
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-700">
+            <button
+              type="button"
+              onClick={() => setActiveCurveMode('cartesian')}
+              className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                activeCurveMode === 'cartesian' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              📐 Cartesian Axes &amp; Points
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCurveMode('normal')}
+              className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                activeCurveMode === 'normal' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              🔔 Normal Distribution Bell Curve
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveCurveMode('sigmoid')}
+              className={`px-3 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                activeCurveMode === 'sigmoid' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              🧪 Sigmoidal / Dose-Response Curve
+            </button>
+          </div>
+
           {/* Row 1: Titles & Axis Labels */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
@@ -819,124 +1006,230 @@ export default function StudentGraphCanvas({
             </div>
           </div>
 
-          {/* Row 2: Axis Limits & Steps */}
-          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-900/60 p-2.5 rounded-xl border border-slate-700/60">
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Min</label>
-              <input
-                type="number"
-                value={xMin}
-                onChange={(e) => setXMin(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Max</label>
-              <input
-                type="number"
-                value={xMax}
-                onChange={(e) => setXMax(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Step</label>
-              <input
-                type="number"
-                value={xStep}
-                onChange={(e) => setXStep(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Min</label>
-              <input
-                type="number"
-                value={yMin}
-                onChange={(e) => setYMin(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Max</label>
-              <input
-                type="number"
-                value={yMax}
-                onChange={(e) => setYMax(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Step</label>
-              <input
-                type="number"
-                value={yStep}
-                onChange={(e) => setYStep(e.target.value)}
-                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
-              />
-            </div>
-          </div>
-
-          {/* Row 3: Add Coordinates */}
-          <div className="space-y-2">
-            <span className="text-[10.5px] font-bold text-slate-300 block">
-              Plotted Coordinate Points ({coordinates.length} points)
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="number"
-                value={newCoordX}
-                onChange={(e) => setNewCoordX(e.target.value)}
-                placeholder="X value"
-                className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
-              />
-              <input
-                type="number"
-                value={newCoordY}
-                onChange={(e) => setNewCoordY(e.target.value)}
-                placeholder="Y value"
-                className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
-              />
-              <input
-                type="text"
-                value={newCoordLabel}
-                onChange={(e) => setNewCoordLabel(e.target.value)}
-                placeholder="Label (optional)"
-                className="w-36 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
-              />
+          {/* NORMAL BELL CURVE CONTROLS */}
+          {activeCurveMode === 'normal' && (
+            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-sky-500/40 space-y-3">
+              <span className="text-[11px] font-black text-sky-300 uppercase tracking-wide block">
+                🔔 Normal Bell Curve Parameters &amp; Shading
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Mean (μ)</label>
+                  <input
+                    type="number"
+                    value={normalMean}
+                    onChange={(e) => setNormalMean(parseFloat(e.target.value) || 0)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Std Dev (σ)</label>
+                  <input
+                    type="number"
+                    min="0.1"
+                    step="0.5"
+                    value={normalStdDev}
+                    onChange={(e) => setNormalStdDev(parseFloat(e.target.value) || 1)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Z-Cutoff (|Z|)</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={normalZCutoff}
+                    onChange={(e) => setNormalZCutoff(parseFloat(e.target.value) || 1.96)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Shaded Region</label>
+                  <select
+                    value={normalShading}
+                    onChange={(e) => setNormalShading(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  >
+                    <option value="none">No Shading</option>
+                    <option value="left_tail">Left Tail (Z ≤ -z)</option>
+                    <option value="right_tail">Right Tail (Z ≥ +z)</option>
+                    <option value="two_tails">Two Tails (|Z| ≥ z)</option>
+                    <option value="middle">Center Area (-z ≤ Z ≤ +z)</option>
+                  </select>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={handleAddPoint}
-                className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg text-xs cursor-pointer"
+                onClick={() => drawNormalCurve(normalShading, normalMean, normalStdDev, normalZCutoff, graphTitle)}
+                className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white font-extrabold rounded-lg text-xs shadow-sm cursor-pointer flex items-center gap-1.5"
               >
-                + Add Point
+                <span>🔔</span>
+                <span>Render Normal Bell Curve to Canvas</span>
               </button>
             </div>
+          )}
 
-            {/* Coordinate chips */}
-            {coordinates.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {coordinates.map((pt, idx) => (
-                  <span
-                    key={idx}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-200"
-                  >
-                    <span className="font-mono text-red-400 font-bold">•</span>
-                    <span>{pt.label || `(${pt.x}, ${pt.y})`}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemovePoint(idx)}
-                      className="text-slate-400 hover:text-red-400 font-bold ml-1 cursor-pointer"
-                      title="Remove coordinate"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
+          {/* SIGMOIDAL DOSE-RESPONSE CONTROLS */}
+          {activeCurveMode === 'sigmoid' && (
+            <div className="bg-slate-900/80 p-3.5 rounded-xl border border-emerald-500/40 space-y-3">
+              <span className="text-[11px] font-black text-emerald-300 uppercase tracking-wide block">
+                🧪 Sigmoidal / Logistic Dose-Response Parameters
+              </span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">EC50 (Half-Max Concentration)</label>
+                  <input
+                    type="number"
+                    value={sigmoidEC50}
+                    onChange={(e) => setSigmoidEC50(parseFloat(e.target.value) || 10)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Hill Slope / Steepness</label>
+                  <input
+                    type="number"
+                    step="0.2"
+                    value={sigmoidSlope}
+                    onChange={(e) => setSigmoidSlope(parseFloat(e.target.value) || 1)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => drawSigmoidCurve(sigmoidEC50, sigmoidSlope, graphTitle)}
+                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold rounded-lg text-xs shadow-sm cursor-pointer flex items-center gap-1.5"
+              >
+                <span>🧪</span>
+                <span>Render Sigmoidal Curve to Canvas</span>
+              </button>
+            </div>
+          )}
+
+          {/* CARTESIAN AXIS LIMITS & COORDINATES */}
+          {activeCurveMode === 'cartesian' && (
+            <>
+              {/* Row 2: Axis Limits & Steps */}
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-900/60 p-2.5 rounded-xl border border-slate-700/60">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Min</label>
+                  <input
+                    type="number"
+                    value={xMin}
+                    onChange={(e) => setXMin(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Max</label>
+                  <input
+                    type="number"
+                    value={xMax}
+                    onChange={(e) => setXMax(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">X-Step</label>
+                  <input
+                    type="number"
+                    value={xStep}
+                    onChange={(e) => setXStep(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Min</label>
+                  <input
+                    type="number"
+                    value={yMin}
+                    onChange={(e) => setYMin(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Max</label>
+                  <input
+                    type="number"
+                    value={yMax}
+                    onChange={(e) => setYMax(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-400 mb-0.5">Y-Step</label>
+                  <input
+                    type="number"
+                    value={yStep}
+                    onChange={(e) => setYStep(e.target.value)}
+                    className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: Add Coordinates */}
+              <div className="space-y-2">
+                <span className="text-[10.5px] font-bold text-slate-300 block">
+                  Plotted Coordinate Points ({coordinates.length} points)
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    value={newCoordX}
+                    onChange={(e) => setNewCoordX(e.target.value)}
+                    placeholder="X value"
+                    className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+                  />
+                  <input
+                    type="number"
+                    value={newCoordY}
+                    onChange={(e) => setNewCoordY(e.target.value)}
+                    placeholder="Y value"
+                    className="w-24 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+                  />
+                  <input
+                    type="text"
+                    value={newCoordLabel}
+                    onChange={(e) => setNewCoordLabel(e.target.value)}
+                    placeholder="Label (optional)"
+                    className="w-36 px-2 py-1 bg-slate-900 border border-slate-700 rounded text-white text-xs font-medium"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddPoint}
+                    className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg text-xs cursor-pointer"
+                  >
+                    + Add Point
+                  </button>
+                </div>
+
+                {/* Coordinate chips */}
+                {coordinates.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {coordinates.map((pt, idx) => (
+                      <span
+                        key={idx}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-200"
+                      >
+                        <span className="font-mono text-red-400 font-bold">•</span>
+                        <span>{pt.label || `(${pt.x}, ${pt.y})`}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePoint(idx)}
+                          className="text-slate-400 hover:text-red-400 font-bold ml-1 cursor-pointer"
+                          title="Remove coordinate"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           {/* Options & Action button */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-700">

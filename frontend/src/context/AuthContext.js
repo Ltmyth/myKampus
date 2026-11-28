@@ -20,6 +20,8 @@ export function AuthProvider({ children }) {
     if (storedUser && storedTokens) {
       try {
         setUser(JSON.parse(storedUser));
+        // Refresh latest profile dynamically from backend in background to keep assigned faculties & permissions fresh
+        refreshUserProfile();
       } catch (e) {
         localStorage.removeItem('ciu_user');
         localStorage.removeItem('ciu_tokens');
@@ -99,6 +101,22 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const refreshUserProfile = async () => {
+    try {
+      const storedTokens = localStorage.getItem('ciu_tokens');
+      if (!storedTokens) return null;
+      const data = await api.get('/auth/profile/');
+      if (data && data.id) {
+        localStorage.setItem('ciu_user', JSON.stringify(data));
+        setUser(data);
+        return data;
+      }
+    } catch (e) {
+      // silent
+    }
+    return null;
+  };
+
   const reauthenticate = (tokens, userProfile) => {
     if (tokens) {
       localStorage.setItem('ciu_tokens', JSON.stringify(tokens));
@@ -110,7 +128,7 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, reauthenticate }}>
+    <AuthContext.Provider value={{ user, loading, login, register, logout, reauthenticate, refreshUserProfile }}>
       {children}
     </AuthContext.Provider>
   );

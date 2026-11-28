@@ -66,9 +66,45 @@ class User(AbstractUser):
         if self.reg_number:
             return self.reg_number
         if self.role == 'student':
-            f_code = (self.faculty.code if self.faculty else 'SOBAT').upper().replace(' ', '')
+            fac = self.faculty or (self.get_assigned_faculties_qs().first() if hasattr(self, 'get_assigned_faculties_qs') else None)
+            f_code = (fac.code if fac else 'CIU').upper().replace(' ', '')
             return f"2026{f_code}-A{self.id:03d}"
         return ''
+
+    def get_assigned_faculties_qs(self):
+        """
+        Dynamically return all faculties associated with this user across all assignment vectors:
+        direct foreign key (faculty), many-to-many assigned_faculties, dean assignment,
+        secretary assignment, assigned courses/units, or student course enrollments.
+        """
+        if not self.pk:
+            return Faculty.objects.none()
+
+        fac_ids = set()
+        if self.faculty_id:
+            fac_ids.add(self.faculty_id)
+
+        # Many-to-many assigned faculties
+        fac_ids.update(self.assigned_faculties.values_list('id', flat=True))
+
+        # Dean of faculty
+        fac_ids.update(Faculty.objects.filter(dean=self).values_list('id', flat=True))
+
+        # Secretary of faculty
+        fac_ids.update(Faculty.objects.filter(secretary=self).values_list('id', flat=True))
+
+        # Fallback for lecturers if neither direct faculty nor assigned_faculties is explicitly set
+        if not fac_ids:
+            fac_ids.update(Faculty.objects.filter(assigned_lecturers=self).values_list('id', flat=True))
+            fac_ids.update(Faculty.objects.filter(courses__units__lecturers=self).values_list('id', flat=True))
+            fac_ids.update(Faculty.objects.filter(courses__in=self.assigned_courses.all()).values_list('id', flat=True))
+
+        # Student enrolled courses/applications
+        if self.role == 'student':
+            fac_ids.update(Faculty.objects.filter(courses__assigned_students=self).values_list('id', flat=True))
+            fac_ids.update(Faculty.objects.filter(courses__applications__student=self, courses__applications__status='approved').values_list('id', flat=True))
+
+        return Faculty.objects.filter(id__in=fac_ids).distinct()
 
     @property
     def phone_number(self):

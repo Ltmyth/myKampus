@@ -70,6 +70,9 @@ def resolve_user_faculty(user):
             if course and course.faculty:
                 fac = course.faculty
 
+    if not fac and hasattr(user, 'get_assigned_faculties_qs'):
+        fac = user.get_assigned_faculties_qs().first()
+
     user._resolved_faculty = fac
     return fac
 
@@ -120,9 +123,12 @@ class UserSerializer(serializers.ModelSerializer):
         return fac.code if fac else None
 
     def get_assigned_faculty_details(self, obj):
-        facs = list(obj.assigned_faculties.all())
-        if not facs and obj.faculty:
-            facs = [obj.faculty]
+        if hasattr(obj, 'get_assigned_faculties_qs'):
+            facs = list(obj.get_assigned_faculties_qs())
+        else:
+            facs = list(obj.assigned_faculties.all())
+            if not facs and obj.faculty:
+                facs = [obj.faculty]
         return [{'id': f.id, 'code': f.code, 'name': f.name} for f in facs]
 
     def get_assigned_course_unit_details(self, obj):
@@ -261,9 +267,12 @@ class AdminUserSerializer(serializers.ModelSerializer):
         return fac.code if fac else None
 
     def get_assigned_faculty_details(self, obj):
-        facs = list(obj.assigned_faculties.all())
-        if not facs and obj.faculty:
-            facs = [obj.faculty]
+        if hasattr(obj, 'get_assigned_faculties_qs'):
+            facs = list(obj.get_assigned_faculties_qs())
+        else:
+            facs = list(obj.assigned_faculties.all())
+            if not facs and obj.faculty:
+                facs = [obj.faculty]
         return [{'id': f.id, 'code': f.code, 'name': f.name} for f in facs]
 
     def get_assigned_course_unit_details(self, obj):
@@ -910,9 +919,9 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
             data['grading_status'] = 'Graded'
             data['passed'] = bool(instance.passed if instance.passed is not None else (instance.score >= 50.0))
 
-        # Mask score for student users if results are NOT released by the Academic Registrar yet!
+        # Mask score for student users if results are NOT released by the Academic Registrar yet (for completed attempts)!
         if request and request.user and request.user.role == 'student':
-            if not instance.exam.is_results_released:
+            if instance.completed_at and not instance.exam.is_results_released:
                 data['score'] = None
                 data['answers'] = {}
                 data['results_released'] = False
@@ -1230,7 +1239,7 @@ class TestAttemptSerializer(serializers.ModelSerializer):
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
         if request and request.user and request.user.role == 'student':
-            if not instance.test.is_results_released:
+            if instance.completed_at and not instance.test.is_results_released:
                 data['score'] = None
                 data['answers'] = {}
                 data['feedback'] = None

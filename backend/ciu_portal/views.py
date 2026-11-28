@@ -443,6 +443,11 @@ def get_user_assigned_faculties(user):
     if user.role in ['admin', 'platform_coordinator', 'registrar', 'dvc', 'vc']:
         return Faculty.objects.all()
     
+    if hasattr(user, 'get_assigned_faculties_qs'):
+        qs = user.get_assigned_faculties_qs()
+        if qs.exists():
+            return qs
+
     if user.role == 'lecturer':
         fac_ids = set()
         if user.faculty_id:
@@ -2814,23 +2819,8 @@ class FacultyViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user or not user.is_authenticated:
             return Faculty.objects.none()
-        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary', 'lecturer', 'student']:
             return get_user_assigned_faculties(user).order_by('code')
-        if user.role == 'lecturer':
-            return Faculty.objects.filter(
-                models.Q(courses__units__lecturers=user) | models.Q(id=user.faculty_id)
-            ).distinct().order_by('code')
-        if user.role == 'student':
-            student_fac_ids = set()
-            if user.faculty_id:
-                student_fac_ids.add(user.faculty_id)
-            for c in user.assigned_courses.all():
-                if c.faculty_id:
-                    student_fac_ids.add(c.faculty_id)
-            for app in user.course_applications.filter(status='approved').select_related('course'):
-                if app.course and app.course.faculty_id:
-                    student_fac_ids.add(app.course.faculty_id)
-            return Faculty.objects.filter(id__in=student_fac_ids).order_by('code')
         return Faculty.objects.all().order_by('code')
 
     def get_permissions(self):
@@ -4308,6 +4298,8 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         user = request.user
+        if user.role in ['faculty_admin', 'faculty_secretary']:
+            return Response({'detail': 'Permission Denied: Faculty Secretaries cannot set or edit examinations.'}, status=status.HTTP_403_FORBIDDEN)
         is_admin = user and (user.role == 'admin' or user.is_superuser)
         time_fields = ['scheduled_start', 'due_date', 'duration_minutes', 'duration']
         for tf in time_fields:
@@ -4805,9 +4797,15 @@ class ExamViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Permission Denied: Only authorized staff and lecturers can monitor student exam status.'}, status=status.HTTP_403_FORBIDDEN)
         
         if is_lecturer and not is_staff:
-            is_exam_owner = exam.lecturer_id == user.id
+            is_exam_owner = (
+                exam.lecturer_id == user.id or
+                (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists()) or
+                user.assigned_course_units.filter(id=exam.course_unit_id).exists() or
+                exam.timetables.filter(models.Q(lecturer=user) | models.Q(invigilator=user)).exists() or
+                (exam.course and user.assigned_courses.filter(id=exam.course_id).exists())
+            )
             if not is_exam_owner:
-                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set exams.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set or assigned exams.'}, status=status.HTTP_403_FORBIDDEN)
 
         courses = [exam.course] + list(exam.additional_courses.all())
         course_ids = [c.id for c in courses if c]
@@ -5744,6 +5742,30 @@ class ExamViewSet(viewsets.ModelViewSet):
             if not exam:
                 return Response({'detail': 'Exam not found.'}, status=status.HTTP_404_NOT_FOUND)
         student = request.user
+        now = timezone.now()
+
+        # Check for active attempt first to allow seamless resumption after blackout/browser close
+        active_exam_attempt = ExamAttempt.objects.filter(student=student, exam=exam, completed_at__isnull=True).first()
+        if active_exam_attempt:
+            effective_stop = None
+            if active_exam_attempt.started_at and exam.duration_minutes:
+                effective_stop = active_exam_attempt.started_at + timezone.timedelta(minutes=exam.duration_minutes)
+            if exam.due_date:
+                effective_stop = min(effective_stop, exam.due_date) if effective_stop else exam.due_date
+
+            grace_cutoff = (effective_stop + timezone.timedelta(minutes=3)) if effective_stop else None
+            if grace_cutoff and now > grace_cutoff:
+                auto_finalize_expired_attempts(exam=exam, student=student)
+                return Response({'detail': 'Your examination period and 3-minute grace period have expired. Your attempt has been submitted.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            started_at_eat = timezone.localtime(active_exam_attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if active_exam_attempt.started_at else 'Unknown'
+            log_system_event(
+                student,
+                "EXAM_ATTEMPT_RESUMED",
+                level="INFO",
+                details=f"Exam '{exam.title}' attempt resumed by student {student.username} after blackout or disconnect. Original Student Started (EAT): {started_at_eat}."
+            )
+            return Response(ExamAttemptSerializer(active_exam_attempt, context={'request': request}).data)
 
         if student.must_change_password:
             log_system_event(
@@ -5832,20 +5854,6 @@ class ExamViewSet(viewsets.ModelViewSet):
         # Auto-finalize any elapsed attempts
         auto_finalize_expired_attempts(exam=exam, student=student)
 
-        existing = ExamAttempt.objects.filter(student=request.user, exam=exam)
-        if existing.exists():
-            attempt = existing.first()
-            if attempt.completed_at:
-                return Response({'detail': 'You have already completed this exam.'}, status=status.HTTP_400_BAD_REQUEST)
-            started_at_eat = timezone.localtime(attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if attempt.started_at else 'Unknown'
-            log_system_event(
-                student,
-                "EXAM_ATTEMPT_RESUMED",
-                level="INFO",
-                details=f"Exam '{exam.title}' attempt resumed by student {student.username}. Original Student Started (EAT): {started_at_eat}."
-            )
-            return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
-
         # Late attempt detection (attempt started after scheduled stop time)
         is_late = False
         if exam.scheduled_start:
@@ -5862,6 +5870,31 @@ class ExamViewSet(viewsets.ModelViewSet):
             details=f"Exam '{exam.title}' launched successfully by student {student.username}. Student Started (EAT): {started_at_eat}."
         )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
+    def allow_reattempt(self, request, pk=None):
+        exam = self.get_object()
+        user = request.user
+        if user.role not in ['admin', 'platform_coordinator'] and not user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only system administrators can allow examination reattempts.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        attempt_id = request.data.get('attempt_id')
+        student_id = request.data.get('student_id')
+        attempt = None
+        if attempt_id:
+            attempt = ExamAttempt.objects.filter(exam=exam, id=attempt_id).first()
+        elif student_id:
+            attempt = ExamAttempt.objects.filter(exam=exam, student_id=student_id).order_by('-started_at').first()
+        if not attempt:
+            return Response({'detail': 'Exam attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        view = ExamAttemptViewSet()
+        view.request = request
+        view.kwargs = {'pk': attempt.id}
+        view.format_kwarg = None
+        return view.allow_reattempt(request, pk=attempt.id)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.AllowAny])
     def export_csv(self, request, pk=None):
@@ -5990,7 +6023,8 @@ def auto_finalize_expired_attempts(exam=None, test=None, student=None):
                 q_pts = float(q.points or 1.0)
                 total_pts += q_pts
                 ans = answers.get(str(q.id))
-                if ans is not None and str(ans).strip().upper() == str(q.correct_option or '').strip().upper():
+                ans_str = (ans.get('text', '') if isinstance(ans, dict) else str(ans or '')).strip().upper()
+                if ans is not None and q.correct_option and ans_str == str(q.correct_option).strip().upper():
                     earned_pts += q_pts
             if total_pts <= 0:
                 total_pts = float(exam_questions.count() or 1.0)
@@ -6037,11 +6071,12 @@ def auto_finalize_expired_attempts(exam=None, test=None, student=None):
             for q in test_questions:
                 ans = answers.get(str(q.id))
                 if ans is not None:
+                    ans_val = ans.get('text', '') if isinstance(ans, dict) else str(ans)
                     if q.question_type == 'short':
-                        if str(ans).strip().lower() == str(q.correct_answer).strip().lower():
+                        if ans_val.strip().lower() == str(q.correct_answer or '').strip().lower():
                             earned += q.points
                     else:
-                        if str(ans).strip().upper() == str(q.correct_answer).strip().upper():
+                        if ans_val.strip().upper() == str(q.correct_answer or '').strip().upper():
                             earned += q.points
             score_pct = (earned / total_pts * 100.0) if total_pts > 0 else 0.0
             att.score = round(score_pct, 2)
@@ -6174,6 +6209,79 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
 
+    @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
+    def allow_reattempt(self, request, pk=None):
+        """
+        Allows system administrators (admin, platform_coordinator, superuser) to grant a candidate
+        reattempt on an examination in case of false submission, while assessment time is still active.
+        """
+        user = request.user
+        if user.role not in ['admin', 'platform_coordinator'] and not user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only system administrators can allow examination reattempts.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        attempt = self.get_object()
+        exam = attempt.exam
+        now = timezone.now()
+
+        # Check if assessment time is still active or going on
+        grace_window = timezone.timedelta(minutes=3)
+        is_active = True
+        reason = ""
+
+        if exam.due_date and now > (exam.due_date + grace_window):
+            is_active = False
+            reason = f"The exam due date ({timezone.localtime(exam.due_date).strftime('%Y-%m-%d %H:%M')} EAT) has passed."
+        elif exam.scheduled_start and exam.duration_minutes:
+            exam_cutoff = exam.scheduled_start + timezone.timedelta(minutes=exam.duration_minutes + 3)
+            if now > exam_cutoff:
+                is_active = False
+                reason = f"The scheduled exam period ended at {timezone.localtime(exam_cutoff).strftime('%Y-%m-%d %H:%M')} EAT."
+
+        force = bool(request.data.get('force', False))
+        if not is_active and not force:
+            return Response(
+                {'detail': f"Assessment time is no longer active. {reason} System admins can only allow reattempts while assessment time is active."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        additional_minutes = int(request.data.get('additional_minutes', 0) or 0)
+        reset_answers = bool(request.data.get('reset_answers', False))
+
+        if attempt.completed_at and now > attempt.completed_at:
+            locked_duration = now - attempt.completed_at
+            if attempt.started_at:
+                attempt.started_at = attempt.started_at + locked_duration
+
+        if additional_minutes > 0:
+            if attempt.started_at:
+                attempt.started_at = attempt.started_at + timezone.timedelta(minutes=additional_minutes)
+
+        if reset_answers:
+            attempt.answers = {}
+
+        attempt.completed_at = None
+        attempt.auto_submitted_reason = None
+        attempt.submission_type = 'manual'
+        attempt.tab_switches_count = 0
+        attempt.is_graded = False
+        attempt.passed = False
+        attempt.save()
+
+        log_system_event(
+            user,
+            "EXAM_ATTEMPT_REOPENED_FOR_REATTEMPT",
+            level="AUDIT",
+            details=f"System Admin {user.username} allowed student {attempt.student.username} to reattempt exam '{exam.title}' (Attempt ID: {attempt.id}) due to false submission. Progress restored, assessment reopened."
+        )
+
+        return Response({
+            'detail': f"Reattempt successfully granted for candidate {attempt.student.username}. The attempt has been reopened and the student can resume their examination.",
+            'attempt': ExamAttemptSerializer(attempt, context={'request': request}).data
+        }, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
     def submit_exam(self, request, pk=None):
         attempt = self.get_object()
@@ -6253,8 +6361,10 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 has_structured = True
             else:
                 student_choice = merged_answers.get(str(q.id))
-                if student_choice is not None and str(student_choice).strip().upper() == str(q.correct_option or '').strip().upper():
-                    earned_pts += q_pts
+                if student_choice is not None:
+                    choice_str = (student_choice.get('text', '') if isinstance(student_choice, dict) else str(student_choice)).strip().upper()
+                    if q.correct_option and choice_str == str(q.correct_option).strip().upper():
+                        earned_pts += q_pts
 
         if total_pts <= 0:
             total_pts = float(exam_questions.count() or 1.0)
@@ -6377,7 +6487,8 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 earned_pts += min(max(0.0, awarded), q_pts)
             else:
                 ans = answers.get(str(q.id))
-                if ans is not None and str(ans).strip().upper() == str(q.correct_option or '').strip().upper():
+                ans_str = (ans.get('text', '') if isinstance(ans, dict) else str(ans or '')).strip().upper()
+                if ans is not None and q.correct_option and ans_str == str(q.correct_option).strip().upper():
                     earned_pts += q_pts
 
         if total_pts <= 0:
@@ -6757,9 +6868,14 @@ class TestViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Permission Denied: Only authorized staff and lecturers can monitor student test status.'}, status=status.HTTP_403_FORBIDDEN)
         
         if is_lecturer and not is_staff:
-            is_test_owner = test.lecturer_id == user.id
+            is_test_owner = (
+                test.lecturer_id == user.id or
+                (test.course_unit and test.course_unit.lecturers.filter(id=user.id).exists()) or
+                user.assigned_course_units.filter(id=test.course_unit_id).exists() or
+                (test.course and user.assigned_courses.filter(id=test.course_id).exists())
+            )
             if not is_test_owner:
-                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set tests.'}, status=status.HTTP_403_FORBIDDEN)
+                return Response({'detail': 'Permission Denied: You can only monitor student status and submissions for your own set or assigned tests.'}, status=status.HTTP_403_FORBIDDEN)
 
         courses = [test.course] + list(test.additional_courses.all())
         course_ids = [c.id for c in courses if c]
@@ -7253,6 +7369,30 @@ class TestViewSet(viewsets.ModelViewSet):
     def start_attempt(self, request, pk=None):
         test_obj = self.get_object()
         student = request.user
+        now = timezone.now()
+
+        # Check for active attempt first to allow seamless resumption after blackout/browser close
+        active_attempt = TestAttempt.objects.filter(student=student, test=test_obj, completed_at__isnull=True).first()
+        if active_attempt:
+            effective_stop = None
+            if active_attempt.started_at and test_obj.duration_minutes:
+                effective_stop = active_attempt.started_at + timezone.timedelta(minutes=test_obj.duration_minutes)
+            if test_obj.due_date:
+                effective_stop = min(effective_stop, test_obj.due_date) if effective_stop else test_obj.due_date
+
+            grace_cutoff = (effective_stop + timezone.timedelta(minutes=3)) if effective_stop else None
+            if grace_cutoff and now > grace_cutoff:
+                auto_finalize_expired_attempts(test=test_obj, student=student)
+                return Response({'detail': 'Your test duration and 3-minute grace period have expired. Your attempt has been submitted.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            started_at_eat = timezone.localtime(active_attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if active_attempt.started_at else 'Unknown'
+            log_system_event(
+                student,
+                "TEST_ATTEMPT_RESUMED",
+                level="INFO",
+                details=f"Test '{test_obj.title}' (Attempt #{active_attempt.attempt_number}) resumed by student {student.username} after blackout or disconnect. Original Student Started (EAT): {started_at_eat}."
+            )
+            return Response(TestAttemptSerializer(active_attempt, context={'request': request}).data)
 
         if student.must_change_password:
             log_system_event(
@@ -7344,17 +7484,6 @@ class TestViewSet(viewsets.ModelViewSet):
             )
             return Response({'detail': f'Maximum allowed attempts ({test_obj.allowed_attempts}) reached for this test.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        active_attempt = user_attempts.filter(completed_at__isnull=True).first()
-        if active_attempt:
-            started_at_eat = timezone.localtime(active_attempt.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if active_attempt.started_at else 'Unknown'
-            log_system_event(
-                student,
-                "TEST_ATTEMPT_RESUMED",
-                level="INFO",
-                details=f"Test '{test_obj.title}' (Attempt #{active_attempt.attempt_number}) resumed by student {student.username}. Original Student Started (EAT): {started_at_eat}."
-            )
-            return Response(TestAttemptSerializer(active_attempt, context={'request': request}).data)
-
         # Detect late attempt if started after scheduled stop time
         is_late = False
         if test_obj.scheduled_start:
@@ -7376,6 +7505,31 @@ class TestViewSet(viewsets.ModelViewSet):
             details=f"Test '{test_obj.title}' (Attempt #{attempt.attempt_number}) launched successfully by student {student.username}. Student Started (EAT): {started_at_eat}."
         )
         return Response(TestAttemptSerializer(attempt, context={'request': request}).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
+    def allow_reattempt(self, request, pk=None):
+        test_obj = self.get_object()
+        user = request.user
+        if user.role not in ['admin', 'platform_coordinator'] and not user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only system administrators can allow test reattempts.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        attempt_id = request.data.get('attempt_id')
+        student_id = request.data.get('student_id')
+        attempt = None
+        if attempt_id:
+            attempt = TestAttempt.objects.filter(test=test_obj, id=attempt_id).first()
+        elif student_id:
+            attempt = TestAttempt.objects.filter(test=test_obj, student_id=student_id).order_by('-started_at').first()
+        if not attempt:
+            return Response({'detail': 'Test attempt not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        view = TestAttemptViewSet()
+        view.request = request
+        view.kwargs = {'pk': attempt.id}
+        view.format_kwarg = None
+        return view.allow_reattempt(request, pk=attempt.id)
 
     @action(detail=True, methods=['get'], permission_classes=[permissions.AllowAny])
     def export_csv(self, request, pk=None):
@@ -7559,6 +7713,78 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
 
+    @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
+    def allow_reattempt(self, request, pk=None):
+        """
+        Allows system administrators (admin, platform_coordinator, superuser) to grant a candidate
+        reattempt on a continuous assessment test in case of false submission, while assessment time is still active.
+        """
+        user = request.user
+        if user.role not in ['admin', 'platform_coordinator'] and not user.is_superuser:
+            return Response(
+                {'detail': 'Permission Denied: Only system administrators can allow test reattempts.'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+
+        attempt = self.get_object()
+        test_obj = attempt.test
+        now = timezone.now()
+
+        # Check if assessment time is still active or going on
+        grace_window = timezone.timedelta(minutes=3)
+        is_active = True
+        reason = ""
+
+        if test_obj.due_date and now > (test_obj.due_date + grace_window):
+            is_active = False
+            reason = f"The test due date ({timezone.localtime(test_obj.due_date).strftime('%Y-%m-%d %H:%M')} EAT) has passed."
+        elif test_obj.scheduled_start and test_obj.duration_minutes:
+            test_cutoff = test_obj.scheduled_start + timezone.timedelta(minutes=test_obj.duration_minutes + 3)
+            if now > test_cutoff:
+                is_active = False
+                reason = f"The scheduled test period ended at {timezone.localtime(test_cutoff).strftime('%Y-%m-%d %H:%M')} EAT."
+
+        force = bool(request.data.get('force', False))
+        if not is_active and not force:
+            return Response(
+                {'detail': f"Assessment time is no longer active. {reason} System admins can only allow reattempts while assessment time is active."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        additional_minutes = int(request.data.get('additional_minutes', 0) or 0)
+        reset_answers = bool(request.data.get('reset_answers', False))
+
+        if attempt.completed_at and now > attempt.completed_at:
+            locked_duration = now - attempt.completed_at
+            if attempt.started_at:
+                attempt.started_at = attempt.started_at + locked_duration
+
+        if additional_minutes > 0:
+            if attempt.started_at:
+                attempt.started_at = attempt.started_at + timezone.timedelta(minutes=additional_minutes)
+
+        if reset_answers:
+            attempt.answers = {}
+
+        attempt.completed_at = None
+        attempt.auto_submitted_reason = None
+        attempt.submission_type = 'manual'
+        attempt.tab_switches_count = 0
+        attempt.passed = False
+        attempt.save()
+
+        log_system_event(
+            user,
+            "TEST_ATTEMPT_REOPENED_FOR_REATTEMPT",
+            level="AUDIT",
+            details=f"System Admin {user.username} allowed student {attempt.student.username} to reattempt test '{test_obj.title}' (Attempt ID: {attempt.id}) due to false submission. Progress restored, assessment reopened."
+        )
+
+        return Response({
+            'detail': f"Reattempt successfully granted for candidate {attempt.student.username}. The attempt has been reopened and the student can resume their test.",
+            'attempt': TestAttemptSerializer(attempt, context={'request': request}).data
+        }, status=status.HTTP_200_OK)
+
     @action(detail=True, methods=['post'], url_path='submit', permission_classes=[permissions.IsAuthenticated, IsStudent])
     def submit_test(self, request, pk=None):
         attempt = self.get_object()
@@ -7634,11 +7860,15 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             total_points += q.points
             student_ans = merged_answers.get(str(q.id))
             if student_ans is not None:
+                if isinstance(student_ans, dict):
+                    text_ans = student_ans.get('text', '')
+                else:
+                    text_ans = str(student_ans)
                 if q.question_type == 'short':
-                    if str(student_ans).strip().lower() == str(q.correct_answer).strip().lower():
+                    if str(text_ans).strip().lower() == str(q.correct_answer).strip().lower():
                         earned_points += q.points
                 else:
-                    if str(student_ans).strip().upper() == str(q.correct_answer).strip().upper():
+                    if str(text_ans).strip().upper() == str(q.correct_answer).strip().upper():
                         earned_points += q.points
 
         score_percent = (earned_points / total_points * 100.0) if total_points > 0 else 0.0
@@ -9662,10 +9892,12 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
-        return [permissions.IsAuthenticated(), (IsFacultyAdmin | IsRegistrar | IsAdmin | IsPlatformCoordinator)()]
+        return [permissions.IsAuthenticated(), (IsRegistrar | IsAdmin | IsPlatformCoordinator)()]
 
     def update(self, request, *args, **kwargs):
         user = request.user
+        if user.role in ['faculty_admin', 'faculty_secretary', 'lecturer']:
+            return Response({'detail': 'Permission Denied: Only Academic Registrars and System Administrators can modify exam timetables.'}, status=status.HTTP_403_FORBIDDEN)
         is_admin = user and (user.role == 'admin' or user.is_superuser)
         time_fields = ['exam_date', 'start_time', 'end_time']
         for tf in time_fields:
@@ -9877,7 +10109,10 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                     serializer.validated_data['lecturer'] = course_lec
 
     def perform_create(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
         user = self.request.user
+        if user.role in ['faculty_admin', 'faculty_secretary', 'lecturer', 'student']:
+            raise PermissionDenied("Permission Denied: Only Academic Registrars, Platform Coordinators, and System Administrators can create exam timetables.")
         self._populate_and_validate_timetable(user, serializer)
         timetable = serializer.save(created_by=user)
         target_course_ids = self.request.data.get('target_course_ids') or self.request.data.get('additional_courses', [])
@@ -9887,7 +10122,10 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
         log_system_event(user, f"Exam Timetable Created: {timetable.title} on {timetable.exam_date}", level='INFO')
 
     def perform_update(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
         user = self.request.user
+        if user.role in ['faculty_admin', 'faculty_secretary', 'lecturer', 'student']:
+            raise PermissionDenied("Permission Denied: Only Academic Registrars, Platform Coordinators, and System Administrators can modify exam timetables.")
         self._populate_and_validate_timetable(user, serializer)
         timetable = serializer.save()
         target_course_ids = self.request.data.get('target_course_ids') or self.request.data.get('additional_courses')
@@ -9899,10 +10137,8 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
     def perform_destroy(self, instance):
         from rest_framework.exceptions import PermissionDenied
         user = self.request.user
-        if user.role in ['faculty_admin', 'faculty_secretary']:
-            assigned_facs = get_user_assigned_faculties(user)
-            if instance.faculty not in assigned_facs and (not instance.course or instance.course.faculty not in assigned_facs):
-                raise PermissionDenied("Permission Denied: Faculty Administrators can only delete exam timetables for their respective faculty.")
+        if user.role in ['faculty_admin', 'faculty_secretary', 'lecturer', 'student']:
+            raise PermissionDenied("Permission Denied: Only Academic Registrars, Platform Coordinators, and System Administrators can delete exam timetables.")
         log_system_event(user, f"Exam Timetable Deleted: {instance.title}", level='WARNING')
         instance.delete()
 
@@ -10545,17 +10781,20 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         if user.role == 'student':
             qs = qs.filter(student=user)
         elif user.role == 'lecturer':
-            assigned_units = user.assigned_course_units.all()
-            assigned_courses = user.assigned_courses.all()
+            assigned_units = CourseUnit.objects.filter(models.Q(lecturers=user) | models.Q(id__in=user.assigned_course_units.all()))
+            assigned_courses = get_user_scoped_courses(user)
             qs = qs.filter(
                 models.Q(test__lecturer=user) |
                 models.Q(exam__lecturer=user) |
                 models.Q(test__course_unit__in=assigned_units) |
                 models.Q(exam__course_unit__in=assigned_units) |
+                models.Q(test__additional_course_units__in=assigned_units) |
+                models.Q(exam__additional_course_units__in=assigned_units) |
                 models.Q(test__course_unit__lecturers=user) |
                 models.Q(exam__course_unit__lecturers=user) |
                 models.Q(test__course__in=assigned_courses) |
                 models.Q(exam__course__in=assigned_courses) |
+                models.Q(test__additional_courses__in=assigned_courses) |
                 models.Q(exam__additional_courses__in=assigned_courses) |
                 models.Q(exam__timetables__invigilator=user) |
                 models.Q(exam__timetables__lecturer=user)

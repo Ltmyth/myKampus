@@ -416,7 +416,11 @@ export default function ScorecardModal({
                   <div className="space-y-5 divide-y divide-slate-100">
                     {questions.map((q, idx) => {
                       const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
-                      const studentAns = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+                      const rawAnsText = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+                      // Clean written answer without raw pipe table text lines
+                      const studentAns = typeof rawAnsText === 'string'
+                        ? rawAnsText.split('\n').filter(line => !line.trim().startsWith('|')).join('\n').trim()
+                        : rawAnsText;
                       const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
                       const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
                       const isStructured = q.question_type && q.question_type !== 'mcq';

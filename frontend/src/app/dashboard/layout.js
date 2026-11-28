@@ -9,10 +9,24 @@ import SystemNoticeBanner from '@/components/SystemNoticeBanner';
 import { WorkspaceSkeleton } from '@/components/PortalSkeletons';
 
 export default function DashboardLayout({ children }) {
-  const { user, loading, logout, reauthenticate } = useAuth();
+  const { user, loading, logout, reauthenticate, refreshUserProfile } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Sync profile dynamically on window focus or profile refresh event
+  useEffect(() => {
+    if (!refreshUserProfile) return;
+    const handleRefresh = () => {
+      refreshUserProfile();
+    };
+    window.addEventListener('focus', handleRefresh);
+    window.addEventListener('ciu:user-profile-refresh', handleRefresh);
+    return () => {
+      window.removeEventListener('focus', handleRefresh);
+      window.removeEventListener('ciu:user-profile-refresh', handleRefresh);
+    };
+  }, [refreshUserProfile]);
 
   // Change OTP Password State
   const [currentOtpPass, setCurrentOtpPass] = useState('');
@@ -130,7 +144,7 @@ export default function DashboardLayout({ children }) {
           const serverNow = data.timestamp * 1000;
           const driftSeconds = Math.round(Math.abs(clientNow - serverNow) / 1000);
           const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-          
+
           if (driftSeconds > 120) {
             setClockSkewNotice({
               type: 'skew',
@@ -421,7 +435,7 @@ export default function DashboardLayout({ children }) {
 
   return (
     <div className="flex-1 flex flex-row min-h-screen bg-slate-50">
-      
+
       {/* Sidebar - Desktop */}
       <aside className="hidden md:flex flex-col w-64 bg-brand-dark text-white border-r border-brand-light/10 shadow-lg shrink-0">
         {/* Sidebar Header */}
@@ -481,7 +495,7 @@ export default function DashboardLayout({ children }) {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen">
-        
+
         {/* Header Bar */}
         <header className="flex items-center justify-between px-6 py-4 bg-white border-b border-slate-100 shadow-sm md:shadow-none">
           <div className="flex items-center">
@@ -499,7 +513,7 @@ export default function DashboardLayout({ children }) {
               <p className="text-xs text-slate-500 font-medium hidden sm:block">Welcome, {user.first_name || user.username} ({getRoleLabel(user.role).toUpperCase()})</p>
             </div>
           </div>
-          
+
           <div className="flex items-center space-x-3">
             {/* Live Ugandan Local Time Badge - Clickable to Time & Clock Sync */}
             <Link
@@ -570,9 +584,8 @@ export default function DashboardLayout({ children }) {
                         <div
                           key={notif.id}
                           onClick={() => handleNotificationClick(notif)}
-                          className={`p-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-start space-x-3 ${
-                            !notif.is_read ? 'bg-emerald-50/40' : ''
-                          }`}
+                          className={`p-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-start space-x-3 ${!notif.is_read ? 'bg-emerald-50/40' : ''
+                            }`}
                         >
                           <span className="text-xl shrink-0 mt-0.5">
                             {getNotificationIcon(notif.notification_type || notif.category)}
@@ -605,7 +618,7 @@ export default function DashboardLayout({ children }) {
               <div className="w-2 h-2 bg-brand-emerald rounded-full animate-pulse"></div>
               <span>{user.first_name || user.username} ({getRoleLabel(user.role)})</span>
             </div>
-            
+
             <button
               onClick={logout}
               className="flex items-center space-x-1.5 px-3.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold rounded-xl border border-red-200 transition-all shadow-sm active:scale-95"

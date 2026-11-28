@@ -257,9 +257,31 @@ export default function TestResultsPage({ params }) {
 
         <div className="space-y-4">
           {questions.map((q, idx) => {
-            const studentAns = strVal(attempt.answers?.[strVal(q.id)]);
+            const rawStudentAns = attempt.answers?.[strVal(q.id)] ?? attempt.answers?.[q.id];
+            let studentText = '';
+            let studentGraph = attempt.answers?.[`${q.id}_graph`] || null;
+            let studentTable = null;
+
+            if (typeof rawStudentAns === 'object' && rawStudentAns !== null) {
+              studentText = (rawStudentAns.text || '')
+                .split('\n')
+                .filter(line => !line.trim().startsWith('|'))
+                .join('\n')
+                .trim();
+              if (rawStudentAns.graph_image) studentGraph = rawStudentAns.graph_image;
+              if (rawStudentAns.table_data) studentTable = rawStudentAns.table_data;
+            } else {
+              studentText = String(rawStudentAns || '')
+                .split('\n')
+                .filter(line => !line.trim().startsWith('|'))
+                .join('\n')
+                .trim();
+            }
+
             const correctAns = strVal(q.correct_answer);
-            const isCorrect = studentAns.toUpperCase() === correctAns.toUpperCase();
+            const isCorrect = q.question_type === 'short'
+              ? (studentText && correctAns && studentText.toLowerCase() === correctAns.toLowerCase())
+              : (studentText && correctAns && studentText.toUpperCase() === correctAns.toUpperCase());
 
             return (
               <div key={q.id} className={`p-4 rounded-2xl border transition-all ${isCorrect ? 'bg-emerald-50/50 border-emerald-200' : 'bg-red-50/50 border-red-200'}`}>
@@ -277,11 +299,50 @@ export default function TestResultsPage({ params }) {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 text-xs">
-                  <div className={`p-3 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                  <div className={`p-3 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'} space-y-2`}>
                     <span className="text-[10px] text-slate-500 font-bold uppercase block">Student Selected Answer</span>
-                    <span className={`font-bold text-sm block mt-0.5 ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
-                      {formatAnswerText(q, studentAns)}
+                    <span className={`font-bold text-sm block mt-0.5 whitespace-pre-wrap ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
+                      {formatAnswerText(q, studentText)}
                     </span>
+
+                    {/* Candidate Attached Graph */}
+                    {studentGraph && (
+                      <div className="pt-2 border-t border-slate-200/60 space-y-1">
+                        <span className="text-[10px] font-black uppercase text-indigo-900 block">📈 Attached Plotted Graph:</span>
+                        <img
+                          src={studentGraph}
+                          alt="Student Plotted Graph"
+                          className="max-h-48 rounded-lg border border-indigo-200 bg-white p-1"
+                        />
+                      </div>
+                    )}
+
+                    {/* Candidate Attached Table */}
+                    {studentTable && Array.isArray(studentTable.headers) && studentTable.headers.length > 0 && (
+                      <div className="pt-2 border-t border-slate-200/60 space-y-1">
+                        <span className="text-[10px] font-black uppercase text-amber-900 block">📊 Attached Structured Table:</span>
+                        <div className="overflow-x-auto bg-white rounded-lg border border-amber-200 p-1">
+                          <table className="w-full text-left text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-amber-100/70 border-b border-amber-200">
+                                {studentTable.headers.map((h, hi) => (
+                                  <th key={hi} className="p-1 border-r border-amber-200 font-bold text-amber-950">{h}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(studentTable.rows || []).map((row, ri) => (
+                                <tr key={ri} className="border-b border-slate-100">
+                                  {row.map((cell, ci) => (
+                                    <td key={ci} className="p-1 border-r border-slate-100 text-slate-800 font-medium">{cell || '-'}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="p-3 rounded-xl bg-emerald-100/60 border border-emerald-300">
                     <span className="text-[10px] text-emerald-900 font-bold uppercase block">✓ Official Correct Answer Key</span>
@@ -327,7 +388,18 @@ export default function TestResultsPage({ params }) {
 
 function strVal(val) {
   if (val === undefined || val === null) return '';
-  return String(val).trim();
+  if (typeof val === 'object') {
+    return (val.text || '')
+      .split('\n')
+      .filter(line => !line.trim().startsWith('|'))
+      .join('\n')
+      .trim();
+  }
+  return String(val)
+    .split('\n')
+    .filter(line => !line.trim().startsWith('|'))
+    .join('\n')
+    .trim();
 }
 
 function formatAnswerText(q, key) {

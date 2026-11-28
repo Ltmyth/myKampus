@@ -1,14 +1,17 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { api, formatUgandanTime } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import AlertBanner from '@/components/AlertBanner';
 
 export default function SystemTimeSyncPage() {
+  const router = useRouter();
   const { user } = useAuth();
   const { success: showToastSuccess, warning: showToastWarning, error: showToastError } = useToast();
+  const isExecutive = ['dvc', 'vc', 'dean'].includes(user?.role);
 
   // Clocks state
   const [mounted, setMounted] = useState(false);
@@ -197,7 +200,60 @@ export default function SystemTimeSyncPage() {
 
   return (
     <div className="space-y-6 w-full animate-fade-in p-2 sm:p-4">
-      
+      {/* Welcome Banner */}
+      {user && (
+        <div className="bg-gradient-to-r from-brand-dark via-brand-medium to-brand-light rounded-3xl p-6 md:p-8 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between border border-white/10 relative overflow-hidden">
+          <div className="absolute right-0 top-0 w-80 h-80 bg-white/5 rounded-full -mr-20 -mt-20 pointer-events-none"></div>
+          
+          <div className="space-y-2 z-10">
+            <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">Welcome, {user.first_name || user.username}!</h2>
+            <p className="text-white/80 text-sm max-w-md font-light">
+              Logged in as <span className="font-semibold text-brand-emerald capitalize">{user.role === 'faculty_admin' ? 'Faculty Secretary' : user.role?.replace('_', ' ')}</span>. Manage academic timetables, course exams, and tests.
+            </p>
+          </div>
+          
+          <div className="mt-4 md:mt-0 flex flex-wrap gap-2.5 z-10">
+            {user.role === 'student' && (
+              <>
+                <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                  Take Exam
+                </button>
+                <button onClick={() => router.push('/dashboard/faculty')} className="px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl font-semibold text-sm border border-white/15 transition-all cursor-pointer">
+                  View Class Timetable
+                </button>
+              </>
+            )}
+            {user.role === 'lecturer' && (
+              <>
+                <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                  Create Exam / Test
+                </button>
+              </>
+            )}
+            {user.role === 'faculty_admin' && (
+              <button onClick={() => router.push('/dashboard/faculty')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                Manage Class Timetables
+              </button>
+            )}
+            {user.role === 'registrar' && (
+              <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                Manage Exam Timetables
+              </button>
+            )}
+            {(user.role === 'admin' || user.role === 'platform_coordinator') && (
+              <button onClick={() => router.push('/dashboard/admin')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                Manage Users & Audit Logs
+              </button>
+            )}
+            {isExecutive && (
+              <button onClick={() => router.push('/dashboard/reports')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98] cursor-pointer">
+                View Academic Analytics
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 1. Header Banner */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-slate-200 shadow-sm space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-5">

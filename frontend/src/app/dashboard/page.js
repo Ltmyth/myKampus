@@ -129,58 +129,6 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-8 animate-fade-in max-w-6xl mx-auto">
-      {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-brand-dark via-brand-medium to-brand-light rounded-3xl p-6 md:p-8 text-white shadow-xl flex flex-col md:flex-row md:items-center justify-between border border-white/10 relative overflow-hidden">
-        <div className="absolute right-0 top-0 w-80 h-80 bg-white/5 rounded-full -mr-20 -mt-20 pointer-events-none"></div>
-        
-        <div className="space-y-2 z-10">
-          <h2 className="text-2xl md:text-3xl font-extrabold tracking-tight">Welcome, {user.first_name || user.username}!</h2>
-          <p className="text-white/80 text-sm max-w-md font-light">
-            Logged in as <span className="font-semibold text-brand-emerald capitalize">{user.role === 'faculty_admin' ? 'Faculty Secretary' : user.role.replace('_', ' ')}</span>. Manage academic timetables, course exams, and tests.
-          </p>
-        </div>
-        
-        <div className="mt-4 md:mt-0 flex flex-wrap gap-2.5 z-10">
-          {user.role === 'student' && (
-            <>
-              <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-                Take Exam
-              </button>
-              <button onClick={() => router.push('/dashboard/faculty')} className="px-5 py-2.5 bg-white/10 hover:bg-white/20 text-white rounded-xl font-semibold text-sm border border-white/15 transition-all">
-                View Class Timetable
-              </button>
-            </>
-          )}
-          {user.role === 'lecturer' && (
-            <>
-              <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-                Create Exam / Test
-              </button>
-            </>
-          )}
-          {user.role === 'faculty_admin' && (
-            <button onClick={() => router.push('/dashboard/faculty')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-              Manage Class Timetables
-            </button>
-          )}
-          {user.role === 'registrar' && (
-            <button onClick={() => router.push('/dashboard/exams')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-              Manage Exam Timetables
-            </button>
-          )}
-          {(user.role === 'admin' || user.role === 'platform_coordinator') && (
-            <button onClick={() => router.push('/dashboard/admin')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-              Manage Users & Audit Logs
-            </button>
-          )}
-          {isExecutive && (
-            <button onClick={() => router.push('/dashboard/reports')} className="px-5 py-2.5 bg-brand-emerald hover:bg-brand-emerald/90 text-brand-dark rounded-xl font-bold text-sm shadow-md transition-all active:scale-[0.98]">
-              View Academic Analytics
-            </button>
-          )}
-        </div>
-      </div>
-
       {/* ASSIGNED FACULTY / MULTIPLE FACULTIES SECTION */}
       <div className="bg-white rounded-3xl p-6 md:p-7 shadow-sm border border-slate-200 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
@@ -190,7 +138,7 @@ export default function DashboardPage() {
             </span>
             <div>
               <h3 className="text-base font-extrabold text-slate-900 tracking-tight">
-                {assignedFaculties.length > 1 ? `Actual Assigned Faculties (${assignedFaculties.length})` : 'Assigned Academic Faculty'}
+                Assigned Faculty{assignedFaculties.length > 1 ? ` (${assignedFaculties.length})` : ''}
               </h3>
               <p className="text-xs text-slate-500 font-medium">
                 Scoped access strictly enforced for {user.role === 'student' ? 'course enrollment and assessments' : 'course units and exam/test setting'}.
