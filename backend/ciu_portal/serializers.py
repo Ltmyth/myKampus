@@ -1,3 +1,4 @@
+from django.db import models
 from django.utils import timezone
 from rest_framework import serializers
 from .models import (
@@ -741,6 +742,124 @@ class ExamSerializer(serializers.ModelSerializer):
     def get_additional_course_unit_details(self, obj):
         return [{'id': u.id, 'name': u.name, 'code': u.code, 'course_id': u.course_id, 'course_code': u.course.code if u.course else ''} for u in obj.additional_course_units.all()]
 
+def _build_attempt_proctoring_summary(obj, assessment_type='exam'):
+    """
+    Aggregates exact camera states (on/off), lens obstruction, no-face-detection incidents,
+    and snapshot telemetry for attachment to exam/test scorecards and lecturer grading panels.
+    Uses exact recorded events and database counts with zero hardcoded fallback numbers.
+    """
+    from .models import ProctorSnapshot
+    from django.utils import timezone
+
+    events = list(obj.camera_events or [])
+    snap_qs = ProctorSnapshot.objects.filter(student=obj.student)
+    if assessment_type == 'exam' and getattr(obj, 'exam_id', None):
+        snap_qs = snap_qs.filter(models.Q(attempt_id=obj.id, assessment_type='exam') | models.Q(exam_id=obj.exam_id))
+    elif assessment_type == 'test' and getattr(obj, 'test_id', None):
+        snap_qs = snap_qs.filter(models.Q(attempt_id=obj.id, assessment_type='test') | models.Q(test_id=obj.test_id))
+    else:
+        snap_qs = snap_qs.filter(attempt_id=obj.id)
+
+    if obj.started_at:
+        snap_qs = snap_qs.filter(captured_at__gte=obj.started_at - timezone.timedelta(minutes=2))
+    if obj.completed_at:
+        snap_qs = snap_qs.filter(captured_at__lte=obj.completed_at + timezone.timedelta(minutes=5))
+
+    snapshots_count = snap_qs.count()
+    flagged_qs = snap_qs.filter(
+        models.Q(is_camera_active=False) |
+        models.Q(camera_state__in=['camera_off', 'camera_blocked', 'face_not_visible']) |
+        (models.Q(flag_reason__isnull=False) & ~models.Q(flag_reason=''))
+    )
+    flagged_snapshots_count = flagged_qs.count()
+
+    # If attempt has no explicit camera_events yet (e.g. legacy snapshot-only attempts),
+    # reconstruct exact chronological state transitions from snapshots without any artificial cap.
+    if not events and snapshots_count > 0:
+        prev_snap_state = None
+        for s in snap_qs.order_by('captured_at').only('captured_at', 'camera_state', 'is_camera_active', 'flag_reason'):
+            st = (s.camera_state or ('camera_on' if s.is_camera_active else 'camera_off')).strip().lower()
+            if st != prev_snap_state:
+                is_v = st in {'camera_off', 'camera_blocked', 'face_not_visible', 'mic_off'} or not s.is_camera_active
+                events.append({
+                    'timestamp': timezone.localtime(s.captured_at).strftime('%Y-%m-%d %H:%M:%S EAT') if s.captured_at else '',
+                    'state': st,
+                    'severity': 'WARNING' if is_v else 'INFO',
+                    'details': s.flag_reason or (f'Camera state recorded: {st.replace("_", " ")}')
+                })
+                prev_snap_state = st
+
+    camera_on_incidents = sum(1 for e in events if (e.get('state') or '').lower() == 'camera_on')
+    camera_off_incidents = sum(1 for e in events if (e.get('state') or '').lower() in ['camera_off', 'mic_off'])
+    camera_blocked_incidents = sum(1 for e in events if (e.get('state') or '').lower() == 'camera_blocked')
+    face_not_visible_incidents = sum(1 for e in events if (e.get('state') or '').lower() == 'face_not_visible')
+
+    current_state = (getattr(obj, 'camera_state', None) or 'unknown').strip().lower()
+    if current_state == 'unknown' and snapshots_count > 0:
+        latest_snap = snap_qs.order_by('-captured_at').first()
+        if latest_snap:
+            current_state = (latest_snap.camera_state or ('camera_on' if latest_snap.is_camera_active else 'camera_off')).strip().lower()
+
+    camera_was_off = camera_off_incidents > 0 or current_state == 'camera_off'
+    camera_was_blocked = camera_blocked_incidents > 0 or current_state == 'camera_blocked'
+    face_not_visible_detected = face_not_visible_incidents > 0 or current_state == 'face_not_visible'
+    computed_total_violations = camera_off_incidents + camera_blocked_incidents + face_not_visible_incidents
+    total_violations = computed_total_violations if events else int(getattr(obj, 'camera_violation_count', 0) or 0)
+    has_violation = bool(total_violations > 0 or camera_was_off or camera_was_blocked or face_not_visible_detected)
+
+    state_labels = {
+        'camera_on': 'Camera On (Verified)',
+        'camera_off': 'Camera Off (Proctoring Violation)',
+        'camera_blocked': 'Camera Blocked / Obstructed (Violation)',
+        'face_not_visible': 'No Face Detected / Turned Away (Violation)',
+        'mic_off': 'Microphone Off (Flagged)',
+        'unknown': 'No Camera Telemetry Recorded',
+    }
+
+    advisory_parts = []
+    if camera_off_incidents > 0:
+        advisory_parts.append(f"Camera OFF / denied ({camera_off_incidents} incident(s))")
+    elif current_state == 'camera_off':
+        advisory_parts.append("Camera OFF / denied")
+    if camera_blocked_incidents > 0:
+        advisory_parts.append(f"Camera blocked/covered ({camera_blocked_incidents} incident(s))")
+    elif current_state == 'camera_blocked':
+        advisory_parts.append("Camera blocked/covered")
+    if face_not_visible_incidents > 0:
+        advisory_parts.append(f"No face detected / turned away ({face_not_visible_incidents} incident(s))")
+    elif current_state == 'face_not_visible':
+        advisory_parts.append("No face detected / turned away")
+
+    if advisory_parts:
+        grading_advisory = (
+            "PROCTORING VIOLATION LOGGED FOR GRADING REVIEW: "
+            + "; ".join(advisory_parts)
+            + ". Lecturers and administrators should consider applicable academic penalty or disqualification per university exam regulations."
+        )
+    elif camera_on_incidents > 0 or current_state == 'camera_on' or snapshots_count > 0:
+        grading_advisory = f"Camera remained active ({camera_on_incidents} verified camera-on session(s)) and candidate visibility was maintained with 0 violations."
+    else:
+        grading_advisory = "No webcam violations recorded for this attempt."
+
+    return {
+        'camera_state': current_state,
+        'camera_state_label': state_labels.get(current_state, current_state.replace('_', ' ').title()),
+        'camera_was_off': camera_was_off,
+        'camera_was_blocked': camera_was_blocked,
+        'face_not_visible_detected': face_not_visible_detected,
+        'camera_on_incidents': camera_on_incidents,
+        'camera_off_incidents': camera_off_incidents,
+        'camera_blocked_incidents': camera_blocked_incidents,
+        'face_not_visible_incidents': face_not_visible_incidents,
+        'total_camera_violations': total_violations,
+        'snapshots_count': snapshots_count,
+        'flagged_snapshots_count': flagged_snapshots_count,
+        'camera_events': events,
+        'has_proctoring_violation': has_violation,
+        'grading_advisory': grading_advisory,
+    }
+
+
 class ExamAttemptSerializer(serializers.ModelSerializer):
     student_name = serializers.SerializerMethodField()
     student_username = serializers.CharField(source='student.username', read_only=True)
@@ -781,6 +900,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     started_at_eat = serializers.SerializerMethodField()
     completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
+    proctoring_summary = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamAttempt
@@ -802,6 +922,9 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
             return 50.0
         return float(getattr(obj.exam, 'pass_mark', 50.0) or 50.0)
 
+    def get_proctoring_summary(self, obj):
+        return _build_attempt_proctoring_summary(obj, assessment_type='exam')
+
     def get_pass_percentage(self, obj):
         if not obj.exam:
             return 50.0
@@ -819,7 +942,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
         if obj.completed_at:
             logs_qs = logs_qs.filter(timestamp__lte=obj.completed_at + timezone.timedelta(minutes=10))
         res = []
-        for l in logs_qs.order_by('timestamp')[:30]:
+        for l in logs_qs.order_by('timestamp'):
             res.append({
                 'id': l.id,
                 'timestamp': l.timestamp,
@@ -1112,6 +1235,7 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     started_at_eat = serializers.SerializerMethodField()
     completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
+    proctoring_summary = serializers.SerializerMethodField()
 
     class Meta:
         model = TestAttempt
@@ -1133,6 +1257,9 @@ class TestAttemptSerializer(serializers.ModelSerializer):
             return 50.0
         return float(getattr(obj.test, 'pass_mark', getattr(obj.test, 'pass_percentage', 50.0)) or 50.0)
 
+    def get_proctoring_summary(self, obj):
+        return _build_attempt_proctoring_summary(obj, assessment_type='test')
+
     def get_pass_percentage(self, obj):
         if not obj.test:
             return 50.0
@@ -1150,7 +1277,7 @@ class TestAttemptSerializer(serializers.ModelSerializer):
         if obj.completed_at:
             logs_qs = logs_qs.filter(timestamp__lte=obj.completed_at + timezone.timedelta(minutes=10))
         res = []
-        for l in logs_qs.order_by('timestamp')[:30]:
+        for l in logs_qs.order_by('timestamp'):
             res.append({
                 'id': l.id,
                 'timestamp': l.timestamp,

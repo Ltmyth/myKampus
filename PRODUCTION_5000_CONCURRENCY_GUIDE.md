@@ -1163,7 +1163,7 @@ python manage.py collectstatic --noinput
 
 # 7. Reload Backend Service Gracefully
 echo "🔄 Reloading Gunicorn backend workers..."
-]
+sudo systemctl restart mykampus-backend
 
 # 8. Frontend Build & Reload
 echo "⚛️ Building Next.js frontend standalone bundle..."

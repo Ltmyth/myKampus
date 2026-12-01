@@ -4401,14 +4401,6 @@ class ExamViewSet(viewsets.ModelViewSet):
             if not assigned_facs.exists():
                 return Exam.objects.none()
 
-            assigned_course_ids = set(user.assigned_courses.filter(faculty__in=assigned_facs).values_list('id', flat=True))
-            assigned_units = CourseUnit.objects.filter(lecturers=user, course__faculty__in=assigned_facs)
-            assigned_courses_from_units = set(Course.objects.filter(units__in=assigned_units, faculty__in=assigned_facs).values_list('id', flat=True))
-            all_assigned_course_ids = assigned_course_ids | assigned_courses_from_units
-
-            if not all_assigned_course_ids and not assigned_units.exists():
-                return Exam.objects.none()
-
             faculty_match = (
                 models.Q(course__faculty__in=assigned_facs) |
                 models.Q(course_unit__course__faculty__in=assigned_facs) |
@@ -4416,20 +4408,12 @@ class ExamViewSet(viewsets.ModelViewSet):
                 models.Q(additional_course_units__course__faculty__in=assigned_facs)
             )
 
-            course_scope = (
-                models.Q(course__id__in=all_assigned_course_ids) |
-                models.Q(course_unit__in=assigned_units) |
-                models.Q(additional_courses__id__in=all_assigned_course_ids) |
-                models.Q(additional_course_units__in=assigned_units)
-            )
-
-            qs = Exam.objects.filter(faculty_match & course_scope).filter(
+            # Strict scoping: Lecturers can only see exams they set themselves,
+            # or exams directly linked to their own timetabled/invigilated slots.
+            qs = Exam.objects.filter(faculty_match).filter(
                 models.Q(lecturer=user) |
-                models.Q(course_unit__lecturers=user) |
-                models.Q(additional_course_units__lecturers=user) |
-                models.Q(course__id__in=all_assigned_course_ids) |
-                models.Q(additional_courses__id__in=all_assigned_course_ids) |
-                models.Q(timetables__lecturer=user)
+                models.Q(timetables__lecturer=user) |
+                models.Q(timetables__invigilator=user)
             ).distinct().order_by('-created_at')
         elif user.role in ['vc', 'dvc', 'registrar', 'academic_registrar', 'rector', 'admin', 'platform_coordinator']:
             qs = Exam.objects.all().order_by('-created_at')
@@ -4556,20 +4540,27 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     def _resolve_exam_timetable(self, user, course=None, course_unit=None, timetable_id=None):
         if timetable_id and str(timetable_id).isdigit():
-            tt = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty').filter(id=int(timetable_id)).first()
+            tt = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty', 'exam').filter(id=int(timetable_id)).first()
             if tt:
                 return tt
-        qs = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty')
+        qs = ExamTimetable.objects.select_related('course', 'course_unit', 'lecturer', 'faculty', 'exam')
         if course_unit:
             qs_unit = qs.filter(course_unit=course_unit)
             if user and user.role == 'lecturer':
-                tt_lec = qs_unit.filter(
+                qs_lec = qs_unit.filter(
                     models.Q(lecturer=user) |
                     models.Q(invigilator=user) |
-                    models.Q(course_unit__lecturers=user)
-                ).order_by('-exam_date').first()
+                    (models.Q(lecturer__isnull=True) & models.Q(course_unit__lecturers=user))
+                )
+                tt_free = qs_lec.filter(exam__isnull=True).order_by('-exam_date').first()
+                if tt_free:
+                    return tt_free
+                tt_lec = qs_lec.order_by('-exam_date').first()
                 if tt_lec:
                     return tt_lec
+            tt_any_free = qs_unit.filter(exam__isnull=True).order_by('-exam_date').first()
+            if tt_any_free:
+                return tt_any_free
             tt_any = qs_unit.order_by('-exam_date').first()
             if tt_any:
                 return tt_any
@@ -4577,13 +4568,20 @@ class ExamViewSet(viewsets.ModelViewSet):
         if course:
             qs_course = qs.filter(course=course)
             if user and user.role == 'lecturer':
-                tt_lec = qs_course.filter(
+                qs_lec = qs_course.filter(
                     models.Q(lecturer=user) |
                     models.Q(invigilator=user) |
-                    models.Q(course_unit__lecturers=user)
-                ).order_by('-exam_date').first()
+                    (models.Q(lecturer__isnull=True) & models.Q(course_unit__lecturers=user))
+                )
+                tt_free = qs_lec.filter(exam__isnull=True).order_by('-exam_date').first()
+                if tt_free:
+                    return tt_free
+                tt_lec = qs_lec.order_by('-exam_date').first()
                 if tt_lec:
                     return tt_lec
+            tt_any_free = qs_course.filter(exam__isnull=True).order_by('-exam_date').first()
+            if tt_any_free:
+                return tt_any_free
             return qs_course.order_by('-exam_date').first()
         return None
 
@@ -4631,6 +4629,14 @@ class ExamViewSet(viewsets.ModelViewSet):
                 raise PermissionDenied("Permission Denied: You can only select from your assigned courses.")
             if course and assigned_facs.exists() and course.faculty_id and not assigned_facs.filter(id=course.faculty_id).exists():
                 raise PermissionDenied("Permission Denied: You can only select courses from your assigned faculty.")
+
+        # Enforce: Only ONE exam can be set per timetabled slot (prevents duplicate exams)
+        if timetable_obj:
+            existing_slot_exam = timetable_obj.exam if timetable_obj.exam_id else Exam.objects.filter(timetables=timetable_obj).first()
+            if existing_slot_exam:
+                raise serializers.ValidationError({
+                    "timetable": f"Duplicate Exam Prevented: An examination ('{existing_slot_exam.title}') has already been set for this timetabled slot ({timetable_obj.exam_date} {str(timetable_obj.start_time)[:5]}-{str(timetable_obj.end_time)[:5]}). Only one exam can be set per timetabled slot. Please edit the existing exam paper instead."
+                })
 
         # Automatically pick exam details from the Exam Timetable slot when available
         if timetable_obj:
@@ -5389,6 +5395,11 @@ class ExamViewSet(viewsets.ModelViewSet):
                 return Response({'detail': 'Permission Denied: You can only select courses from your assigned faculty.'}, status=status.HTTP_403_FORBIDDEN)
 
         if timetable_obj:
+            existing_slot_exam = timetable_obj.exam if timetable_obj.exam_id else Exam.objects.filter(timetables=timetable_obj).first()
+            if existing_slot_exam:
+                return Response({
+                    'detail': f"Duplicate Exam Prevented: An examination ('{existing_slot_exam.title}') has already been set for this timetabled slot ({timetable_obj.exam_date} {str(timetable_obj.start_time)[:5]}-{str(timetable_obj.end_time)[:5]}). Only one exam can be set per timetabled slot. Please edit or append questions to the existing exam paper instead."
+                }, status=status.HTTP_400_BAD_REQUEST)
             course = timetable_obj.course or course
             course_unit = timetable_obj.course_unit or course_unit
             academic_year = timetable_obj.academic_year or academic_year
@@ -6118,7 +6129,11 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif user.role == 'student':
             qs = qs.filter(student=user)
         elif user.role == 'lecturer':
-            qs = qs.filter(exam__lecturer=user)
+            qs = qs.filter(
+                models.Q(exam__lecturer=user) |
+                models.Q(exam__timetables__lecturer=user) |
+                models.Q(exam__timetables__invigilator=user)
+            ).distinct()
 
         unit_id = self.request.query_params.get('course_unit') or self.request.query_params.get('unit')
         lecturer_id = self.request.query_params.get('lecturer')
@@ -7936,7 +7951,7 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             return Response({
                 'is_results_released': False,
                 'detail': f"Results for '{attempt.test.title}' are currently withheld by the lecturer. Official scorecards will be published here once released.",
-                'attempt': TestAttemptSerializer(attempt).data,
+                'attempt': TestAttemptSerializer(attempt, context={'request': request}).data,
                 'questions': []
             }, status=status.HTTP_200_OK)
 
@@ -7945,7 +7960,7 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         return Response({
             'is_results_released': True,
-            'attempt': TestAttemptSerializer(attempt).data,
+            'attempt': TestAttemptSerializer(attempt, context={'request': request}).data,
             'questions': q_serializer.data
         })
 
@@ -9965,14 +9980,16 @@ class ExamTimetableViewSet(viewsets.ModelViewSet):
                 models.Q(units__in=assigned_units) |
                 models.Q(id__in=user.assigned_courses.filter(faculty__in=assigned_facs).values_list('id', flat=True))
             ).distinct()
-            if not assigned_courses.exists() and not assigned_units.exists():
-                return qs.none()
             qs = qs.filter(
                 models.Q(lecturer=user) |
                 models.Q(invigilator=user) |
-                models.Q(course_unit__in=assigned_units) |
-                models.Q(course__in=assigned_courses) |
-                models.Q(additional_courses__in=assigned_courses)
+                (
+                    models.Q(lecturer__isnull=True) & (
+                        models.Q(course_unit__in=assigned_units) |
+                        models.Q(course__in=assigned_courses) |
+                        models.Q(additional_courses__in=assigned_courses)
+                    )
+                )
             ).filter(
                 models.Q(faculty__in=assigned_facs) |
                 models.Q(course__faculty__in=assigned_facs) |
@@ -10765,16 +10782,83 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
     serializer_class = ProctorSnapshotSerializer
 
     def get_permissions(self):
-        if self.action in ['stream_snapshot', 'log_tab_switch', 'active_warnings', 'acknowledge_warning']:
+        if self.action in ['stream_snapshot', 'log_tab_switch', 'log_camera_state', 'active_warnings', 'acknowledge_warning']:
             return [permissions.IsAuthenticated(), IsStudent()]
+        if self.action in ['export_logs_csv', 'export_screenshots_zip']:
+            return [permissions.AllowAny()]
         return [permissions.IsAuthenticated(), IsStaffUser()]
+
+    def _apply_date_and_exam_filters(self, qs, request):
+        from datetime import datetime, time as dt_time
+
+        exam_param = request.query_params.get('exam_id') or request.query_params.get('exam')
+        if exam_param and str(exam_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            e_clean = str(exam_param).strip()
+            if e_clean.isdigit():
+                qs = qs.filter(exam_id=int(e_clean))
+            else:
+                qs = qs.filter(models.Q(exam__title__icontains=e_clean) | models.Q(exam__course_unit__code__iexact=e_clean))
+
+        test_param = request.query_params.get('test_id') or request.query_params.get('test')
+        if test_param and str(test_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            t_clean = str(test_param).strip()
+            if t_clean.isdigit():
+                qs = qs.filter(test_id=int(t_clean))
+            else:
+                qs = qs.filter(models.Q(test__title__icontains=t_clean) | models.Q(test__course_unit__code__iexact=t_clean))
+
+        atype = request.query_params.get('type') or request.query_params.get('assessment_type')
+        if atype and str(atype).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            if str(atype).strip().lower() == 'exam':
+                qs = qs.filter(exam__isnull=False)
+            elif str(atype).strip().lower() == 'test':
+                qs = qs.filter(test__isnull=False)
+
+        date_from = request.query_params.get('date_from') or request.query_params.get('start_date')
+        if date_from and str(date_from).strip():
+            try:
+                d_from = datetime.strptime(str(date_from).strip()[:10], '%Y-%m-%d').date()
+                dt_from = timezone.make_aware(datetime.combine(d_from, dt_time.min), timezone.get_current_timezone())
+                qs = qs.filter(captured_at__gte=dt_from)
+            except (ValueError, TypeError):
+                pass
+
+        date_to = request.query_params.get('date_to') or request.query_params.get('end_date')
+        if date_to and str(date_to).strip():
+            try:
+                d_to = datetime.strptime(str(date_to).strip()[:10], '%Y-%m-%d').date()
+                dt_to = timezone.make_aware(datetime.combine(d_to, dt_time.max), timezone.get_current_timezone())
+                qs = qs.filter(captured_at__lte=dt_to)
+            except (ValueError, TypeError):
+                pass
+
+        cam_state = request.query_params.get('camera_state')
+        if cam_state and str(cam_state).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            qs = qs.filter(camera_state__iexact=str(cam_state).strip())
+
+        search = request.query_params.get('search')
+        if search and str(search).strip():
+            s_term = str(search).strip()
+            qs = qs.filter(
+                models.Q(student__first_name__icontains=s_term) |
+                models.Q(student__last_name__icontains=s_term) |
+                models.Q(student__username__icontains=s_term) |
+                models.Q(student__reg_number__icontains=s_term) |
+                models.Q(exam__title__icontains=s_term) |
+                models.Q(test__title__icontains=s_term) |
+                models.Q(exam__course_unit__name__icontains=s_term) |
+                models.Q(test__course_unit__name__icontains=s_term) |
+                models.Q(flag_reason__icontains=s_term)
+            )
+
+        return qs
 
     def get_queryset(self):
         user = self.request.user
         qs = ProctorSnapshot.objects.select_related(
             'student', 'test', 'exam', 'student__faculty',
-            'test__course', 'test__course_unit',
-            'exam__course', 'exam__course_unit'
+            'test__course', 'test__course__faculty', 'test__course_unit',
+            'exam__course', 'exam__course__faculty', 'exam__course_unit'
         ).all().order_by('-captured_at')
         if not user or not user.is_authenticated:
             return qs.none()
@@ -10801,9 +10885,15 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             ).distinct()
         elif user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
             assigned_facs = get_user_assigned_faculties(user)
+            if not assigned_facs.exists():
+                return qs.none()
             qs = qs.filter(
                 models.Q(test__course__faculty__in=assigned_facs) |
                 models.Q(exam__course__faculty__in=assigned_facs) |
+                models.Q(test__course_unit__course__faculty__in=assigned_facs) |
+                models.Q(exam__course_unit__course__faculty__in=assigned_facs) |
+                models.Q(test__additional_courses__faculty__in=assigned_facs) |
+                models.Q(exam__additional_courses__faculty__in=assigned_facs) |
                 models.Q(student__faculty__in=assigned_facs)
             ).distinct()
 
@@ -10815,9 +10905,21 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             for item in f_items:
                 if item.isdigit():
                     fid = int(item)
-                    f_q |= models.Q(test__course__faculty_id=fid) | models.Q(exam__course__faculty_id=fid) | models.Q(student__faculty_id=fid)
+                    f_q |= (
+                        models.Q(test__course__faculty_id=fid) |
+                        models.Q(exam__course__faculty_id=fid) |
+                        models.Q(test__course_unit__course__faculty_id=fid) |
+                        models.Q(exam__course_unit__course__faculty_id=fid) |
+                        models.Q(student__faculty_id=fid)
+                    )
                 else:
-                    f_q |= models.Q(test__course__faculty__code__iexact=item) | models.Q(exam__course__faculty__code__iexact=item) | models.Q(student__faculty__code__iexact=item)
+                    f_q |= (
+                        models.Q(test__course__faculty__code__iexact=item) |
+                        models.Q(exam__course__faculty__code__iexact=item) |
+                        models.Q(test__course_unit__course__faculty__code__iexact=item) |
+                        models.Q(exam__course_unit__course__faculty__code__iexact=item) |
+                        models.Q(student__faculty__code__iexact=item)
+                    )
             qs = qs.filter(f_q)
 
         # Course filtering
@@ -10851,20 +10953,183 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                     )
             qs = qs.filter(cu_q)
 
-        return qs
+        return self._apply_date_and_exam_filters(qs, self.request)
+
+    def _record_attempt_camera_event(
+        self, student, exam_obj=None, test_obj=None, attempt_id=None,
+        camera_state='camera_on', is_camera_active=True, is_mic_active=True, details='', force_log=False
+    ):
+        """
+        Attaches camera/microphone/visibility states and proctoring violations to the active
+        ExamAttempt or TestAttempt (for scorecard summaries and lecturer grading) and logs SystemLog.
+        """
+        now = timezone.now()
+        now_eat = timezone.localtime(now).strftime('%Y-%m-%d %H:%M:%S EAT')
+        normalized_state = (camera_state or ('camera_on' if is_camera_active else 'camera_off')).strip().lower()
+        violation_states = {'camera_off', 'camera_blocked', 'face_not_visible', 'mic_off'}
+        is_violation = normalized_state in violation_states or not is_camera_active
+
+        attempt = None
+        if exam_obj or (attempt_id and not test_obj):
+            if attempt_id:
+                attempt = ExamAttempt.objects.filter(id=attempt_id, student=student).first()
+            if not attempt and exam_obj:
+                attempt = ExamAttempt.objects.filter(exam=exam_obj, student=student, completed_at__isnull=True).order_by('-started_at').first()
+        if not attempt and (test_obj or attempt_id):
+            if attempt_id:
+                attempt = TestAttempt.objects.filter(id=attempt_id, student=student).first()
+            if not attempt and test_obj:
+                attempt = TestAttempt.objects.filter(test=test_obj, student=student, completed_at__isnull=True).order_by('-started_at').first()
+
+        should_append_event = False
+        prev_state = (getattr(attempt, 'camera_state', 'unknown') or 'unknown').strip().lower() if attempt else 'unknown'
+
+        if attempt:
+            events = list(attempt.camera_events or [])
+            # Record every real state transition (e.g. camera_on -> face_not_visible -> camera_on -> face_not_visible),
+            # or an explicitly flagged new incident, without artificially inflating counts via periodic heartbeats.
+            if normalized_state != prev_state or not events or force_log:
+                # Avoid duplicate consecutive heartbeat log if exact same state was logged within last 2 seconds
+                if force_log and events and (events[-1].get('state') or '').lower() == normalized_state:
+                    last_ts = events[-1].get('ts_epoch')
+                    if last_ts and (now.timestamp() - float(last_ts)) < 2:
+                        should_append_event = False
+                    else:
+                        should_append_event = True
+                elif normalized_state != prev_state or not events:
+                    should_append_event = True
+
+            default_details = {
+                'camera_off': 'Candidate attempted assessment with camera/microphone OFF (proctoring violation — subject to penalty or disqualification).',
+                'camera_blocked': 'Camera obstruction detected (e.g. masking tape, privacy cover, or blocked lens) during assessment.',
+                'face_not_visible': 'No face detected / candidate face not visible in webcam frame (camera turned away or candidate out of view) during assessment.',
+                'mic_off': 'Candidate microphone disabled or muted during proctored assessment.',
+                'camera_on': 'Candidate webcam active and face visibility verified.',
+            }
+            event_detail = (details or '').strip() or default_details.get(normalized_state, f'Camera state: {normalized_state}')
+
+            update_fields = []
+            if attempt.camera_state != normalized_state:
+                attempt.camera_state = normalized_state
+                update_fields.append('camera_state')
+
+            if should_append_event:
+                events.append({
+                    'timestamp': now_eat,
+                    'ts_epoch': int(now.timestamp()),
+                    'state': normalized_state,
+                    'is_camera_active': bool(is_camera_active),
+                    'is_mic_active': bool(is_mic_active),
+                    'severity': 'WARNING' if is_violation else 'INFO',
+                    'details': event_detail,
+                })
+                attempt.camera_events = events
+                update_fields.append('camera_events')
+                if is_violation:
+                    # Derive exact total from recorded violation events so counts never drift or inflate
+                    attempt.camera_violation_count = sum(
+                        1 for e in events if (e.get('state') or '').lower() in violation_states
+                    )
+                    update_fields.append('camera_violation_count')
+
+            if update_fields:
+                attempt.save(update_fields=update_fields)
+        elif force_log:
+            should_append_event = True
+
+        if should_append_event:
+            paper_label = exam_obj.title if exam_obj else (test_obj.title if test_obj else 'Assessment')
+            action_map = {
+                'camera_off': 'PROCTORING_CAMERA_OFF_VIOLATION',
+                'camera_blocked': 'PROCTORING_CAMERA_BLOCKED_VIOLATION',
+                'face_not_visible': 'PROCTORING_FACE_NOT_VISIBLE_VIOLATION',
+                'mic_off': 'PROCTORING_MIC_OFF_NOTICE',
+                'camera_on': 'PROCTORING_CAMERA_STATE_ON',
+            }
+            sys_action = action_map.get(normalized_state, 'PROCTORING_CAMERA_EVENT')
+            sys_level = 'WARNING' if is_violation else 'AUDIT'
+            full_detail = (
+                f"[{paper_label}] Candidate {student.username} ({student.get_full_name() or student.username}): "
+                f"{(details or '').strip() or normalized_state.replace('_', ' ').title()}"
+            )
+            log_system_event(student, sys_action, level=sys_level, details=full_detail)
+
+        return attempt
+
+    @action(detail=False, methods=['post'])
+    def log_camera_state(self, request):
+        """
+        Records explicit student camera/microphone/visibility states & violations
+        (e.g., continuing with camera off, camera blocked with tape/cover, face turned away).
+        """
+        student = request.user
+        test_id = request.data.get('test_id')
+        exam_id = request.data.get('exam_id')
+        attempt_id = request.data.get('attempt_id')
+        camera_state = (request.data.get('camera_state') or 'camera_off').strip().lower()
+        is_camera_active = bool(request.data.get('is_camera_active', camera_state == 'camera_on'))
+        is_mic_active = bool(request.data.get('is_mic_active', is_camera_active))
+        details = (request.data.get('details') or request.data.get('reason') or '').strip()
+        image_data = request.data.get('image_data') or ''
+
+        test_obj = Test.objects.filter(id=test_id).first() if test_id else None
+        exam_obj = Exam.objects.filter(id=exam_id).first() if exam_id else None
+        assessment_type = 'exam' if exam_obj else ('test' if test_obj else (request.data.get('assessment_type') or 'exam'))
+
+        attempt = self._record_attempt_camera_event(
+            student=student,
+            exam_obj=exam_obj,
+            test_obj=test_obj,
+            attempt_id=attempt_id,
+            camera_state=camera_state,
+            is_camera_active=is_camera_active,
+            is_mic_active=is_mic_active,
+            details=details,
+            force_log=True,
+        )
+        resolved_attempt_id = attempt.id if attempt else attempt_id
+
+        # Also create a ProctorSnapshot record for live feeds & proctoring exports
+        snapshot = ProctorSnapshot.objects.create(
+            student=student,
+            test=test_obj,
+            exam=exam_obj,
+            attempt_id=resolved_attempt_id,
+            assessment_type=assessment_type,
+            image_data=image_data,
+            tab_switches_count=int(request.data.get('tab_switches', getattr(attempt, 'tab_switches_count', 0) or 0)),
+            is_camera_active=is_camera_active,
+            is_mic_active=is_mic_active,
+            camera_state=camera_state,
+            flag_reason=details[:250] if details else (None if camera_state == 'camera_on' else f"Proctoring Violation: {camera_state.replace('_', ' ').title()}")
+        )
+
+        events_now = list(getattr(attempt, 'camera_events', []) or []) if attempt else []
+        return Response({
+            'detail': 'Camera state logged.',
+            'camera_state': camera_state,
+            'camera_on_incidents': sum(1 for e in events_now if (e.get('state') or '').lower() == 'camera_on'),
+            'camera_off_incidents': sum(1 for e in events_now if (e.get('state') or '').lower() in ['camera_off', 'mic_off']),
+            'camera_blocked_incidents': sum(1 for e in events_now if (e.get('state') or '').lower() == 'camera_blocked'),
+            'face_not_visible_incidents': sum(1 for e in events_now if (e.get('state') or '').lower() == 'face_not_visible'),
+            'camera_violation_count': getattr(attempt, 'camera_violation_count', 0) if attempt else 0,
+            'snapshot_id': snapshot.id,
+        }, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
     def stream_snapshot(self, request):
         student = request.user
-        image_data = request.data.get('image_data')
+        image_data = request.data.get('image_data') or ''
         test_id = request.data.get('test_id')
         exam_id = request.data.get('exam_id')
         tab_switches = int(request.data.get('tab_switches', 0))
         is_camera_active = bool(request.data.get('is_camera_active', True))
+        is_mic_active = bool(request.data.get('is_mic_active', is_camera_active))
+        camera_state = (request.data.get('camera_state') or ('camera_on' if is_camera_active else 'camera_off')).strip().lower()
         flag_reason = request.data.get('flag_reason', None)
 
-        if not image_data:
-            return Response({'detail': 'image_data string is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not image_data and is_camera_active and camera_state == 'camera_on':
+            return Response({'detail': 'image_data string is required when camera is active.'}, status=status.HTTP_400_BAD_REQUEST)
 
         test_obj = Test.objects.filter(id=test_id).first() if test_id else None
         exam_obj = Exam.objects.filter(id=exam_id).first() if exam_id else None
@@ -10891,11 +11156,31 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             image_data=image_data,
             tab_switches_count=tab_switches,
             is_camera_active=is_camera_active,
+            is_mic_active=is_mic_active,
+            camera_state=camera_state,
             flag_reason=flag_reason
         )
 
-        if not is_camera_active or tab_switches >= 3:
-            log_system_event(student, "PROCTORING_FLAGGED", level="WARNING", details=f"Candidate camera inactive or high tab switches ({tab_switches}) during test/exam.")
+        # Sync camera state and violations onto the active attempt for scorecard & grading
+        self._record_attempt_camera_event(
+            student=student,
+            exam_obj=exam_obj,
+            test_obj=test_obj,
+            attempt_id=attempt_id,
+            camera_state=camera_state,
+            is_camera_active=is_camera_active,
+            is_mic_active=is_mic_active,
+            details=flag_reason or '',
+            force_log=False,
+        )
+
+        if not is_camera_active or camera_state in ['camera_off', 'camera_blocked', 'face_not_visible'] or tab_switches >= 3:
+            log_system_event(
+                student,
+                "PROCTORING_FLAGGED",
+                level="WARNING",
+                details=f"Candidate proctoring flag ({camera_state}, camera_active={is_camera_active}, tab_switches={tab_switches}): {flag_reason or 'Flagged during assessment'}."
+            )
 
         # Periodically enforce snapshot retention window
         cleanup_expired_proctor_snapshots()
@@ -11151,6 +11436,285 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         limit = int(request.query_params.get('limit', 100))
         snapshots = qs[:limit]
         return Response(ProctorSnapshotSerializer(snapshots, many=True).data)
+
+    def _authenticate_export_staff(self, request):
+        authenticate_token_param(request)
+        user = getattr(request, 'user', None)
+        allowed_roles = [
+            'admin', 'platform_coordinator', 'lecturer', 'dean',
+            'faculty_admin', 'faculty_secretary', 'registrar', 'dvc', 'vc'
+        ]
+        if not user or not user.is_authenticated or (user.role not in allowed_roles and not user.is_superuser):
+            return None
+        return user
+
+    def _build_proctoring_logs_csv_text(self, snapshots_list, request):
+        import csv
+        import io
+        from datetime import datetime, time as dt_time
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            'Record Type', 'Timestamp (EAT)', 'Student Name', 'Username', 'Reg Number',
+            'Faculty Code', 'Faculty Name', 'Assessment Type', 'Assessment Title',
+            'Course Code', 'Course Unit', 'Camera State', 'Camera Active', 'Mic Active',
+            'Tab Switches', 'Flag / Audit Details', 'Snapshot ID'
+        ])
+
+        student_ids = set()
+        for snap in snapshots_list:
+            student_ids.add(snap.student_id)
+            fac = None
+            if snap.exam and snap.exam.course and snap.exam.course.faculty:
+                fac = snap.exam.course.faculty
+            elif snap.test and snap.test.course and snap.test.course.faculty:
+                fac = snap.test.course.faculty
+            elif snap.student and snap.student.faculty:
+                fac = snap.student.faculty
+
+            atype = 'Exam' if snap.exam_id else ('Test' if snap.test_id else (snap.assessment_type or 'Assessment').title())
+            atitle = snap.exam.title if snap.exam else (snap.test.title if snap.test else 'Assessment')
+            ccode = snap.exam.course.code if (snap.exam and snap.exam.course) else (snap.test.course.code if (snap.test and snap.test.course) else '')
+            cunit = (
+                f"{snap.exam.course_unit.code} - {snap.exam.course_unit.name}"
+                if (snap.exam and snap.exam.course_unit)
+                else (f"{snap.test.course_unit.code} - {snap.test.course_unit.name}" if (snap.test and snap.test.course_unit) else '')
+            )
+            ts_eat = timezone.localtime(snap.captured_at).strftime('%Y-%m-%d %H:%M:%S EAT') if snap.captured_at else ''
+            writer.writerow([
+                'SNAPSHOT',
+                ts_eat,
+                snap.student.get_full_name() or snap.student.username,
+                snap.student.username,
+                getattr(snap.student, 'registration_number', '') or '',
+                fac.code if fac else '',
+                fac.name if fac else '',
+                atype,
+                atitle,
+                ccode,
+                cunit,
+                snap.camera_state or ('camera_on' if snap.is_camera_active else 'camera_off'),
+                'Yes' if snap.is_camera_active else 'No',
+                'Yes' if getattr(snap, 'is_mic_active', True) else 'No',
+                snap.tab_switches_count,
+                snap.flag_reason or 'Normal Capture',
+                snap.id,
+            ])
+
+        # Also append matching SystemLog proctoring/security events for the same scope & date window
+        proctor_actions = [
+            'PROCTORING_CAMERA_OFF_VIOLATION',
+            'PROCTORING_CAMERA_BLOCKED_VIOLATION',
+            'PROCTORING_FACE_NOT_VISIBLE_VIOLATION',
+            'PROCTORING_MIC_OFF_NOTICE',
+            'PROCTORING_CAMERA_STATE_ON',
+            'PROCTORING_FLAGGED',
+            'TAB_SWITCH_SECURITY_ALERT',
+            'PROCTOR_WARNING_ISSUED',
+            'PROCTOR_ATTEMPT_TERMINATED',
+        ]
+        logs_qs = SystemLog.objects.select_related('user', 'user__faculty').filter(action__in=proctor_actions).order_by('-timestamp')
+        user = request.user
+        if user.role in ['dean', 'faculty_admin', 'faculty_secretary']:
+            assigned_facs = get_user_assigned_faculties(user)
+            logs_qs = logs_qs.filter(user__faculty__in=assigned_facs)
+        elif user.role == 'lecturer':
+            if student_ids:
+                logs_qs = logs_qs.filter(user_id__in=student_ids)
+            else:
+                logs_qs = logs_qs.none()
+
+        faculty_param = request.query_params.get('faculties') or request.query_params.get('faculty')
+        if faculty_param and str(faculty_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            f_val = str(faculty_param).strip()
+            if f_val.isdigit():
+                logs_qs = logs_qs.filter(user__faculty_id=int(f_val))
+            else:
+                logs_qs = logs_qs.filter(user__faculty__code__iexact=f_val)
+
+        exam_param = request.query_params.get('exam_id') or request.query_params.get('exam')
+        if exam_param and str(exam_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
+            if student_ids:
+                logs_qs = logs_qs.filter(user_id__in=student_ids)
+            elif str(exam_param).strip().isdigit():
+                ex_obj = Exam.objects.filter(id=int(str(exam_param).strip())).first()
+                if ex_obj:
+                    logs_qs = logs_qs.filter(details__icontains=ex_obj.title)
+
+        date_from = request.query_params.get('date_from') or request.query_params.get('start_date')
+        if date_from and str(date_from).strip():
+            try:
+                d_from = datetime.strptime(str(date_from).strip()[:10], '%Y-%m-%d').date()
+                dt_from = timezone.make_aware(datetime.combine(d_from, dt_time.min), timezone.get_current_timezone())
+                logs_qs = logs_qs.filter(timestamp__gte=dt_from)
+            except (ValueError, TypeError):
+                pass
+
+        date_to = request.query_params.get('date_to') or request.query_params.get('end_date')
+        if date_to and str(date_to).strip():
+            try:
+                d_to = datetime.strptime(str(date_to).strip()[:10], '%Y-%m-%d').date()
+                dt_to = timezone.make_aware(datetime.combine(d_to, dt_time.max), timezone.get_current_timezone())
+                logs_qs = logs_qs.filter(timestamp__lte=dt_to)
+            except (ValueError, TypeError):
+                pass
+
+        for log_entry in logs_qs[:1000]:
+            u = log_entry.user
+            ts_eat = timezone.localtime(log_entry.timestamp).strftime('%Y-%m-%d %H:%M:%S EAT') if log_entry.timestamp else ''
+            writer.writerow([
+                'SECURITY_LOG',
+                ts_eat,
+                (u.get_full_name() or u.username) if u else 'System',
+                u.username if u else '',
+                getattr(u, 'registration_number', '') if u else '',
+                u.faculty.code if (u and u.faculty) else '',
+                u.faculty.name if (u and u.faculty) else '',
+                'Proctoring Audit',
+                log_entry.action,
+                '',
+                '',
+                log_entry.action,
+                '',
+                '',
+                '',
+                log_entry.details or '',
+                '',
+            ])
+
+        return output.getvalue()
+
+    @action(detail=False, methods=['get'], url_path='export_logs_csv', permission_classes=[permissions.AllowAny])
+    def export_logs_csv(self, request):
+        user = self._authenticate_export_staff(request)
+        if not user:
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = self.get_queryset()
+        try:
+            limit = min(int(request.query_params.get('limit', 2000)), 5000)
+        except (ValueError, TypeError):
+            limit = 2000
+        snapshots_list = list(qs[:limit])
+        csv_text = self._build_proctoring_logs_csv_text(snapshots_list, request)
+
+        now_tag = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M')
+        filename = f"ciu_proctoring_logs_{now_tag}.csv"
+        log_system_event(
+            user,
+            "PROCTORING_LOGS_EXPORTED",
+            level="AUDIT",
+            details=f"{user.username} ({user.role}) exported {len(snapshots_list)} proctoring log/snapshot rows (filters: exam={request.query_params.get('exam_id') or request.query_params.get('exam') or 'ALL'}, faculty={request.query_params.get('faculty') or 'ALL'}, from={request.query_params.get('date_from') or 'ANY'}, to={request.query_params.get('date_to') or 'ANY'})."
+        )
+
+        response = HttpResponse(csv_text, content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=False, methods=['get'], url_path='export_screenshots_zip', permission_classes=[permissions.AllowAny])
+    def export_screenshots_zip(self, request):
+        import base64
+        import io
+        import json
+        import re
+        import zipfile
+
+        user = self._authenticate_export_staff(request)
+        if not user:
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        qs = self.get_queryset()
+        try:
+            limit = min(int(request.query_params.get('limit', 500)), 1000)
+        except (ValueError, TypeError):
+            limit = 500
+        snapshots_list = list(qs[:limit])
+
+        def _safe_name(val, fallback='unknown'):
+            cleaned = re.sub(r'[^A-Za-z0-9._-]+', '_', str(val or '').strip()).strip('._-')
+            return (cleaned[:60] or fallback)
+
+        zip_buffer = io.BytesIO()
+        saved_images = 0
+        violation_count = 0
+
+        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+            csv_text = self._build_proctoring_logs_csv_text(snapshots_list, request)
+            zf.writestr('proctoring_logs.csv', csv_text.encode('utf-8'))
+
+            for snap in snapshots_list:
+                c_state = snap.camera_state or ('camera_on' if snap.is_camera_active else 'camera_off')
+                if not snap.is_camera_active or c_state in ['camera_off', 'camera_blocked', 'face_not_visible'] or snap.flag_reason:
+                    violation_count += 1
+
+                img_raw = (snap.image_data or '').strip()
+                if not img_raw:
+                    continue
+
+                ext = 'jpg'
+                b64_payload = img_raw
+                if img_raw.startswith('data:'):
+                    header, _, b64_payload = img_raw.partition(',')
+                    if 'image/png' in header.lower():
+                        ext = 'png'
+                    elif 'image/webp' in header.lower():
+                        ext = 'webp'
+
+                try:
+                    img_bytes = base64.b64decode(b64_payload)
+                except Exception:
+                    continue
+
+                fac_code = 'GEN'
+                if snap.exam and snap.exam.course and snap.exam.course.faculty:
+                    fac_code = snap.exam.course.faculty.code
+                elif snap.test and snap.test.course and snap.test.course.faculty:
+                    fac_code = snap.test.course.faculty.code
+                elif snap.student and snap.student.faculty:
+                    fac_code = snap.student.faculty.code
+
+                assess_folder = _safe_name(snap.exam.title if snap.exam else (snap.test.title if snap.test else 'Assessment'), 'Assessment')
+                student_folder = _safe_name(
+                    f"{getattr(snap.student, 'registration_number', '') or snap.student.username}_{snap.student.get_full_name() or snap.student.username}",
+                    snap.student.username
+                )
+                ts_tag = timezone.localtime(snap.captured_at).strftime('%Y%m%d_%H%M%S') if snap.captured_at else 'unknown_time'
+                fname = f"screenshots/{_safe_name(fac_code, 'GEN')}/{assess_folder}/{student_folder}/{ts_tag}_{_safe_name(c_state, 'state')}_snap{snap.id}.{ext}"
+                zf.writestr(fname, img_bytes)
+                saved_images += 1
+
+            summary_meta = {
+                'exported_at_eat': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S EAT'),
+                'exported_by': user.username,
+                'exported_by_role': user.role,
+                'filters': {
+                    'exam_id': request.query_params.get('exam_id') or request.query_params.get('exam') or 'ALL',
+                    'test_id': request.query_params.get('test_id') or request.query_params.get('test') or 'ALL',
+                    'faculty': request.query_params.get('faculty') or request.query_params.get('faculties') or 'ALL',
+                    'date_from': request.query_params.get('date_from') or request.query_params.get('start_date') or 'ANY',
+                    'date_to': request.query_params.get('date_to') or request.query_params.get('end_date') or 'ANY',
+                },
+                'total_records': len(snapshots_list),
+                'screenshots_included': saved_images,
+                'flagged_records': violation_count,
+            }
+            zf.writestr('summary.json', json.dumps(summary_meta, indent=2).encode('utf-8'))
+
+        zip_buffer.seek(0)
+        now_tag = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M')
+        filename = f"ciu_proctoring_screenshots_and_logs_{now_tag}.zip"
+
+        log_system_event(
+            user,
+            "PROCTORING_SCREENSHOTS_EXPORTED",
+            level="AUDIT",
+            details=f"{user.username} ({user.role}) downloaded proctoring ZIP archive with {saved_images} screenshot(s) and {len(snapshots_list)} log record(s)."
+        )
+
+        response = HttpResponse(zip_buffer.getvalue(), content_type='application/zip')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
 
 
 # 20. Question CRUD ViewSets for Scorecard Layout Editing
