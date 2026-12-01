@@ -6,6 +6,7 @@ import { api, getApiBaseUrl, downloadProtectedFile } from '@/lib/api';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import BulkPasswordResetModal from '@/components/BulkPasswordResetModal';
 import { TableSkeleton } from '@/components/PortalSkeletons';
+import ProctoringExportBar from '@/components/ProctoringExportBar';
 
 export default function AdminPage() {
   const { user, refreshUserProfile } = useAuth();
@@ -3378,6 +3379,10 @@ export default function AdminPage() {
                 </button>
               )}
             </div>
+            {/* Export & Download Proctoring Screenshots & Logs by Exam, Faculty & Dates */}
+            <div className="pt-2 border-t border-slate-100">
+              <ProctoringExportBar faculties={faculties} defaultType="ALL" />
+            </div>
           </div>
 
           {liveProctorFeeds.length > 0 ? (
@@ -3388,7 +3393,19 @@ export default function AdminPage() {
                     {feed.image_data ? (
                       <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
                     ) : (
-                      <div className="text-slate-500 text-xs font-bold">No Video Signal</div>
+                      <div className="flex flex-col items-center justify-center text-center px-3 space-y-1">
+                        <span className="text-2xl">📷</span>
+                        <div className="text-red-400 text-[11px] font-black uppercase">Camera Off (Violation)</div>
+                      </div>
+                    )}
+                    {(!feed.is_camera_active || ['camera_off', 'camera_blocked', 'face_not_visible'].includes((feed.camera_state || '').toLowerCase())) && (
+                      <div className="absolute bottom-2 left-2 right-2 px-2 py-1 rounded bg-red-600/95 text-white text-[9.5px] font-black uppercase text-center shadow">
+                        {feed.camera_state === 'camera_blocked'
+                          ? '🚫 Camera Blocked / Covered'
+                          : feed.camera_state === 'face_not_visible'
+                            ? '👤 Face Not Visible / Turned Away'
+                            : '🚨 Camera Off Violation'}
+                      </div>
                     )}
                     <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur text-white text-[10px] font-bold flex items-center space-x-1">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>

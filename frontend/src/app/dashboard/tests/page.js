@@ -7,6 +7,7 @@ import { useRouter } from 'next/navigation';
 import ConfirmationModal from '@/components/ConfirmationModal';
 import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
+import ProctoringExportBar from '@/components/ProctoringExportBar';
 
 export default function TestPortalPage() {
   const { user } = useAuth();
@@ -15,7 +16,7 @@ export default function TestPortalPage() {
   const isAdmin = user?.role === 'admin' || user?.role === 'platform_coordinator';
   const isStrictAdmin = user?.role === 'admin' || Boolean(user?.is_superuser);
   const isExecutiveReadOnly = ['dvc', 'vc', 'dean'].includes(user?.role);
-  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
+  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'faculty_secretary', 'dean', 'registrar', 'dvc', 'vc'].includes(user?.role);
   const isLecturer = user?.role === 'lecturer';
   const isDean = user?.role === 'dean';
   const isFacultyAdmin = user?.role === 'faculty_admin';
@@ -4246,9 +4247,20 @@ ANSWER: C`;
                                 {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason, att.completed_at)}
                               </td>
                               <td className="px-3 py-3 text-center">
-                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
-                                  {att.tab_switches_count > 0 ? `⚠️ ${att.tab_switches_count} Switches` : 'Clean'}
-                                </span>
+                                <div className="flex flex-col items-center gap-1">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
+                                    {att.tab_switches_count > 0 ? `⚠️ ${att.tab_switches_count} Switches` : 'Clean'}
+                                  </span>
+                                  {(att.proctoring_summary?.has_proctoring_violation || (att.camera_violation_count || 0) > 0 || ['camera_off', 'camera_blocked', 'face_not_visible'].includes((att.camera_state || '').toLowerCase())) && (
+                                    <span className="px-2 py-0.5 rounded text-[9.5px] font-black bg-red-100 text-red-800 border border-red-300" title={att.proctoring_summary?.grading_advisory || 'Proctoring camera violation logged'}>
+                                      {att.camera_state === 'camera_blocked'
+                                        ? `🚫 Cam Blocked (${Number(att.proctoring_summary?.camera_blocked_incidents ?? 0)})`
+                                        : att.camera_state === 'face_not_visible'
+                                          ? `👤 No Face (${Number(att.proctoring_summary?.face_not_visible_incidents ?? 0)})`
+                                          : `📷 Cam Off (${Number(att.proctoring_summary?.camera_off_incidents ?? att.proctoring_summary?.total_camera_violations ?? att.camera_violation_count ?? 0)})`}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-4 py-3 text-right">
                                 <div className="flex items-center justify-end space-x-1.5">
@@ -4359,6 +4371,9 @@ ANSWER: C`;
             </div>
           </div>
 
+          {/* Export & Download Proctoring Screenshots & Logs */}
+          <ProctoringExportBar faculties={faculties} tests={tests} defaultType="TEST" />
+
           {/* Assessment Filter Pills and Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -4427,7 +4442,19 @@ ANSWER: C`;
                       {feed.image_data ? (
                         <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
                       ) : (
-                        <div className="text-slate-500 text-xs font-bold">No Video Signal</div>
+                        <div className="flex flex-col items-center justify-center text-center px-3 space-y-1">
+                          <span className="text-2xl">📷</span>
+                          <div className="text-red-400 text-[11px] font-black uppercase">Camera Off (Violation)</div>
+                        </div>
+                      )}
+                      {(!feed.is_camera_active || ['camera_off', 'camera_blocked', 'face_not_visible'].includes((feed.camera_state || '').toLowerCase())) && (
+                        <div className="absolute bottom-2 left-2 right-2 px-2 py-1 rounded bg-red-600/95 text-white text-[9.5px] font-black uppercase text-center shadow">
+                          {feed.camera_state === 'camera_blocked'
+                            ? '🚫 Camera Blocked / Covered'
+                            : feed.camera_state === 'face_not_visible'
+                              ? '👤 Face Not Visible / Turned Away'
+                              : '🚨 Camera Off Violation'}
+                        </div>
                       )}
                       <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur text-white text-[10px] font-bold flex items-center space-x-1">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>

@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import { AssessmentRunnerSkeleton } from '@/components/PortalSkeletons';
 import StudentGraphCanvas from '@/components/StudentGraphCanvas';
+import { analyzeWebcamFrame, captureSnapshotDataUrl } from '@/lib/proctoringVision';
 
 export function isQuestionAttempted(qId, allAnswers) {
   if (!allAnswers) return false;
@@ -91,7 +92,14 @@ export default function TestRunnerPage({ params }) {
   // Webcam Proctoring Refs & States
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const analysisCanvasRef = useRef(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState('unknown');
+  const [cameraViolationNotice, setCameraViolationNotice] = useState('');
+  const [cameraViolationCount, setCameraViolationCount] = useState(0);
+  const cameraStatusRef = useRef('unknown');
+  const consecutiveViolationRef = useRef({ blocked: 0, faceAway: 0, clear: 0 });
+  const lastViolationLogTimeRef = useRef(0);
 
   // Student Interactive Table / Graph Helper State
   const [showStudentTablePad, setShowStudentTablePad] = useState(false);
@@ -203,6 +211,8 @@ export default function TestRunnerPage({ params }) {
       setTestObj(testData);
       setQuestions(qData || []);
       setActiveAttempt(attemptData);
+      const existingCamViolations = attemptData?.proctoring_summary?.total_camera_violations ?? attemptData?.camera_violation_count ?? 0;
+      setCameraViolationCount(Number(existingCamViolations) || 0);
       const safeProc = procData || { is_proctoring_enabled: true, auto_submit_on_tab_switch: true };
       setProctoringSetting(safeProc);
       proctoringSettingRef.current = safeProc;
@@ -281,37 +291,166 @@ export default function TestRunnerPage({ params }) {
     }
   }
 
-  // Live Webcam Stream Capture Effect
+  // Helper to log explicit camera state / violation to backend & scorecard and sync authoritative count
+  const logCameraStateEvent = (stateVal, isActiveBool, reasonText, snapshotDataUrl = '') => {
+    const attId = activeAttemptRef.current?.id || activeAttempt?.id;
+    api.post('/proctoring-monitor/log_camera_state/', {
+      test_id: parseInt(testId),
+      attempt_id: attId,
+      camera_state: stateVal,
+      is_camera_active: isActiveBool,
+      is_mic_active: isActiveBool,
+      tab_switches: tabSwitchesRef.current || tabSwitches,
+      details: reasonText,
+      image_data: snapshotDataUrl,
+    }).then(res => {
+      if (typeof res?.camera_violation_count === 'number') {
+        setCameraViolationCount(res.camera_violation_count);
+      }
+    }).catch(() => { });
+  };
+
+  // Live Webcam Stream Capture, Obstruction & Face-Visibility Monitor Effect
   useEffect(() => {
     if (loading || !activeAttempt || !proctoringSetting.is_proctoring_enabled) return;
 
     let streamObj = null;
     let captureInterval = null;
+    let visionInterval = null;
+    let cancelled = false;
+
+    const handleVisibilityOrBlockedAlert = (newState, reasonText) => {
+      const prevState = cameraStatusRef.current;
+      cameraStatusRef.current = newState;
+      setCameraStatus(newState);
+
+      if (newState === 'camera_blocked') {
+        setCameraViolationNotice(
+          'CAMERA OBSTRUCTION DETECTED: Your camera lens appears covered or blocked (e.g. masking tape, privacy shutter, or dark obstruction). Remove any obstruction immediately! This violation has been logged on your scorecard for your lecturer to consider while grading and may lead to loss of marks or disqualification.'
+        );
+      } else if (newState === 'face_not_visible') {
+        setCameraViolationNotice(
+          'NO FACE DETECTED / CANDIDATE NOT VISIBLE: Your face is not clearly visible in the webcam frame (camera turned away or out of view). Please face your camera directly immediately! Attempting a test out of camera view is logged for lecturer grading consideration and may lead to penalty or disqualification.'
+        );
+      } else if (newState === 'camera_off') {
+        setCameraViolationNotice(
+          'PROCTORING VIOLATION — CAMERA OFF: Attempting this test without camera or microphone access is a proctoring violation logged on your scorecard and may lead to disqualification or significant loss of marks as a penalty.'
+        );
+      } else {
+        setCameraViolationNotice('');
+      }
+
+      // Only log on actual state transitions (prevents artificial periodic inflation of counts)
+      if (newState !== 'camera_on' && prevState !== newState) {
+        const evidenceImg = newState === 'camera_off' ? '' : captureSnapshotDataUrl(videoRef.current, canvasRef.current, 0.5);
+        logCameraStateEvent(newState, newState !== 'camera_off', reasonText, evidenceImg);
+      } else if (newState === 'camera_on' && prevState !== 'camera_on' && prevState !== 'unknown') {
+        logCameraStateEvent('camera_on', true, 'Candidate webcam active and face visibility restored.');
+      }
+    };
 
     async function startCamera() {
+      if (mediaPermissionsGranted && cameraStatusRef.current === 'camera_off') {
+        setCameraActive(false);
+        captureInterval = setInterval(() => {
+          api.post('/proctoring-monitor/stream_snapshot/', {
+            image_data: '',
+            test_id: parseInt(testId),
+            attempt_id: activeAttemptRef.current?.id || activeAttempt?.id,
+            tab_switches: tabSwitchesRef.current || tabSwitches,
+            is_camera_active: false,
+            is_mic_active: false,
+            camera_state: 'camera_off',
+            flag_reason: 'Camera/Mic Off Violation — Candidate continued test without camera access.'
+          }).then(res => {
+            if (res?.active_warnings && res.active_warnings.length > 0) {
+              setProctorWarning(res.active_warnings[0]);
+            }
+          }).catch(() => { });
+        }, 15000);
+        return;
+      }
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } });
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: true }).catch(() =>
+          navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 } })
+        );
+        if (cancelled) {
+          stream.getTracks().forEach(t => t.stop());
+          return;
+        }
         streamObj = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
         setCameraActive(true);
+        if (cameraStatusRef.current !== 'camera_on') {
+          cameraStatusRef.current = 'camera_on';
+          setCameraStatus('camera_on');
+          setCameraViolationNotice('');
+          logCameraStateEvent('camera_on', true, 'Candidate webcam connected and monitoring active.');
+        }
+
+        stream.getVideoTracks().forEach(track => {
+          track.onended = () => {
+            setCameraActive(false);
+            handleVisibilityOrBlockedAlert('camera_off', 'Candidate camera stream was disconnected or turned off mid-test.');
+          };
+          track.onmute = () => {
+            handleVisibilityOrBlockedAlert('camera_off', 'Candidate camera stream was muted or blocked at hardware/OS level.');
+          };
+        });
+
+        visionInterval = setInterval(async () => {
+          if (!videoRef.current || !analysisCanvasRef.current) return;
+          const result = await analyzeWebcamFrame(videoRef.current, analysisCanvasRef.current);
+          if (result.status === 'camera_off') {
+            setCameraActive(false);
+            handleVisibilityOrBlockedAlert('camera_off', result.reason);
+          } else if (result.status === 'camera_blocked') {
+            consecutiveViolationRef.current.blocked += 1;
+            consecutiveViolationRef.current.faceAway = 0;
+            consecutiveViolationRef.current.clear = 0;
+            if (consecutiveViolationRef.current.blocked >= 3) {
+              handleVisibilityOrBlockedAlert('camera_blocked', result.reason);
+            }
+          } else if (result.status === 'face_not_visible') {
+            consecutiveViolationRef.current.faceAway += 1;
+            consecutiveViolationRef.current.blocked = 0;
+            consecutiveViolationRef.current.clear = 0;
+            if (consecutiveViolationRef.current.faceAway >= 3) {
+              handleVisibilityOrBlockedAlert('face_not_visible', result.reason);
+            }
+          } else {
+            consecutiveViolationRef.current.blocked = 0;
+            consecutiveViolationRef.current.faceAway = 0;
+            consecutiveViolationRef.current.clear += 1;
+            if (consecutiveViolationRef.current.clear >= 2 && cameraStatusRef.current !== 'camera_on') {
+              handleVisibilityOrBlockedAlert('camera_on', result.reason);
+            }
+          }
+        }, 3000);
 
         captureInterval = setInterval(() => {
           if (videoRef.current && canvasRef.current) {
-            const video = videoRef.current;
-            const canvas = canvasRef.current;
-            canvas.width = 320;
-            canvas.height = 240;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(video, 0, 0, 320, 240);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.5);
+            const dataUrl = captureSnapshotDataUrl(videoRef.current, canvasRef.current, 0.5);
+            const curState = cameraStatusRef.current || 'camera_on';
+            const isCamLive = curState !== 'camera_off';
+            const flagText = curState === 'camera_blocked'
+              ? 'Camera Obstructed / Covered (Masking tape or privacy blocker detected)'
+              : (curState === 'face_not_visible'
+                ? 'Candidate Face Not Visible / Turned Away from Camera'
+                : (curState === 'camera_off' ? 'Camera Off (Proctoring Violation)' : null));
 
             api.post('/proctoring-monitor/stream_snapshot/', {
               image_data: dataUrl,
-              test_id: testId,
+              test_id: parseInt(testId),
+              attempt_id: activeAttemptRef.current?.id || activeAttempt?.id,
               tab_switches: tabSwitchesRef.current || tabSwitches,
-              is_camera_active: true
+              is_camera_active: isCamLive,
+              is_mic_active: isCamLive,
+              camera_state: curState,
+              flag_reason: flagText
             }).then(res => {
               if (res?.active_warnings && res.active_warnings.length > 0) {
                 const latest = res.active_warnings[0];
@@ -322,19 +461,23 @@ export default function TestRunnerPage({ params }) {
         }, 10000);
       } catch (err) {
         setCameraActive(false);
-        setSecurityNotice('⚠️ Camera Access Notice: Live proctoring requires video camera stream.');
+        if (mediaPermissionsGranted) {
+          handleVisibilityOrBlockedAlert('camera_off', 'Camera/microphone permission denied or unavailable during test.');
+        }
       }
     }
 
     startCamera();
 
     return () => {
+      cancelled = true;
       if (captureInterval) clearInterval(captureInterval);
+      if (visionInterval) clearInterval(visionInterval);
       if (streamObj) {
         streamObj.getTracks().forEach(track => track.stop());
       }
     };
-  }, [loading, activeAttempt, proctoringSetting.is_proctoring_enabled, testId, tabSwitches]);
+  }, [loading, activeAttempt, proctoringSetting.is_proctoring_enabled, testId, mediaPermissionsGranted]);
 
   // Live Proctor Warning Real-Time Poller & Handler
   const handleAcknowledgeProctorWarning = async (warningId) => {
@@ -588,14 +731,33 @@ export default function TestRunnerPage({ params }) {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
+      cameraStatusRef.current = 'camera_on';
+      setCameraStatus('camera_on');
+      setCameraViolationNotice('');
       setCameraActive(true);
       setMediaPermissionsGranted(true);
+      logCameraStateEvent('camera_on', true, 'Candidate granted camera and microphone access.');
     } catch (err) {
       console.warn('Camera/microphone access denied or unavailable:', err);
-      setMediaError('Camera & Microphone Access Required: Live proctoring is enabled for this test. Please click the camera or lock icon in your browser address bar to allow camera and microphone access, then click Allow & Launch again.');
+      setMediaError('Camera & Microphone Access Denied: Live proctoring is enabled for this test. Continuing without camera/microphone access is a proctoring violation logged on your scorecard and may lead to disqualification or significant loss of marks. Click the camera/lock icon in your browser address bar to allow access, then retry.');
     } finally {
       setRequestingMedia(false);
     }
+  };
+
+  const handleContinueWithoutCamera = () => {
+    cameraStatusRef.current = 'camera_off';
+    setCameraStatus('camera_off');
+    setCameraActive(false);
+    setCameraViolationNotice(
+      'PROCTORING VIOLATION — CAMERA & MICROPHONE OFF: Continuing this test without camera or microphone access is a formal proctoring violation. Your camera-off state is logged and attached to your scorecard for lecturers and administrators to consider while grading and may lead to disqualification or significant loss of marks as a penalty.'
+    );
+    setMediaPermissionsGranted(true);
+    logCameraStateEvent(
+      'camera_off',
+      false,
+      'Candidate explicitly chose to continue test without camera or microphone access (proctoring violation warning acknowledged).'
+    );
   };
 
   const currentQuestion = questions[currentIndex];
@@ -763,27 +925,34 @@ export default function TestRunnerPage({ params }) {
               </div>
             )}
 
+            <div className="p-3.5 bg-red-50 border-2 border-red-300 rounded-2xl text-left text-xs text-red-900 space-y-1">
+              <p className="font-black uppercase tracking-wide text-[11px] text-red-800 flex items-center gap-1.5">
+                <span>🚨</span>
+                <span>Important Proctoring Penalty &amp; Disqualification Warning</span>
+              </p>
+              <p className="leading-relaxed font-medium">
+                Attempting an exam or test without camera or microphone access, covering/blocking the camera lens (e.g. with tape or a privacy cover), or turning the camera away from your face is a <strong>formal proctoring violation</strong>. Your camera state is logged and attached to your official scorecard for lecturers and administrators to review while grading and <strong>may lead to disqualification or significant loss of marks as a penalty</strong>.
+              </p>
+            </div>
+
             <div className="pt-2 space-y-3">
               <button
                 type="button"
                 onClick={handleRequestMediaPermissions}
                 disabled={requestingMedia}
-                className="w-full py-3 bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer disabled:opacity-50"
+                className="w-full py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer disabled:opacity-50"
               >
-                {requestingMedia ? 'Verifying Devices...' : '📷 🎙️ Allow Camera & Microphone Access'}
+                {requestingMedia ? 'Verifying Devices...' : '📷 🎙️ Allow Camera & Microphone Access (Recommended)'}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setMediaPermissionsGranted(true);
-                  setCameraActive(false);
-                }}
-                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
+                onClick={handleContinueWithoutCamera}
+                className="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs uppercase tracking-wider rounded-xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
               >
-                <span>⚠️ Continue to Test with Camera/Mic Off</span>
+                <span>⚠️ Continue Without Camera/Mic (Logged Violation — Risk of Penalty/Disqualification)</span>
               </button>
-              <p className="text-[10px] text-slate-400">
-                You may continue your test. The proctoring system flags the session and will not auto-submit until duration timeout or 3 tab switches.
+              <p className="text-[10px] text-slate-500">
+                Your session will not auto-submit due to camera state; however, every camera-off, obstruction, or face-away event is permanently attached to your scorecard for grading review.
               </p>
             </div>
           </div>
@@ -796,34 +965,72 @@ export default function TestRunnerPage({ params }) {
           <div className="flex items-center space-x-2">
             <span className="w-3 h-3 rounded-full bg-red-500 animate-ping"></span>
             <span className="font-bold">🔴 LIVE WEBCAM PROCTORING ACTIVE</span>
-            <span className="hidden md:inline text-red-300">| Camera stream and tab switches are monitored in real time</span>
+            <span className="hidden md:inline text-red-300">| Monitored by Lecturers, Faculty Secretaries &amp; System Admins</span>
           </div>
-          <span className="bg-red-900 px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase border border-red-700">
-            {cameraActive ? 'Camera Connected 🟢' : 'Camera Off (Flagged) ⚠️'}
+          <span className={`px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase border ${
+            cameraStatus === 'camera_blocked' || cameraStatus === 'face_not_visible' || !cameraActive
+              ? 'bg-red-600 text-white border-red-400'
+              : 'bg-emerald-900 text-emerald-200 border-emerald-700'
+          }`}>
+            {cameraStatus === 'camera_blocked'
+              ? '🚫 Camera Blocked (Violation)'
+              : cameraStatus === 'face_not_visible'
+                ? '👤 Face Not Visible (Violation)'
+                : cameraActive
+                  ? 'Camera Connected 🟢'
+                  : '⚠️ Camera Off (Violation Logged)'}
           </span>
         </div>
       )}
 
-      {/* Camera Off Warning Banner */}
-      {proctoringSetting.is_proctoring_enabled && !cameraActive && (
-        <div className="bg-amber-50 border-2 border-amber-500 text-amber-950 p-3.5 rounded-2xl flex items-center justify-between text-xs shadow-md animate-fade-in font-medium">
-          <div className="flex items-center space-x-2">
-            <span className="text-xl">⚠️</span>
-            <span>
-              <strong>PROCTORING NOTICE:</strong> Camera / microphone stream is currently inactive or off. Your session is flagged and logged for academic verification. Auto-submission will <strong>NOT</strong> occur until duration timeout or 3 tab switches.
+      {/* Active Camera Off / Camera Blocked / Face-Not-Visible Proctoring Violation Warning Banner */}
+      {proctoringSetting.is_proctoring_enabled && (!cameraActive || cameraStatus === 'camera_blocked' || cameraStatus === 'face_not_visible') && (
+        <div className="bg-red-50 border-2 border-red-500 text-red-950 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-md animate-fade-in font-medium">
+          <div className="flex items-start space-x-2.5">
+            <span className="text-2xl shrink-0">
+              {cameraStatus === 'camera_blocked' ? '🚫' : cameraStatus === 'face_not_visible' ? '👤' : '🚨'}
+            </span>
+            <div className="space-y-1">
+              <p className="font-black uppercase tracking-wide text-red-800 text-[11px]">
+                {cameraStatus === 'camera_blocked'
+                  ? 'PROCTORING VIOLATION: CAMERA OBSTRUCTED / COVERED DETECTED'
+                  : cameraStatus === 'face_not_visible'
+                    ? 'PROCTORING VIOLATION: CANDIDATE FACE NOT VISIBLE IN CAMERA'
+                    : 'PROCTORING VIOLATION: ATTEMPTING WITHOUT CAMERA / MICROPHONE ACCESS'}
+              </p>
+              <p className="leading-relaxed">
+                {cameraViolationNotice || 'Attempting this test without visible webcam access is a formal proctoring violation logged on your scorecard for lecturers and administrators to consider while grading, and may lead to disqualification or significant loss of marks as a penalty.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {!cameraActive && (
+              <button
+                type="button"
+                onClick={handleRequestMediaPermissions}
+                disabled={requestingMedia}
+                className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-black uppercase shadow-xs cursor-pointer"
+              >
+                📷 Enable Camera
+              </button>
+            )}
+            <span className="px-2.5 py-1 bg-red-200 border border-red-400 text-red-950 rounded-lg text-[10px] font-black uppercase">
+              Logged ({cameraViolationCount})
             </span>
           </div>
-          <span className="px-2.5 py-1 bg-amber-200 border border-amber-400 text-amber-950 rounded-lg text-[10px] font-black uppercase shrink-0">
-            Attempt Permitted
-          </span>
         </div>
       )}
 
       {/* Floating Proctor Webcam Box */}
       {proctoringSetting.is_proctoring_enabled && (
-        <div className="fixed bottom-4 right-4 z-40 w-40 h-28 bg-slate-900 border-2 border-red-600 rounded-2xl overflow-hidden shadow-2xl flex items-center justify-center">
+        <div className={`fixed bottom-4 right-4 z-40 w-40 h-28 bg-slate-900 border-2 rounded-2xl overflow-hidden shadow-2xl flex items-center justify-center ${
+          cameraStatus === 'camera_blocked' || cameraStatus === 'face_not_visible' || !cameraActive
+            ? 'border-red-500 ring-4 ring-red-500/30'
+            : 'border-emerald-500'
+        }`}>
           <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
           <canvas ref={canvasRef} className="hidden" />
+          <canvas ref={analysisCanvasRef} className="hidden" />
           <div className="absolute top-1 left-1 px-1.5 py-0.5 bg-black/80 text-white text-[9px] font-bold rounded flex items-center space-x-1">
             <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-ping"></span>
             <span>PROCTOR</span>

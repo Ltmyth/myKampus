@@ -374,7 +374,8 @@ export default function DashboardLayout({ children }) {
       case 'dvc': return 'bg-emerald-100 text-emerald-900 border-emerald-300 font-extrabold';
       case 'registrar': return 'bg-emerald-50 text-emerald-800 border-emerald-200';
       case 'dean': return 'bg-emerald-100 text-emerald-900 border-emerald-300 font-extrabold';
-      case 'faculty_admin': return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+      case 'faculty_admin':
+      case 'faculty_secretary': return 'bg-emerald-50 text-emerald-800 border-emerald-200';
       case 'lecturer': return 'bg-emerald-50 text-emerald-800 border-emerald-200';
       default: return 'bg-slate-100 text-slate-700 border-slate-200';
     }
@@ -389,7 +390,8 @@ export default function DashboardLayout({ children }) {
       case 'dvc': return 'DVC / Chancellor';
       case 'registrar': return 'Academic Registrar';
       case 'dean': return 'Faculty Dean';
-      case 'faculty_admin': return 'Faculty Secretary';
+      case 'faculty_admin':
+      case 'faculty_secretary': return 'Faculty Secretary';
       case 'lecturer': return 'Lecturer';
       default: return 'Student';
     }

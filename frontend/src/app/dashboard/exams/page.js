@@ -13,6 +13,7 @@ import ImageLightboxModal from '@/components/ImageLightboxModal';
 import QuestionTableViewer from '@/components/QuestionTableViewer';
 import StudentCalculationPad from '@/components/StudentCalculationPad';
 import StudentGraphCanvas from '@/components/StudentGraphCanvas';
+import ProctoringExportBar from '@/components/ProctoringExportBar';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -570,7 +571,7 @@ export default function ExamsPage() {
   const canApproveExam = ['dean', 'admin', 'platform_coordinator'].includes(user?.role);
   const isExecutiveReadOnly = ['dvc', 'vc'].includes(user?.role);
   const isSecretary = ['faculty_admin', 'faculty_secretary'].includes(user?.role);
-  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'registrar', 'dean', 'dvc', 'vc'].includes(user?.role);
+  const isStaff = ['lecturer', 'admin', 'platform_coordinator', 'faculty_admin', 'faculty_secretary', 'registrar', 'dean', 'dvc', 'vc'].includes(user?.role);
   const isLecturer = user?.role === 'lecturer';
 
   // Compute timetable slots where the current lecturer is assigned/timetabled
@@ -2573,8 +2574,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
               type="button"
               onClick={() => {
                 setActiveTab('studio');
-                if (myTimetableSlots.length > 0 && !selectedTimetableId) {
-                  applyTimetableSlotToExamForm(myTimetableSlots[0]);
+                const availableSlot = myTimetableSlots.find(s => !s.exam && !exams.some(e => e.id === s.exam));
+                if (availableSlot && !selectedTimetableId) {
+                  applyTimetableSlotToExamForm(availableSlot);
                 }
               }}
               className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold rounded-xl shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
@@ -4125,11 +4127,14 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="">-- {isAdmin ? 'Optional: Select Scheduled Timetable Slot (or leave empty to Set Without Timetabling)' : 'Select Scheduled Exam Timetable Slot (Auto-Populates Details)'} --</option>
-                    {myTimetableSlots.map((tt) => (
-                      <option key={tt.id} value={tt.id}>
-                        [{tt.course_unit_code || tt.course_code}] {tt.course_unit_name || tt.title} — {tt.exam_date} ({String(tt.start_time || '').slice(0, 5)}-{String(tt.end_time || '').slice(0, 5)})
-                      </option>
-                    ))}
+                    {myTimetableSlots.map((tt) => {
+                      const slotTaken = Boolean(tt.exam) || exams.some(e => e.id === tt.exam);
+                      return (
+                        <option key={tt.id} value={tt.id} disabled={slotTaken}>
+                          {slotTaken ? '✅ [Exam Already Set] ' : ''}[{tt.course_unit_code || tt.course_code}] {tt.course_unit_name || tt.title} — {tt.exam_date} ({String(tt.start_time || '').slice(0, 5)}-{String(tt.end_time || '').slice(0, 5)})
+                        </option>
+                      );
+                    })}
                   </select>
                   {selectedTimetableId && (() => {
                     const activeTt = examTimetables.find(t => String(t.id) === String(selectedTimetableId));
@@ -5167,6 +5172,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             </div>
           </div>
 
+          {/* Export & Download Proctoring Screenshots & Logs */}
+          <ProctoringExportBar faculties={activeFacultiesList} exams={exams} defaultType="EXAM" />
+
           {/* Assessment Filter Pills and Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -5232,7 +5240,19 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                       {feed.image_data ? (
                         <img src={feed.image_data} alt={feed.student_name} className="w-full h-full object-cover" />
                       ) : (
-                        <div className="text-slate-500 text-xs font-bold">No Video Signal</div>
+                        <div className="flex flex-col items-center justify-center text-center px-3 space-y-1">
+                          <span className="text-2xl">📷</span>
+                          <div className="text-red-400 text-[11px] font-black uppercase">Camera Off (Violation)</div>
+                        </div>
+                      )}
+                      {(!feed.is_camera_active || ['camera_off', 'camera_blocked', 'face_not_visible'].includes((feed.camera_state || '').toLowerCase())) && (
+                        <div className="absolute bottom-2 left-2 right-2 px-2 py-1 rounded bg-red-600/95 text-white text-[9.5px] font-black uppercase text-center shadow">
+                          {feed.camera_state === 'camera_blocked'
+                            ? '🚫 Camera Blocked / Covered'
+                            : feed.camera_state === 'face_not_visible'
+                              ? '👤 Face Not Visible / Turned Away'
+                              : '🚨 Camera Off Violation'}
+                        </div>
                       )}
                       <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 backdrop-blur text-white text-[10px] font-bold flex items-center space-x-1">
                         <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
@@ -5550,9 +5570,20 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                   {renderSubmissionTypeBadge(att.submission_type, att.auto_submitted_reason, att.completed_at)}
                                 </td>
                                 <td className="px-3 py-3 text-center">
-                                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
-                                    {att.tab_switches_count > 0 ? `⚠️ ${att.tab_switches_count} Switches` : 'Clean'}
-                                  </span>
+                                  <div className="flex flex-col items-center gap-1">
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${att.tab_switches_count > 0 ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-600'}`}>
+                                      {att.tab_switches_count > 0 ? `⚠️ ${att.tab_switches_count} Switches` : 'Clean'}
+                                    </span>
+                                    {(att.proctoring_summary?.has_proctoring_violation || (att.camera_violation_count || 0) > 0 || ['camera_off', 'camera_blocked', 'face_not_visible'].includes((att.camera_state || '').toLowerCase())) && (
+                                      <span className="px-2 py-0.5 rounded text-[9.5px] font-black bg-red-100 text-red-800 border border-red-300" title={att.proctoring_summary?.grading_advisory || 'Proctoring camera violation logged'}>
+                                        {att.camera_state === 'camera_blocked'
+                                          ? `🚫 Cam Blocked (${Number(att.proctoring_summary?.camera_blocked_incidents ?? 0)})`
+                                          : att.camera_state === 'face_not_visible'
+                                            ? `👤 No Face (${Number(att.proctoring_summary?.face_not_visible_incidents ?? 0)})`
+                                            : `📷 Cam Off (${Number(att.proctoring_summary?.camera_off_incidents ?? att.proctoring_summary?.total_camera_violations ?? att.camera_violation_count ?? 0)})`}
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="px-4 py-3 text-right">
                                   <div className="flex items-center justify-end space-x-1.5">
@@ -7881,11 +7912,14 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                           className="w-full px-2.5 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs font-bold text-slate-800"
                         >
                           <option value="">-- {isAdmin ? 'Optional: Select Timetabled Slot' : 'Select Timetabled Slot (Auto-fills details)'} --</option>
-                          {myTimetableSlots.map(slot => (
-                            <option key={slot.id} value={slot.id}>
-                              [{slot.course_unit_code || slot.course_code}] {slot.course_unit_name || slot.title} — {slot.exam_date} ({String(slot.start_time || '').slice(0, 5)} - {String(slot.end_time || '').slice(0, 5)})
-                            </option>
-                          ))}
+                          {myTimetableSlots.map(slot => {
+                            const slotTaken = Boolean(slot.exam) || exams.some(e => e.id === slot.exam);
+                            return (
+                              <option key={slot.id} value={slot.id} disabled={slotTaken}>
+                                {slotTaken ? '✅ [Exam Already Set] ' : ''}[{slot.course_unit_code || slot.course_code}] {slot.course_unit_name || slot.title} — {slot.exam_date} ({String(slot.start_time || '').slice(0, 5)} - {String(slot.end_time || '').slice(0, 5)})
+                              </option>
+                            );
+                          })}
                         </select>
 
                         {isAdmin && (
@@ -8434,6 +8468,48 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
             {/* Modal Scrollable Body */}
             <div className="p-6 overflow-y-auto custom-scrollbar space-y-6 flex-1 bg-slate-50/40">
+              {/* Proctoring & Camera Integrity Reference Panel for Lecturer / Admin Grading */}
+              {(() => {
+                const pSum = gradingAttempt.proctoring_summary || {};
+                const camState = (pSum.camera_state || gradingAttempt.camera_state || 'unknown').toLowerCase();
+                const hasViolation = Boolean(
+                  pSum.has_proctoring_violation ||
+                  ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
+                  (gradingAttempt.camera_violation_count || 0) > 0
+                );
+                return (
+                  <div className={`rounded-2xl p-4 border text-xs space-y-2 ${hasViolation ? 'bg-red-50 border-red-300 text-red-950' : 'bg-emerald-50/60 border-emerald-200 text-emerald-950'}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-black uppercase tracking-wide text-[11px] flex items-center gap-1.5">
+                        <span>{hasViolation ? '🚨' : '📷'}</span>
+                        <span>Proctoring &amp; Camera Integrity Summary (Consider While Grading)</span>
+                      </span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${hasViolation ? 'bg-red-600 text-white' : 'bg-emerald-600 text-white'}`}>
+                        {pSum.camera_state_label || camState.replace(/_/g, ' ')}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-3 text-[11px] font-bold">
+                      <span>Camera On: <strong className="text-emerald-700">{Number(pSum.camera_on_incidents ?? 0)}</strong></span>
+                      <span>•</span>
+                      <span>Camera Off: <strong className={Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.camera_off_incidents ?? 0)}</strong></span>
+                      <span>•</span>
+                      <span>Camera Blocked/Tape: <strong className={Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.camera_blocked_incidents ?? 0)}</strong></span>
+                      <span>•</span>
+                      <span>No Face Detected: <strong className={Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}>{Number(pSum.face_not_visible_incidents ?? 0)}</strong></span>
+                      <span>•</span>
+                      <span>Total Camera Violations: <strong className={Number(pSum.total_camera_violations ?? gradingAttempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.total_camera_violations ?? gradingAttempt.camera_violation_count ?? 0)}</strong></span>
+                      <span>•</span>
+                      <span>Tab Switches: <strong className={(gradingAttempt.tab_switches_count || 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}>{gradingAttempt.tab_switches_count || 0}</strong></span>
+                    </div>
+                    {pSum.grading_advisory && (
+                      <p className="text-[11px] font-semibold leading-snug pt-1 border-t border-slate-200/70">
+                        {pSum.grading_advisory}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+
               {gradingLoading ? (
                 <div className="py-16 text-center space-y-3">
                   <div className="w-10 h-10 border-4 border-brand-light border-t-transparent rounded-full animate-spin mx-auto"></div>

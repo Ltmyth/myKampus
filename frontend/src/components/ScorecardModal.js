@@ -299,6 +299,125 @@ export default function ScorecardModal({
                 )}
               </div>
 
+              {/* Camera State & Proctoring Integrity Summary (For Lecturers & Admins While Grading) */}
+              {(() => {
+                const pSum = attempt.proctoring_summary || {};
+                const camState = (pSum.camera_state || attempt.camera_state || 'unknown').toLowerCase();
+                const hasViolation = Boolean(
+                  pSum.has_proctoring_violation ||
+                  ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
+                  (attempt.camera_violation_count || 0) > 0
+                );
+                const stateLabel = pSum.camera_state_label || (
+                  camState === 'camera_on' ? 'Camera On (Verified)' :
+                  camState === 'camera_off' ? 'Camera Off (Proctoring Violation)' :
+                  camState === 'camera_blocked' ? 'Camera Blocked / Obstructed (Violation)' :
+                  camState === 'face_not_visible' ? 'Face Not Visible / Turned Away (Violation)' :
+                  'No Camera Telemetry Recorded'
+                );
+                const camEvents = Array.isArray(pSum.camera_events) && pSum.camera_events.length > 0
+                  ? pSum.camera_events
+                  : (Array.isArray(attempt.camera_events) ? attempt.camera_events : []);
+
+                return (
+                  <div className={`rounded-2xl p-5 border shadow-2xs space-y-3 ${
+                    hasViolation
+                      ? 'bg-red-50/80 border-red-300'
+                      : 'bg-emerald-50/50 border-emerald-200'
+                  }`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-lg">{hasViolation ? '🚨' : '📷'}</span>
+                        <div>
+                          <h3 className={`text-xs font-extrabold uppercase tracking-wider ${hasViolation ? 'text-red-900' : 'text-emerald-900'}`}>
+                            Camera &amp; Proctoring Integrity Summary (Grading Reference)
+                          </h3>
+                          <p className={`text-[11px] font-medium ${hasViolation ? 'text-red-700' : 'text-emerald-700'}`}>
+                            Logged webcam status, lens obstruction checks, and candidate visibility telemetry attached to this scorecard.
+                          </p>
+                        </div>
+                      </div>
+                      <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase border ${
+                        hasViolation
+                          ? 'bg-red-600 text-white border-red-700'
+                          : (camState === 'camera_on' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-slate-200 text-slate-700 border-slate-300')
+                      }`}>
+                        {stateLabel}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera On</span>
+                        <span className="font-black text-sm text-emerald-700">
+                          {Number(pSum.camera_on_incidents ?? 0)}
+                        </span>
+                      </div>
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Off</span>
+                        <span className={`font-black text-sm ${Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                          {Number(pSum.camera_off_incidents ?? 0)}
+                        </span>
+                      </div>
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Blocked</span>
+                        <span className={`font-black text-sm ${Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                          {Number(pSum.camera_blocked_incidents ?? 0)}
+                        </span>
+                      </div>
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">No Face Detected</span>
+                        <span className={`font-black text-sm ${Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                          {Number(pSum.face_not_visible_incidents ?? 0)}
+                        </span>
+                      </div>
+                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Violations</span>
+                        <span className={`font-black text-sm ${Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                          {Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0)} <span className="text-[10px] font-bold text-slate-500">({Number(pSum.snapshots_count ?? 0)} snaps)</span>
+                        </span>
+                      </div>
+                    </div>
+
+                    {pSum.grading_advisory && (
+                      <div className={`p-3 rounded-xl text-xs font-semibold border ${
+                        hasViolation
+                          ? 'bg-red-100/90 border-red-300 text-red-950'
+                          : 'bg-white/80 border-emerald-200 text-emerald-900'
+                      }`}>
+                        {hasViolation ? '⚠️ ' : '✓ '}{pSum.grading_advisory}
+                      </div>
+                    )}
+
+                    {camEvents.length > 0 && (
+                      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                        <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
+                          Chronological Camera State &amp; Visibility Log ({camEvents.length})
+                        </div>
+                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                          {camEvents.map((ev, i) => {
+                            const isWarn = ev.severity === 'WARNING' || ['camera_off', 'camera_blocked', 'face_not_visible'].includes(ev.state);
+                            return (
+                              <div key={i} className="px-3 py-2 flex items-start justify-between gap-3">
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${
+                                    isWarn ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  }`}>
+                                    {(ev.state || 'event').replace(/_/g, ' ')}
+                                  </span>
+                                  <span className="text-slate-700 leading-snug">{ev.details}</span>
+                                </div>
+                                <span className="font-mono text-[10px] text-slate-500 shrink-0">{ev.timestamp}</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Dynamic Security & Proctoring Audit Logs (Not Hardcoded) */}
               <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">

@@ -26,10 +26,12 @@ export default function TestResultsPage({ params }) {
   async function fetchResults() {
     try {
       setLoading(true);
+      setErrorMsg('');
       if (!attemptId) {
         // Fetch student's latest attempt for this test
-        const attempts = await api.get('/test-attempts/').catch(() => []);
-        const match = attempts.find(a => a.test === parseInt(testId) && a.completed_at);
+        const attemptsData = await api.get('/test-attempts/').catch(() => []);
+        const attemptsList = Array.isArray(attemptsData) ? attemptsData : (attemptsData?.results || []);
+        const match = attemptsList.find(a => Number(a.test) === Number(testId) && a.completed_at);
         if (match) {
           const res = await api.get(`/test-attempts/${match.id}/results/`);
           setResultData(res);
@@ -51,7 +53,9 @@ export default function TestResultsPage({ params }) {
     return <ScorecardSkeleton />;
   }
 
-  if (errorMsg || !resultData) {
+  const resolvedAttempt = resultData?.attempt || (resultData?.id ? resultData : null);
+
+  if (errorMsg || !resultData || (!resolvedAttempt && resultData.is_results_released !== false)) {
     return (
       <div className="max-w-lg mx-auto py-20 text-center space-y-4">
         <div className="p-6 bg-red-50 border-l-4 border-red-500 rounded-2xl text-red-700 text-xs font-semibold">
@@ -67,7 +71,7 @@ export default function TestResultsPage({ params }) {
     );
   }
 
-  if (user?.role === 'student' && resultData && resultData.is_results_released === false) {
+  if ((!user || user.role === 'student') && resultData && resultData.is_results_released === false) {
     return (
       <div className="max-w-lg mx-auto py-20 text-center space-y-5 animate-fade-in">
         <div className="p-8 bg-purple-50 border-2 border-purple-200 rounded-3xl shadow-sm space-y-3">
@@ -92,20 +96,21 @@ export default function TestResultsPage({ params }) {
     );
   }
 
-  const { attempt, questions } = resultData;
-  const passThreshold = typeof attempt.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt.pass_percentage === 'number' ? attempt.pass_percentage : 50);
-  const isPassed = attempt.passed !== undefined && attempt.passed !== null ? Boolean(attempt.passed) : ((attempt.score || 0) >= passThreshold);
-  const studentDisplayName = attempt.student_name || (user?.id === attempt.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt.student_username || 'Student');
-  const studentRegNo = attempt.student_reg_number || attempt.registration_number || (user?.id === attempt.student ? user.reg_number : '') || 'N/A';
-  const studentEmail = attempt.student_email || (user?.id === attempt.student ? user.email : '') || 'N/A';
-  const facultyName = attempt.student_faculty || 'Clarke International University';
-  const academicYear = attempt.academic_year || '2026/2027';
-  const yearOfStudy = attempt.year_of_study || (user?.id === attempt.student ? user.year_of_study : 1) || 1;
-  const semesterVal = attempt.semester || (user?.id === attempt.student ? user.semester : 1) || 1;
+  const attempt = resolvedAttempt;
+  const questions = resultData.questions || [];
+  const passThreshold = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50);
+  const isPassed = attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passThreshold);
+  const studentDisplayName = attempt?.student_name || (user?.id === attempt?.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt?.student_username || 'Student');
+  const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || (user?.id === attempt?.student ? user.reg_number : '') || 'N/A';
+  const studentEmail = attempt?.student_email || (user?.id === attempt?.student ? user.email : '') || 'N/A';
+  const facultyName = attempt?.student_faculty || 'Clarke International University';
+  const academicYear = attempt?.academic_year || '2026/2027';
+  const yearOfStudy = attempt?.year_of_study || (user?.id === attempt?.student ? user.year_of_study : 1) || 1;
+  const semesterVal = attempt?.semester || (user?.id === attempt?.student ? user.semester : 1) || 1;
 
   // Calculate duration elapsed
-  const startTimeObj = attempt.started_at ? new Date(attempt.started_at) : null;
-  const compTimeObj = attempt.completed_at ? new Date(attempt.completed_at) : null;
+  const startTimeObj = attempt?.started_at ? new Date(attempt.started_at) : null;
+  const compTimeObj = attempt?.completed_at ? new Date(attempt.completed_at) : null;
   let elapsedMinutes = null;
   if (startTimeObj && compTimeObj && compTimeObj >= startTimeObj) {
     elapsedMinutes = Math.round((compTimeObj - startTimeObj) / 60000);
@@ -250,6 +255,83 @@ export default function TestResultsPage({ params }) {
         )}
 
       </div>
+
+      {/* Camera State & Proctoring Integrity Summary (Attached to Scorecard for Grading Review) */}
+      {(() => {
+        const pSum = attempt.proctoring_summary || {};
+        const camState = (pSum.camera_state || attempt.camera_state || 'unknown').toLowerCase();
+        const hasViolation = Boolean(
+          pSum.has_proctoring_violation ||
+          ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
+          (attempt.camera_violation_count || 0) > 0
+        );
+        const stateLabel = pSum.camera_state_label || (
+          camState === 'camera_on' ? 'Camera On (Verified)' :
+          camState === 'camera_off' ? 'Camera Off (Proctoring Violation)' :
+          camState === 'camera_blocked' ? 'Camera Blocked / Obstructed (Violation)' :
+          camState === 'face_not_visible' ? 'Face Not Visible / Turned Away (Violation)' :
+          'No Camera Telemetry Recorded'
+        );
+        return (
+          <div className={`rounded-2xl p-5 border shadow-sm space-y-3 ${hasViolation ? 'bg-red-50/90 border-red-300' : 'bg-emerald-50/60 border-emerald-200'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <span className="text-lg">{hasViolation ? '🚨' : '📷'}</span>
+                <div>
+                  <h3 className={`text-xs font-extrabold uppercase tracking-wider ${hasViolation ? 'text-red-900' : 'text-emerald-900'}`}>
+                    Camera &amp; Proctoring Integrity Summary
+                  </h3>
+                  <p className={`text-[11px] font-medium ${hasViolation ? 'text-red-700' : 'text-emerald-700'}`}>
+                    Camera state, lens obstruction checks, and candidate visibility log for lecturers &amp; administrators.
+                  </p>
+                </div>
+              </div>
+              <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase border ${
+                hasViolation ? 'bg-red-600 text-white border-red-700' : 'bg-emerald-600 text-white border-emerald-700'
+              }`}>
+                {stateLabel}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera On</span>
+                <span className="font-black text-sm text-emerald-700">
+                  {Number(pSum.camera_on_incidents ?? 0)}
+                </span>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Off</span>
+                <span className={`font-black text-sm ${Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                  {Number(pSum.camera_off_incidents ?? 0)}
+                </span>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Blocked</span>
+                <span className={`font-black text-sm ${Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                  {Number(pSum.camera_blocked_incidents ?? 0)}
+                </span>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">No Face Detected</span>
+                <span className={`font-black text-sm ${Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                  {Number(pSum.face_not_visible_incidents ?? 0)}
+                </span>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Violations</span>
+                <span className={`font-black text-sm ${Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                  {Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0)}
+                </span>
+              </div>
+            </div>
+            {pSum.grading_advisory && (
+              <div className={`p-3 rounded-xl text-xs font-semibold border ${hasViolation ? 'bg-red-100 border-red-300 text-red-950' : 'bg-white border-emerald-200 text-emerald-900'}`}>
+                {hasViolation ? '⚠️ ' : '✓ '}{pSum.grading_advisory}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 3. Detailed Question Review */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-6">
