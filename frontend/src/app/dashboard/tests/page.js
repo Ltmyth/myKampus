@@ -8,6 +8,7 @@ import ConfirmationModal from '@/components/ConfirmationModal';
 import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 import ProctoringExportBar from '@/components/ProctoringExportBar';
+import ProctoringSnapshotArchive from '@/components/ProctoringSnapshotArchive';
 
 export default function TestPortalPage() {
   const { user } = useAuth();
@@ -83,6 +84,7 @@ export default function TestPortalPage() {
   const [testCatalogPage, setTestCatalogPage] = useState(1);
   const [attempts, setAttempts] = useState([]);
   const [proctoringSetting, setProctoringSetting] = useState({ is_proctoring_enabled: true });
+  const [proctorSubView, setProctorSubView] = useState('live'); // 'live' | 'archive'
   const [clearanceGateSetting, setClearanceGateSetting] = useState({ is_test_50_gate_enabled: true, is_exam_100_gate_enabled: true });
   const [loading, setLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
@@ -4371,9 +4373,52 @@ ANSWER: C`;
             </div>
           </div>
 
+          {/* View Switcher: Live Feeds vs Stored Database Snapshots Archive (With Prune Dates) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProctorSubView('live')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'live'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🎥 Live Feeds ({liveProctorFeeds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProctorSubView('archive')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'archive'
+                    ? 'bg-brand-dark text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🗄️ Stored Database Snapshots (With Prune Dates)
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500 font-medium px-2">
+              {proctorSubView === 'archive'
+                ? 'Browse and inspect individual stored snapshots, prune dates, and evidence.'
+                : 'Active streams from the last 30 minutes.'}
+            </span>
+          </div>
+
           {/* Export & Download Proctoring Screenshots & Logs */}
           <ProctoringExportBar faculties={faculties} tests={tests} defaultType="TEST" />
 
+          {proctorSubView === 'archive' ? (
+            <ProctoringSnapshotArchive
+              faculties={faculties}
+              tests={tests}
+              defaultType="TEST"
+              userRole={user?.role}
+              isSuperuser={Boolean(user?.is_superuser)}
+            />
+          ) : (
+            <>
           {/* Assessment Filter Pills and Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -4536,6 +4581,8 @@ ANSWER: C`;
                 Refresh Active Streams
               </button>
             </div>
+          )}
+            </>
           )}
         </div>
       )}

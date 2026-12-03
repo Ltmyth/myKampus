@@ -407,3 +407,72 @@ class ProctoringCameraScopingExportTests(TestCase):
         self.assertEqual(ps["camera_blocked_incidents"], 0)
         self.assertEqual(ps["total_camera_violations"], 6)
         self.assertEqual(ps["snapshots_count"], 16)
+
+    def test_individual_database_snapshots_archive_prune_date_and_download(self):
+        """Staff can browse stored DB snapshots with prune dates, inspect an individual snapshot, download its image, and update/pin its prune date."""
+        snap = ProctorSnapshot.objects.create(
+            student=self.student_sci,
+            exam=self.exam_a,
+            assessment_type="exam",
+            image_data=SAMPLE_JPEG_DATA_URL,
+            is_camera_active=True,
+            camera_state="camera_blocked",
+            flag_reason="Masking tape over lens"
+        )
+        # Automatic prune_at populated by retention policy
+        self.assertIsNotNone(snap.prune_at)
+
+        self.client.force_authenticate(user=self.admin)
+
+        # 1. Browse database archive filtered to snapshots with a prune date
+        res_arch = self.client.get("/api/proctoring-monitor/archive/?prune_status=with_prune_date")
+        self.assertEqual(res_arch.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(res_arch.data["count"], 1)
+        self.assertGreaterEqual(res_arch.data["with_prune_date_count"], 1)
+        ids = [item["id"] for item in res_arch.data["results"]]
+        self.assertIn(snap.id, ids)
+
+        # 2. Retrieve individual snapshot record with full prune metadata
+        res_one = self.client.get(f"/api/proctoring-monitor/{snap.id}/")
+        self.assertEqual(res_one.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_one.data["id"], snap.id)
+        self.assertTrue(res_one.data["has_explicit_prune_date"])
+        self.assertIsNotNone(res_one.data["effective_prune_at"])
+        self.assertIn("EAT", res_one.data["effective_prune_at_eat"])
+        self.assertGreater(res_one.data["image_size_kb"], 0)
+
+        # 3. Download individual snapshot image bytes
+        res_img = self.client.get(f"/api/proctoring-monitor/{snap.id}/download_image/")
+        self.assertEqual(res_img.status_code, status.HTTP_200_OK)
+        self.assertEqual(res_img["Content-Type"], "image/jpeg")
+        self.assertTrue(res_img.content.startswith(b"\xff\xd8"))
+
+        # 4. Update individual prune date to a custom future date
+        future_day = (timezone.now() + timedelta(days=45)).date().isoformat()
+        res_upd = self.client.post(f"/api/proctoring-monitor/{snap.id}/update_prune_date/", {
+            "prune_at": future_day
+        }, format="json")
+        self.assertEqual(res_upd.status_code, status.HTTP_200_OK)
+        self.assertIn(future_day, res_upd.data["effective_prune_at"])
+
+        # 5. Pin snapshot (clear explicit prune_at)
+        res_pin = self.client.post(f"/api/proctoring-monitor/{snap.id}/update_prune_date/", {
+            "pin": True
+        }, format="json")
+        self.assertEqual(res_pin.status_code, status.HTTP_200_OK)
+        self.assertFalse(res_pin.data["has_explicit_prune_date"])
+
+        # 6. Faculty secretary for Science can inspect Science snapshot, NOT Business snapshot
+        snap_bus = ProctorSnapshot.objects.create(
+            student=self.student_bus,
+            exam=self.exam_bus,
+            assessment_type="exam",
+            image_data=SAMPLE_JPEG_DATA_URL,
+            is_camera_active=False,
+            camera_state="camera_off",
+        )
+        self.client.force_authenticate(user=self.sec_sci)
+        res_sec_ok = self.client.get(f"/api/proctoring-monitor/{snap.id}/")
+        self.assertEqual(res_sec_ok.status_code, status.HTTP_200_OK)
+        res_sec_denied = self.client.get(f"/api/proctoring-monitor/{snap_bus.id}/")
+        self.assertEqual(res_sec_denied.status_code, status.HTTP_404_NOT_FOUND)

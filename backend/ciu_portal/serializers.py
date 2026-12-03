@@ -1666,11 +1666,80 @@ class ProctorSnapshotSerializer(serializers.ModelSerializer):
     duration_minutes = serializers.SerializerMethodField()
     scheduled_start = serializers.SerializerMethodField()
     due_date = serializers.SerializerMethodField()
+    captured_at_eat = serializers.SerializerMethodField()
+    effective_prune_at = serializers.SerializerMethodField()
+    effective_prune_at_eat = serializers.SerializerMethodField()
+    has_explicit_prune_date = serializers.SerializerMethodField()
+    days_until_prune = serializers.SerializerMethodField()
+    is_due_for_prune = serializers.SerializerMethodField()
+    retention_days = serializers.SerializerMethodField()
+    image_size_kb = serializers.SerializerMethodField()
 
     class Meta:
         model = ProctorSnapshot
         fields = '__all__'
         read_only_fields = ('captured_at',)
+
+    def _get_retention_days(self):
+        if 'retention_days' in self.context and self.context['retention_days'] is not None:
+            return int(self.context['retention_days'])
+        if not hasattr(self, '_cached_retention_days'):
+            setting = ProctoringSetting.objects.filter(id=1).first()
+            val = getattr(setting, 'snapshot_retention_days', 30) if setting else 30
+            self._cached_retention_days = 30 if val is None else int(val)
+        return self._cached_retention_days
+
+    def _compute_effective_prune_dt(self, obj):
+        if obj.prune_at:
+            return obj.prune_at
+        rdays = self._get_retention_days()
+        if rdays > 0 and obj.captured_at:
+            return obj.captured_at + timezone.timedelta(days=rdays)
+        return None
+
+    def get_captured_at_eat(self, obj):
+        if not obj.captured_at:
+            return None
+        return timezone.localtime(obj.captured_at).strftime('%Y-%m-%d %H:%M:%S EAT')
+
+    def get_effective_prune_at(self, obj):
+        dt = self._compute_effective_prune_dt(obj)
+        return dt.isoformat() if dt else None
+
+    def get_effective_prune_at_eat(self, obj):
+        dt = self._compute_effective_prune_dt(obj)
+        if not dt:
+            return 'Pinned (No Auto-Prune)'
+        return timezone.localtime(dt).strftime('%Y-%m-%d %H:%M:%S EAT')
+
+    def get_has_explicit_prune_date(self, obj):
+        return bool(obj.prune_at is not None)
+
+    def get_days_until_prune(self, obj):
+        import math
+        dt = self._compute_effective_prune_dt(obj)
+        if not dt:
+            return None
+        diff_secs = (dt - timezone.now()).total_seconds()
+        if diff_secs <= 0:
+            return 0
+        return int(math.ceil(diff_secs / 86400.0))
+
+    def get_is_due_for_prune(self, obj):
+        dt = self._compute_effective_prune_dt(obj)
+        if not dt:
+            return False
+        return bool(dt <= timezone.now())
+
+    def get_retention_days(self, obj):
+        return self._get_retention_days()
+
+    def get_image_size_kb(self, obj):
+        raw = obj.image_data or ''
+        if not raw:
+            return 0.0
+        payload = raw.split(',', 1)[1] if ',' in raw else raw
+        return round((len(payload) * 0.75) / 1024.0, 1)
 
     def get_assessment_type(self, obj):
         if obj.exam:

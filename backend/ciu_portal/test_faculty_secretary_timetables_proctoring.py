@@ -101,17 +101,16 @@ class TestFacultySecretaryTimetablesProctoring(unittest.TestCase):
 
     def test_03_registrar_can_create_exam_timetable(self):
         """Verify that Academic Registrar can create exam timetables"""
-        start = timezone.now() + timezone.timedelta(days=4)
-        end = start + timezone.timedelta(hours=2)
+        exam_day = (timezone.now() + timezone.timedelta(days=4)).date()
         data = {
             'faculty': self.faculty_bus.id,
             'course': self.course_acc.id,
             'course_unit': self.unit_acc.id,
             'exam_type': 'regular',
             'paper_type': 'main',
-            'exam_date': start.date().isoformat(),
-            'start_time': start.time().strftime('%H:%M:%S'),
-            'end_time': end.time().strftime('%H:%M:%S'),
+            'exam_date': exam_day.isoformat(),
+            'start_time': '09:00:00',
+            'end_time': '11:00:00',
             'venue': 'Auditorium A',
             'lecturer': self.lecturer.id,
             'invigilator': self.lecturer.id

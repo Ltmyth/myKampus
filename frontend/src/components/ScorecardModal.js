@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useAuth } from '@/context/AuthContext';
 import { api, formatUgandanTime } from '@/lib/api';
 import ImageLightboxModal from '@/components/ImageLightboxModal';
 import QuestionTableViewer from '@/components/QuestionTableViewer';
+import { SnapshotDetailModal } from '@/components/ProctoringSnapshotArchive';
 
 export default function ScorecardModal({
   isOpen,
@@ -13,12 +15,45 @@ export default function ScorecardModal({
   paperId = null,
   candidateName = null,
 }) {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [attempt, setAttempt] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [retryCount, setRetryCount] = useState(0);
   const [lightboxImage, setLightboxImage] = useState(null);
+  const [showAttemptSnapshots, setShowAttemptSnapshots] = useState(false);
+  const [attemptSnapshots, setAttemptSnapshots] = useState([]);
+  const [loadingAttemptSnapshots, setLoadingAttemptSnapshots] = useState(false);
+  const [inspectedSnapshot, setInspectedSnapshot] = useState(null);
+
+  const isStaffViewer = Boolean(
+    user && (user.is_superuser || ['admin', 'platform_coordinator', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary', 'registrar', 'dvc', 'vc'].includes(user.role))
+  );
+
+  const handleToggleAttemptSnapshots = async () => {
+    if (showAttemptSnapshots) {
+      setShowAttemptSnapshots(false);
+      return;
+    }
+    setShowAttemptSnapshots(true);
+    if (!attempt) return;
+    setLoadingAttemptSnapshots(true);
+    try {
+      const params = new URLSearchParams();
+      if (attempt.student) params.append('student_id', String(attempt.student));
+      if (attempt.id) params.append('attempt_id', String(attempt.id));
+      if (type === 'exam' && attempt.exam) params.append('exam_id', String(attempt.exam));
+      if (type === 'test' && attempt.test) params.append('test_id', String(attempt.test));
+      params.append('limit', '100');
+      const res = await api.get(`/proctoring-monitor/candidate_snapshots/?${params.toString()}`);
+      setAttemptSnapshots(Array.isArray(res) ? res : (res?.results || []));
+    } catch (_) {
+      setAttemptSnapshots([]);
+    } finally {
+      setLoadingAttemptSnapshots(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen || !attemptId) return;
@@ -386,6 +421,69 @@ export default function ScorecardModal({
                           : 'bg-white/80 border-emerald-200 text-emerald-900'
                       }`}>
                         {hasViolation ? '⚠️ ' : '✓ '}{pSum.grading_advisory}
+                      </div>
+                    )}
+
+                    {isStaffViewer && Number(pSum.snapshots_count ?? 0) > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={handleToggleAttemptSnapshots}
+                            className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                          >
+                            <span>🖼️</span>
+                            <span>
+                              {showAttemptSnapshots
+                                ? `Hide Stored Database Snapshots (${Number(pSum.snapshots_count ?? 0)})`
+                                : `Inspect Individual Stored Snapshots (${Number(pSum.snapshots_count ?? 0)})`}
+                            </span>
+                          </button>
+                          <span className="text-[10.5px] text-slate-500 font-medium">
+                            Click any frame to inspect full image &amp; prune date
+                          </span>
+                        </div>
+
+                        {showAttemptSnapshots && (
+                          <div className="bg-white rounded-xl border border-slate-200 p-3">
+                            {loadingAttemptSnapshots ? (
+                              <div className="py-6 text-center text-xs text-slate-500 font-semibold">
+                                Loading stored database snapshots for this attempt...
+                              </div>
+                            ) : attemptSnapshots.length === 0 ? (
+                              <div className="py-6 text-center text-xs text-slate-400">
+                                No stored snapshots found for this attempt.
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                {attemptSnapshots.map((snap) => (
+                                  <div
+                                    key={snap.id}
+                                    onClick={() => setInspectedSnapshot(snap)}
+                                    className="bg-slate-50 hover:bg-emerald-50/50 border border-slate-200 hover:border-emerald-400 rounded-xl p-2 space-y-1 cursor-pointer transition group"
+                                  >
+                                    {snap.image_data ? (
+                                      <img src={snap.image_data} alt={`Snapshot #${snap.id}`} className="w-full h-24 object-cover rounded-lg bg-black" />
+                                    ) : (
+                                      <div className="w-full h-24 bg-slate-200 rounded-lg flex items-center justify-center text-[10px] font-bold text-slate-500">
+                                        Camera Off
+                                      </div>
+                                    )}
+                                    <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-600">
+                                      <span>#{snap.id}</span>
+                                      <span className={snap.is_camera_active ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                                        {(snap.camera_state || (snap.is_camera_active ? 'on' : 'off')).replace(/_/g, ' ')}
+                                      </span>
+                                    </div>
+                                    <div className="text-[9px] text-blue-800 font-bold truncate">
+                                      {snap.effective_prune_at ? `🗓️ Prunes in ${snap.days_until_prune ?? '?'}d` : '📌 Pinned'}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -843,6 +941,21 @@ export default function ScorecardModal({
         onClose={() => setLightboxImage(null)}
         src={lightboxImage?.src}
         caption={lightboxImage?.caption}
+      />
+
+      {/* Individual Database Snapshot Inspector Modal */}
+      <SnapshotDetailModal
+        snapshot={inspectedSnapshot}
+        snapshotsList={attemptSnapshots}
+        onClose={() => setInspectedSnapshot(null)}
+        onSelectSnapshot={(snap) => setInspectedSnapshot(snap)}
+        canManagePrune={Boolean(user?.is_superuser || ['admin', 'platform_coordinator', 'faculty_admin', 'dean'].includes(user?.role))}
+        onSnapshotUpdated={(updated) => {
+          setAttemptSnapshots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        }}
+        onSnapshotDeleted={(deletedId) => {
+          setAttemptSnapshots((prev) => prev.filter((s) => s.id !== deletedId));
+        }}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 from django.db import models
 from django.contrib.auth.models import AbstractUser
 from django.conf import settings
+from django.utils import timezone
 import uuid
 
 class User(AbstractUser):
@@ -729,6 +730,21 @@ class ProctorSnapshot(models.Model):
     camera_state = models.CharField(max_length=40, default='camera_on', blank=True, help_text="Camera state: camera_on, camera_off, camera_blocked, face_not_visible, mic_off")
     flag_reason = models.CharField(max_length=255, null=True, blank=True)
     captured_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    prune_at = models.DateTimeField(null=True, blank=True, db_index=True, help_text="Scheduled automatic prune date/time for this snapshot (defaults to captured_at + retention window)")
+
+    def save(self, *args, **kwargs):
+        if self.pk is None and self.prune_at is None:
+            try:
+                setting = ProctoringSetting.objects.filter(id=1).first()
+                retention_days = getattr(setting, 'snapshot_retention_days', 30)
+                if retention_days is None:
+                    retention_days = 30
+                if retention_days > 0:
+                    base_dt = self.captured_at or timezone.now()
+                    self.prune_at = base_dt + timezone.timedelta(days=int(retention_days))
+            except Exception:
+                pass
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"Snapshot {self.student.username} at {self.captured_at.strftime('%H:%M:%S')}"

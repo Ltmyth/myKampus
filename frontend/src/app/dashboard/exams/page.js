@@ -14,6 +14,7 @@ import QuestionTableViewer from '@/components/QuestionTableViewer';
 import StudentCalculationPad from '@/components/StudentCalculationPad';
 import StudentGraphCanvas from '@/components/StudentGraphCanvas';
 import ProctoringExportBar from '@/components/ProctoringExportBar';
+import ProctoringSnapshotArchive, { SnapshotDetailModal } from '@/components/ProctoringSnapshotArchive';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -502,6 +503,8 @@ export default function ExamsPage() {
   const [proctorUnitFilter, setProctorUnitFilter] = useState('All');
 
   const [snapshotHistoryModalOpen, setSnapshotHistoryModalOpen] = useState(false);
+  const [proctorSubView, setProctorSubView] = useState('live'); // 'live' | 'archive'
+  const [inspectedSnapshot, setInspectedSnapshot] = useState(null);
   const [candidateSnapshots, setCandidateSnapshots] = useState([]);
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [selectedSnapshotCandidate, setSelectedSnapshotCandidate] = useState(null);
@@ -5172,9 +5175,52 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
             </div>
           </div>
 
+          {/* View Switcher: Live Feeds vs Stored Database Snapshots Archive (With Prune Dates) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProctorSubView('live')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'live'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🎥 Live Feeds ({liveProctorFeeds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProctorSubView('archive')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'archive'
+                    ? 'bg-brand-dark text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🗄️ Stored Database Snapshots (With Prune Dates)
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500 font-medium px-2">
+              {proctorSubView === 'archive'
+                ? 'Browse and inspect individual stored snapshots, prune dates, and evidence.'
+                : 'Active streams from the last 30 minutes.'}
+            </span>
+          </div>
+
           {/* Export & Download Proctoring Screenshots & Logs */}
           <ProctoringExportBar faculties={activeFacultiesList} exams={exams} defaultType="EXAM" />
 
+          {proctorSubView === 'archive' ? (
+            <ProctoringSnapshotArchive
+              faculties={activeFacultiesList}
+              exams={exams}
+              defaultType="EXAM"
+              userRole={user?.role}
+              isSuperuser={Boolean(user?.is_superuser)}
+            />
+          ) : (
+            <>
           {/* Assessment Filter Pills and Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3 rounded-2xl border border-slate-200 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -5332,6 +5378,8 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 🔄 Refresh Stream
               </button>
             </div>
+          )}
+            </>
           )}
         </div>
       )}
@@ -8506,6 +8554,22 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         {pSum.grading_advisory}
                       </p>
                     )}
+                    <div className="pt-1.5 flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCandidateSnapshots({
+                          student: gradingAttempt.student,
+                          name: gradingAttempt.student_name || gradingAttempt.student_username,
+                          student_username: gradingAttempt.student_username,
+                          exam: gradingAttempt.exam,
+                          attempt_id: gradingAttempt.id,
+                        })}
+                        className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                      >
+                        <span>🖼️</span>
+                        <span>Inspect Stored Snapshots ({Number(pSum.snapshots_count ?? 0)})</span>
+                      </button>
+                    </div>
                   </div>
                 );
               })()}
@@ -9058,17 +9122,28 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {candidateSnapshots.map(snap => (
-                    <div key={snap.id} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+                    <div
+                      key={snap.id}
+                      onClick={() => setInspectedSnapshot(snap)}
+                      className="bg-slate-50 hover:bg-emerald-50/40 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-400 space-y-1.5 text-xs cursor-pointer transition group"
+                      title="Click to inspect individual snapshot details and prune date"
+                    >
                       {snap.image_data ? (
-                        <img src={snap.image_data} alt="Surveillance frame" className="w-full h-32 object-cover rounded-lg bg-black" />
+                        <img src={snap.image_data} alt={`Surveillance frame #${snap.id}`} className="w-full h-32 object-cover rounded-lg bg-black" />
                       ) : (
-                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-400">No Image</div>
+                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-500 font-bold text-[11px]">Camera Off (No Frame)</div>
                       )}
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="font-mono text-slate-500" suppressHydrationWarning>{formatUgandanTime(snap.captured_at)}</span>
+                        <span className="font-mono text-slate-500" suppressHydrationWarning>#{snap.id} · {snap.captured_at_eat || formatUgandanTime(snap.captured_at)}</span>
                         <span className={`px-1.5 py-0.5 rounded font-bold ${snap.is_camera_active ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
                           {snap.is_camera_active ? 'Camera OK' : 'Camera Off'}
                         </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[9.5px]">
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold">
+                          {snap.effective_prune_at ? `🗓️ Prunes in ${snap.days_until_prune ?? '?'}d` : '📌 Pinned'}
+                        </span>
+                        <span className="text-emerald-700 font-extrabold group-hover:underline">🔍 View</span>
                       </div>
                       {snap.tab_switches_count > 0 && (
                         <span className="text-[10px] text-amber-700 font-bold block">⚠️ Tabs: {snap.tab_switches_count}</span>
@@ -9099,6 +9174,21 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
         onClose={() => setLightboxImage(null)}
         src={lightboxImage?.src}
         caption={lightboxImage?.caption}
+      />
+
+      {/* Individual Database Snapshot Inspector Modal */}
+      <SnapshotDetailModal
+        snapshot={inspectedSnapshot}
+        snapshotsList={candidateSnapshots}
+        onClose={() => setInspectedSnapshot(null)}
+        onSelectSnapshot={(snap) => setInspectedSnapshot(snap)}
+        canManagePrune={Boolean(user?.is_superuser || ['admin', 'platform_coordinator', 'faculty_admin', 'dean'].includes(user?.role))}
+        onSnapshotUpdated={(updated) => {
+          setCandidateSnapshots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        }}
+        onSnapshotDeleted={(deletedId) => {
+          setCandidateSnapshots((prev) => prev.filter((s) => s.id !== deletedId));
+        }}
       />
 
       {/* MODAL: ALLOW REATTEMPT FOR FALSE SUBMISSION (SYSTEM ADMIN ONLY) */}

@@ -7,6 +7,7 @@ import ConfirmationModal from '@/components/ConfirmationModal';
 import BulkPasswordResetModal from '@/components/BulkPasswordResetModal';
 import { TableSkeleton } from '@/components/PortalSkeletons';
 import ProctoringExportBar from '@/components/ProctoringExportBar';
+import ProctoringSnapshotArchive, { SnapshotDetailModal } from '@/components/ProctoringSnapshotArchive';
 
 export default function AdminPage() {
   const { user, refreshUserProfile } = useAuth();
@@ -79,6 +80,8 @@ export default function AdminPage() {
   const [proctorUnitFilter, setProctorUnitFilter] = useState('ALL');
   const [retentionDaysInput, setRetentionDaysInput] = useState(30);
   const [snapshotHistoryModalOpen, setSnapshotHistoryModalOpen] = useState(false);
+  const [proctorSubView, setProctorSubView] = useState('live'); // 'live' | 'archive'
+  const [inspectedSnapshot, setInspectedSnapshot] = useState(null);
   const [candidateSnapshots, setCandidateSnapshots] = useState([]);
   const [loadingSnapshots, setLoadingSnapshots] = useState(false);
   const [selectedSnapshotCandidate, setSelectedSnapshotCandidate] = useState(null);
@@ -3237,7 +3240,50 @@ export default function AdminPage() {
             </div>
           </div>
 
+          {/* View Switcher: Live Feeds vs Stored Database Snapshots Archive (With Prune Dates) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setProctorSubView('live')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'live'
+                    ? 'bg-emerald-700 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🎥 Live Proctoring Feeds ({liveProctorFeeds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProctorSubView('archive')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  proctorSubView === 'archive'
+                    ? 'bg-brand-dark text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                🗄️ Stored Database Snapshots (With Prune Dates)
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-500 font-medium px-2">
+              {proctorSubView === 'archive'
+                ? 'Inspect individual snapshots stored in the database, view/adjust prune dates, or pin evidence.'
+                : 'Active candidate webcam streams from the last 30 minutes.'}
+            </span>
+          </div>
+
+          {proctorSubView === 'archive' && (
+            <ProctoringSnapshotArchive
+              faculties={faculties}
+              defaultType="ALL"
+              userRole={user?.role}
+              isSuperuser={Boolean(user?.is_superuser)}
+            />
+          )}
+
           {/* Proctoring Assessment Filters & Search Toolbar */}
+          {proctorSubView === 'live' && (
           <div className="space-y-3 bg-white p-3.5 rounded-2xl border border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -3384,8 +3430,9 @@ export default function AdminPage() {
               <ProctoringExportBar faculties={faculties} defaultType="ALL" />
             </div>
           </div>
+          )}
 
-          {liveProctorFeeds.length > 0 ? (
+          {proctorSubView === 'live' && (liveProctorFeeds.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {liveProctorFeeds.map((feed) => (
                 <div key={feed.id} className="green-card rounded-2xl p-4 space-y-3 border border-slate-200 shadow-sm">
@@ -3481,7 +3528,7 @@ export default function AdminPage() {
             <div className="p-12 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 text-xs font-semibold">
               No active candidates taking exams with camera feeds currently streaming.
             </div>
-          )}
+          ))}
         </div>
       )}
 
@@ -6190,17 +6237,28 @@ export default function AdminPage() {
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {candidateSnapshots.map(snap => (
-                    <div key={snap.id} className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+                    <div
+                      key={snap.id}
+                      onClick={() => setInspectedSnapshot(snap)}
+                      className="bg-slate-50 hover:bg-emerald-50/40 p-2.5 rounded-xl border border-slate-200 hover:border-emerald-400 space-y-1.5 text-xs cursor-pointer transition group"
+                      title="Click to inspect individual snapshot details and prune date"
+                    >
                       {snap.image_data ? (
-                        <img src={snap.image_data} alt="Surveillance frame" className="w-full h-32 object-cover rounded-lg bg-black" />
+                        <img src={snap.image_data} alt={`Surveillance frame #${snap.id}`} className="w-full h-32 object-cover rounded-lg bg-black" />
                       ) : (
-                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-400">No Image</div>
+                        <div className="w-full h-32 bg-slate-200 rounded-lg flex items-center justify-center text-slate-500 font-bold text-[11px]">Camera Off (No Frame)</div>
                       )}
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="font-mono text-slate-500" suppressHydrationWarning>{snap.captured_at ? new Date(snap.captured_at).toLocaleString() : ''}</span>
+                        <span className="font-mono text-slate-500" suppressHydrationWarning>#{snap.id} · {snap.captured_at_eat || (snap.captured_at ? new Date(snap.captured_at).toLocaleString() : '')}</span>
                         <span className={`px-1.5 py-0.5 rounded font-bold ${snap.is_camera_active ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
                           {snap.is_camera_active ? 'Camera OK' : 'Camera Off'}
                         </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[9.5px]">
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold">
+                          {snap.effective_prune_at ? `🗓️ Prunes in ${snap.days_until_prune ?? '?'}d` : '📌 Pinned'}
+                        </span>
+                        <span className="text-emerald-700 font-extrabold group-hover:underline">🔍 View</span>
                       </div>
                       {snap.tab_switches_count > 0 && (
                         <span className="text-[10px] text-amber-700 font-bold block">⚠️ Tabs: {snap.tab_switches_count}</span>
@@ -6235,6 +6293,21 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      {/* Individual Database Snapshot Inspector Modal */}
+      <SnapshotDetailModal
+        snapshot={inspectedSnapshot}
+        snapshotsList={candidateSnapshots}
+        onClose={() => setInspectedSnapshot(null)}
+        onSelectSnapshot={(snap) => setInspectedSnapshot(snap)}
+        canManagePrune={Boolean(user?.is_superuser || ['admin', 'platform_coordinator', 'faculty_admin', 'dean'].includes(user?.role))}
+        onSnapshotUpdated={(updated) => {
+          setCandidateSnapshots((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+        }}
+        onSnapshotDeleted={(deletedId) => {
+          setCandidateSnapshots((prev) => prev.filter((s) => s.id !== deletedId));
+        }}
+      />
     </div>
   );
 }

@@ -10765,13 +10765,20 @@ class QuestionBankItemViewSet(viewsets.ModelViewSet):
 
 def cleanup_expired_proctor_snapshots():
     """
-    Automatically prunes candidate proctoring snapshots older than snapshot_retention_days.
+    Automatically prunes candidate proctoring snapshots past their explicit prune_at date,
+    or older than snapshot_retention_days for rows without an explicit prune_at date.
     """
     try:
+        now = timezone.now()
         setting = ProctoringSetting.objects.filter(id=1).first()
-        retention_days = getattr(setting, 'snapshot_retention_days', 30) or 30
-        cutoff = timezone.now() - timezone.timedelta(days=retention_days)
-        deleted_count, _ = ProctorSnapshot.objects.filter(captured_at__lt=cutoff).delete()
+        retention_days = getattr(setting, 'snapshot_retention_days', 30)
+        if retention_days is None:
+            retention_days = 30
+        q = models.Q(prune_at__isnull=False, prune_at__lte=now)
+        if retention_days > 0:
+            cutoff = now - timezone.timedelta(days=retention_days)
+            q |= models.Q(prune_at__isnull=True, captured_at__lt=cutoff)
+        deleted_count, _ = ProctorSnapshot.objects.filter(q).delete()
         return deleted_count
     except Exception:
         return 0
@@ -10784,7 +10791,7 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
         if self.action in ['stream_snapshot', 'log_tab_switch', 'log_camera_state', 'active_warnings', 'acknowledge_warning']:
             return [permissions.IsAuthenticated(), IsStudent()]
-        if self.action in ['export_logs_csv', 'export_screenshots_zip']:
+        if self.action in ['export_logs_csv', 'export_screenshots_zip', 'download_image']:
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated(), IsStaffUser()]
 
@@ -10836,10 +10843,55 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
         if cam_state and str(cam_state).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
             qs = qs.filter(camera_state__iexact=str(cam_state).strip())
 
+        student_param = request.query_params.get('student_id') or request.query_params.get('student')
+        if student_param and str(student_param).strip().isdigit():
+            qs = qs.filter(student_id=int(str(student_param).strip()))
+
+        attempt_param = request.query_params.get('attempt_id')
+        if attempt_param and str(attempt_param).strip().isdigit():
+            qs = qs.filter(attempt_id=int(str(attempt_param).strip()))
+
+        prune_status = (request.query_params.get('prune_status') or '').strip().lower()
+        if prune_status and prune_status not in ['all', 'none', 'null', 'undefined']:
+            now_dt = timezone.now()
+            setting = ProctoringSetting.objects.filter(id=1).first()
+            r_days = getattr(setting, 'snapshot_retention_days', 30)
+            if r_days is None:
+                r_days = 30
+            if prune_status == 'with_prune_date':
+                if r_days > 0:
+                    qs = qs.filter(models.Q(prune_at__isnull=False) | models.Q(captured_at__isnull=False))
+                else:
+                    qs = qs.filter(prune_at__isnull=False)
+            elif prune_status == 'explicit_prune_date':
+                qs = qs.filter(prune_at__isnull=False)
+            elif prune_status == 'pinned':
+                qs = qs.filter(prune_at__isnull=True)
+            elif prune_status == 'expiring_soon':
+                soon_cutoff = now_dt + timezone.timedelta(days=7)
+                exp_q = models.Q(prune_at__isnull=False, prune_at__lte=soon_cutoff)
+                if r_days > 0:
+                    cap_cutoff = soon_cutoff - timezone.timedelta(days=r_days)
+                    exp_q |= models.Q(prune_at__isnull=True, captured_at__lte=cap_cutoff)
+                qs = qs.filter(exp_q)
+            elif prune_status == 'due':
+                due_q = models.Q(prune_at__isnull=False, prune_at__lte=now_dt)
+                if r_days > 0:
+                    cap_due = now_dt - timezone.timedelta(days=r_days)
+                    due_q |= models.Q(prune_at__isnull=True, captured_at__lte=cap_due)
+                qs = qs.filter(due_q)
+            elif prune_status == 'flagged':
+                qs = qs.filter(
+                    models.Q(is_camera_active=False) |
+                    models.Q(camera_state__in=['camera_off', 'camera_blocked', 'face_not_visible']) |
+                    models.Q(tab_switches_count__gt=0) |
+                    (models.Q(flag_reason__isnull=False) & ~models.Q(flag_reason=''))
+                )
+
         search = request.query_params.get('search')
         if search and str(search).strip():
             s_term = str(search).strip()
-            qs = qs.filter(
+            s_q = (
                 models.Q(student__first_name__icontains=s_term) |
                 models.Q(student__last_name__icontains=s_term) |
                 models.Q(student__username__icontains=s_term) |
@@ -10850,6 +10902,10 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 models.Q(test__course_unit__name__icontains=s_term) |
                 models.Q(flag_reason__icontains=s_term)
             )
+            cleaned_id = s_term.lstrip('#').strip()
+            if cleaned_id.isdigit():
+                s_q |= models.Q(id=int(cleaned_id)) | models.Q(attempt_id=int(cleaned_id))
+            qs = qs.filter(s_q)
 
         return qs
 
@@ -11389,10 +11445,16 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
         qs = self.get_queryset()
         if delete_expired:
+            now_dt = timezone.now()
             setting = ProctoringSetting.objects.filter(id=1).first()
-            retention_days = getattr(setting, 'snapshot_retention_days', 30) or 30
-            cutoff = timezone.now() - timezone.timedelta(days=retention_days)
-            qs = qs.filter(captured_at__lt=cutoff)
+            retention_days = getattr(setting, 'snapshot_retention_days', 30)
+            if retention_days is None:
+                retention_days = 30
+            exp_q = models.Q(prune_at__isnull=False, prune_at__lte=now_dt)
+            if retention_days > 0:
+                cutoff = now_dt - timezone.timedelta(days=retention_days)
+                exp_q |= models.Q(prune_at__isnull=True, captured_at__lt=cutoff)
+            qs = qs.filter(exp_q)
         elif snapshot_ids:
             qs = qs.filter(id__in=snapshot_ids)
         elif exam_id:
@@ -11435,7 +11497,170 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
 
         limit = int(request.query_params.get('limit', 100))
         snapshots = qs[:limit]
-        return Response(ProctorSnapshotSerializer(snapshots, many=True).data)
+        setting = ProctoringSetting.objects.filter(id=1).first()
+        r_days = getattr(setting, 'snapshot_retention_days', 30)
+        if r_days is None:
+            r_days = 30
+        return Response(ProctorSnapshotSerializer(snapshots, many=True, context={'request': request, 'retention_days': r_days}).data)
+
+    @action(detail=False, methods=['get'], url_path='archive', permission_classes=[permissions.IsAuthenticated, IsStaffUser])
+    def archive(self, request):
+        """
+        Paginated, role-scoped browser of ALL proctoring snapshots stored in the database
+        (not limited to last 30 minutes), exposing individual prune dates, camera states, and violation flags.
+        """
+        import math
+
+        qs = self.get_queryset()
+        setting = ProctoringSetting.objects.filter(id=1).first()
+        r_days = getattr(setting, 'snapshot_retention_days', 30)
+        if r_days is None:
+            r_days = 30
+
+        try:
+            page = max(1, int(request.query_params.get('page', 1)))
+        except (ValueError, TypeError):
+            page = 1
+        try:
+            page_size = min(100, max(1, int(request.query_params.get('page_size', 24))))
+        except (ValueError, TypeError):
+            page_size = 24
+
+        now_dt = timezone.now()
+        soon_cutoff = now_dt + timezone.timedelta(days=7)
+
+        total_count = qs.count()
+        if r_days > 0:
+            with_prune_date_count = total_count
+            expiring_soon_q = models.Q(prune_at__isnull=False, prune_at__lte=soon_cutoff) | models.Q(
+                prune_at__isnull=True, captured_at__lte=soon_cutoff - timezone.timedelta(days=r_days)
+            )
+        else:
+            with_prune_date_count = qs.filter(prune_at__isnull=False).count()
+            expiring_soon_q = models.Q(prune_at__isnull=False, prune_at__lte=soon_cutoff)
+
+        expiring_soon_count = qs.filter(expiring_soon_q).count()
+        flagged_count = qs.filter(
+            models.Q(is_camera_active=False) |
+            models.Q(camera_state__in=['camera_off', 'camera_blocked', 'face_not_visible']) |
+            models.Q(tab_switches_count__gt=0) |
+            (models.Q(flag_reason__isnull=False) & ~models.Q(flag_reason=''))
+        ).count()
+
+        total_pages = max(1, int(math.ceil(total_count / float(page_size)))) if total_count > 0 else 1
+        safe_page = min(page, total_pages)
+        offset = (safe_page - 1) * page_size
+        page_items = list(qs[offset:offset + page_size])
+
+        serialized = ProctorSnapshotSerializer(
+            page_items, many=True, context={'request': request, 'retention_days': r_days}
+        ).data
+
+        return Response({
+            'count': total_count,
+            'page': safe_page,
+            'page_size': page_size,
+            'total_pages': total_pages,
+            'retention_days': r_days,
+            'with_prune_date_count': with_prune_date_count,
+            'expiring_soon_count': expiring_soon_count,
+            'flagged_count': flagged_count,
+            'results': serialized,
+        })
+
+    @action(detail=True, methods=['post', 'patch'], url_path='update_prune_date', permission_classes=[permissions.IsAuthenticated, IsAdmin | IsPlatformCoordinator | IsFacultyAdmin | IsDean])
+    def update_prune_date(self, request, pk=None):
+        """
+        Updates or clears (pins indefinitely) the scheduled prune_at date on an individual stored snapshot.
+        """
+        from datetime import datetime, time as dt_time
+
+        snap = self.get_object()
+        pin = bool(request.data.get('pin', False))
+        raw_prune = request.data.get('prune_at')
+
+        if pin or raw_prune in [None, '', 'null']:
+            snap.prune_at = None
+            snap.save(update_fields=['prune_at'])
+            log_system_event(
+                request.user,
+                "PROCTOR_SNAPSHOT_PINNED",
+                level="AUDIT",
+                details=f"{request.user.username} cleared prune_at (pinned) snapshot #{snap.id} for student {snap.student.username}."
+            )
+        else:
+            parsed_dt = None
+            raw_str = str(raw_prune).strip()
+            try:
+                if len(raw_str) == 10:
+                    d_obj = datetime.strptime(raw_str, '%Y-%m-%d').date()
+                    parsed_dt = timezone.make_aware(datetime.combine(d_obj, dt_time(23, 59, 59)), timezone.get_current_timezone())
+                else:
+                    from django.utils.dateparse import parse_datetime
+                    parsed_dt = parse_datetime(raw_str)
+                    if parsed_dt and timezone.is_naive(parsed_dt):
+                        parsed_dt = timezone.make_aware(parsed_dt, timezone.get_current_timezone())
+            except Exception:
+                parsed_dt = None
+
+            if not parsed_dt:
+                return Response({'detail': 'Invalid prune_at date format. Use YYYY-MM-DD or ISO-8601 datetime.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            snap.prune_at = parsed_dt
+            snap.save(update_fields=['prune_at'])
+            log_system_event(
+                request.user,
+                "PROCTOR_SNAPSHOT_PRUNE_DATE_UPDATED",
+                level="AUDIT",
+                details=f"{request.user.username} updated prune date of snapshot #{snap.id} ({snap.student.username}) to {timezone.localtime(parsed_dt).strftime('%Y-%m-%d %H:%M:%S EAT')}."
+            )
+
+        return Response(ProctorSnapshotSerializer(snap, context={'request': request}).data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['get'], url_path='download_image', permission_classes=[permissions.AllowAny])
+    def download_image(self, request, pk=None):
+        """
+        Downloads an individual proctoring snapshot image from the database (permission-checked & scoped).
+        """
+        import base64
+        import re
+
+        user = self._authenticate_export_staff(request)
+        if not user:
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        snap = self.get_queryset().filter(pk=pk).first()
+        if not snap:
+            return Response({'detail': 'Snapshot not found or not within your authorized scope.'}, status=status.HTTP_404_NOT_FOUND)
+
+        img_raw = (snap.image_data or '').strip()
+        if not img_raw:
+            return Response({'detail': 'This snapshot record has no image payload (e.g. camera was off).'}, status=status.HTTP_404_NOT_FOUND)
+
+        ext = 'jpg'
+        content_type = 'image/jpeg'
+        b64_payload = img_raw
+        if img_raw.startswith('data:'):
+            header, _, b64_payload = img_raw.partition(',')
+            if 'image/png' in header.lower():
+                ext = 'png'
+                content_type = 'image/png'
+            elif 'image/webp' in header.lower():
+                ext = 'webp'
+                content_type = 'image/webp'
+
+        try:
+            img_bytes = base64.b64decode(b64_payload)
+        except Exception:
+            return Response({'detail': 'Stored snapshot image payload is invalid.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        safe_user = re.sub(r'[^A-Za-z0-9._-]+', '_', snap.student.username or 'student')
+        ts_tag = timezone.localtime(snap.captured_at).strftime('%Y%m%d_%H%M%S') if snap.captured_at else 'snapshot'
+        filename = f"ciu_snapshot_{snap.id}_{safe_user}_{ts_tag}.{ext}"
+
+        response = HttpResponse(img_bytes, content_type=content_type)
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
 
     def _authenticate_export_staff(self, request):
         authenticate_token_param(request)
