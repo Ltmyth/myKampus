@@ -26,6 +26,8 @@ export default function ScorecardModal({
   const [attemptSnapshots, setAttemptSnapshots] = useState([]);
   const [loadingAttemptSnapshots, setLoadingAttemptSnapshots] = useState(false);
   const [inspectedSnapshot, setInspectedSnapshot] = useState(null);
+  // Two scorecard tabs: 'logs' shows first by default, 'answers' flashes to prompt review
+  const [activeTab, setActiveTab] = useState('logs');
 
   const isStaffViewer = Boolean(
     user && (user.is_superuser || ['admin', 'platform_coordinator', 'lecturer', 'dean', 'faculty_admin', 'faculty_secretary', 'registrar', 'dvc', 'vc'].includes(user.role))
@@ -64,6 +66,8 @@ export default function ScorecardModal({
       try {
         setLoading(true);
         setErrorMsg('');
+        setActiveTab('logs');
+        setShowAttemptSnapshots(false);
 
         const endpoint = type === 'test'
           ? `/test-attempts/${attemptId}/results/`
@@ -103,7 +107,7 @@ export default function ScorecardModal({
 
   if (!isOpen) return null;
 
-  const isUngraded = (type === 'exam' || attempt?.card_type === 'exam_scorecard') && attempt?.is_graded === false;
+  const isUngraded = attempt?.is_graded === false;
   const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
   const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score ?? 0) >= passMark));
   const studentDisplayName = attempt?.student_name || candidateName || attempt?.student_username || 'Student Candidate';
@@ -202,7 +206,7 @@ export default function ScorecardModal({
 
           {!loading && !errorMsg && attempt && (
             <div className="space-y-6">
-              
+
               {/* Top Banner Info */}
               <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -250,11 +254,10 @@ export default function ScorecardModal({
               </div>
 
               {/* Assessment Score & Timing Hero Card */}
-              <div className={`rounded-3xl p-6 sm:p-7 border shadow-sm text-center relative overflow-hidden ${
-                isUngraded
+              <div className={`rounded-3xl p-6 sm:p-7 border shadow-sm text-center relative overflow-hidden ${isUngraded
                   ? 'bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border-indigo-500/40'
                   : (passed ? 'bg-gradient-to-br from-emerald-900 via-brand-dark to-slate-900 text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 via-slate-900 to-black text-white border-red-900/40')
-              }`}>
+                }`}>
                 {isUngraded ? (
                   <span className="inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-2 bg-indigo-500/20 text-indigo-300 border-indigo-500/40">
                     ⏳ UNGRADED SUBMISSION
@@ -269,13 +272,23 @@ export default function ScorecardModal({
                   {isUngraded ? (
                     <div>
                       <span className="text-3xl sm:text-4xl font-black tracking-tight text-indigo-200">Pending Evaluation</span>
+                      {Number(attempt.total_points || 0) > 0 && isStaffViewer && (
+                        <p className="text-xs text-amber-200 font-bold mt-1">
+                          Autograded Draft: {attempt.earned_points} / {attempt.total_points} pts ({attempt.score ?? 0}%) — Not Finalized
+                        </p>
+                      )}
                       <p className="text-xs text-white/70 font-semibold mt-1">
-                        Outcome: Awaiting Lecturer &amp; Authorised User Evaluation
+                        Outcome: Awaiting Lecturer &amp; Authorised User Final Grading
                       </p>
                     </div>
                   ) : (
                     <div>
                       <span className="text-5xl sm:text-6xl font-black tracking-tight">{attempt.score ?? 0}%</span>
+                      {Number(attempt.total_points || 0) > 0 && (
+                        <p className="text-sm text-emerald-200 font-black mt-1">
+                          Total Score: {attempt.earned_points} / {attempt.total_points} Points
+                        </p>
+                      )}
                       <p className="text-xs text-white/70 font-semibold mt-1">
                         Pass Mark Benchmark: {passMark}% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
                       </p>
@@ -334,579 +347,652 @@ export default function ScorecardModal({
                 )}
               </div>
 
-              {/* Camera State & Proctoring Integrity Summary (For Lecturers & Admins While Grading) */}
-              {(() => {
-                const pSum = attempt.proctoring_summary || {};
-                const camState = (pSum.camera_state || attempt.camera_state || 'unknown').toLowerCase();
-                const hasViolation = Boolean(
-                  pSum.has_proctoring_violation ||
-                  ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
-                  (attempt.camera_violation_count || 0) > 0
-                );
-                const stateLabel = pSum.camera_state_label || (
-                  camState === 'camera_on' ? 'Camera On (Verified)' :
-                  camState === 'camera_off' ? 'Camera Off (Proctoring Violation)' :
-                  camState === 'camera_blocked' ? 'Camera Blocked / Obstructed (Violation)' :
-                  camState === 'face_not_visible' ? 'Face Not Visible / Turned Away (Violation)' :
-                  'No Camera Telemetry Recorded'
-                );
-                const camEvents = Array.isArray(pSum.camera_events) && pSum.camera_events.length > 0
-                  ? pSum.camera_events
-                  : (Array.isArray(attempt.camera_events) ? attempt.camera_events : []);
-
-                return (
-                  <div className={`rounded-2xl p-5 border shadow-2xs space-y-3 ${
-                    hasViolation
-                      ? 'bg-red-50/80 border-red-300'
-                      : 'bg-emerald-50/50 border-emerald-200'
-                  }`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
-                      <div className="flex items-center space-x-2">
-                        <span className="text-lg">{hasViolation ? '🚨' : '📷'}</span>
-                        <div>
-                          <h3 className={`text-xs font-extrabold uppercase tracking-wider ${hasViolation ? 'text-red-900' : 'text-emerald-900'}`}>
-                            Camera &amp; Proctoring Integrity Summary (Grading Reference)
-                          </h3>
-                          <p className={`text-[11px] font-medium ${hasViolation ? 'text-red-700' : 'text-emerald-700'}`}>
-                            Logged webcam status, lens obstruction checks, and candidate visibility telemetry attached to this scorecard.
-                          </p>
-                        </div>
-                      </div>
-                      <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase border ${
-                        hasViolation
-                          ? 'bg-red-600 text-white border-red-700'
-                          : (camState === 'camera_on' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-slate-200 text-slate-700 border-slate-300')
+              {/* Two-Tab Navigation: Logs FIRST (default), Answers SECOND (flashing cue while on Logs) */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-100 border border-slate-200 rounded-2xl p-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('logs')}
+                    className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${activeTab === 'logs'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
+                      }`}
+                  >
+                    <span>🛡️</span>
+                    <span>Logs</span>
+                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${activeTab === 'logs' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
                       }`}>
-                        {stateLabel}
+                      {(attempt.security_logs?.length || 0) + (attempt.proctoring_summary?.camera_events?.length || 0)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('answers')}
+                    className={`relative px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${activeTab === 'answers'
+                        ? 'bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300'
+                        : 'bg-amber-500 hover:bg-amber-600 text-white shadow-md ring-2 ring-amber-300 animate-pulse'
+                      }`}
+                    title="Click to inspect full question answers and awarded points"
+                  >
+                    {activeTab !== 'answers' && (
+                      <span className="relative flex h-2.5 w-2.5">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-90"></span>
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
                       </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
-                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera On</span>
-                        <span className="font-black text-sm text-emerald-700">
-                          {Number(pSum.camera_on_incidents ?? 0)}
-                        </span>
-                      </div>
-                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Off</span>
-                        <span className={`font-black text-sm ${Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
-                          {Number(pSum.camera_off_incidents ?? 0)}
-                        </span>
-                      </div>
-                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Blocked</span>
-                        <span className={`font-black text-sm ${Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
-                          {Number(pSum.camera_blocked_incidents ?? 0)}
-                        </span>
-                      </div>
-                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">No Face Detected</span>
-                        <span className={`font-black text-sm ${Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                          {Number(pSum.face_not_visible_incidents ?? 0)}
-                        </span>
-                      </div>
-                      <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Violations</span>
-                        <span className={`font-black text-sm ${Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
-                          {Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0)} <span className="text-[10px] font-bold text-slate-500">({Number(pSum.snapshots_count ?? 0)} snaps)</span>
-                        </span>
-                      </div>
-                    </div>
-
-                    {pSum.grading_advisory && (
-                      <div className={`p-3 rounded-xl text-xs font-semibold border ${
-                        hasViolation
-                          ? 'bg-red-100/90 border-red-300 text-red-950'
-                          : 'bg-white/80 border-emerald-200 text-emerald-900'
-                      }`}>
-                        {hasViolation ? '⚠️ ' : '✓ '}{pSum.grading_advisory}
-                      </div>
                     )}
+                    <span>📝</span>
+                    <span>Answers</span>
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-black/20 text-white">
+                      {questions.length} Qs
+                    </span>
+                  </button>
+                </div>
+                {Number(attempt.total_points || 0) > 0 && (
+                  <span className="px-3 py-1 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-800">
+                    Total: {attempt.earned_points} / {attempt.total_points} pts
+                  </span>
+                )}
+              </div>
 
-                    {isStaffViewer && Number(pSum.snapshots_count ?? 0) > 0 && (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={handleToggleAttemptSnapshots}
-                            className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
-                          >
-                            <span>🖼️</span>
-                            <span>
-                              {showAttemptSnapshots
-                                ? `Hide Stored Database Snapshots (${Number(pSum.snapshots_count ?? 0)})`
-                                : `Inspect Individual Stored Snapshots (${Number(pSum.snapshots_count ?? 0)})`}
-                            </span>
-                          </button>
-                          <span className="text-[10.5px] text-slate-500 font-medium">
-                            Click any frame to inspect full image &amp; prune date
+              {activeTab === 'logs' && (
+                <div className="space-y-6">
+                  {/* Camera State & Proctoring Integrity Summary (For Lecturers & Admins While Grading) */}
+                  {(() => {
+                    const pSum = attempt.proctoring_summary || {};
+                    const camState = (pSum.camera_state || attempt.camera_state || 'unknown').toLowerCase();
+                    const hasViolation = Boolean(
+                      pSum.has_proctoring_violation ||
+                      ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
+                      (attempt.camera_violation_count || 0) > 0
+                    );
+                    const stateLabel = pSum.camera_state_label || (
+                      camState === 'camera_on' ? 'Camera On (Verified)' :
+                        camState === 'camera_off' ? 'Camera Off (Proctoring Violation)' :
+                          camState === 'camera_blocked' ? 'Camera Blocked / Obstructed (Violation)' :
+                            camState === 'face_not_visible' ? 'Face Not Visible / Turned Away (Violation)' :
+                              'No Camera Telemetry Recorded'
+                    );
+                    const camEvents = Array.isArray(pSum.camera_events) && pSum.camera_events.length > 0
+                      ? pSum.camera_events
+                      : (Array.isArray(attempt.camera_events) ? attempt.camera_events : []);
+
+                    return (
+                      <div className={`rounded-2xl p-5 border shadow-2xs space-y-3 ${hasViolation
+                          ? 'bg-red-50/80 border-red-300'
+                          : 'bg-emerald-50/50 border-emerald-200'
+                        }`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-2.5">
+                          <div className="flex items-center space-x-2">
+                            <span className="text-lg">{hasViolation ? '🚨' : '📷'}</span>
+                            <div>
+                              <h3 className={`text-xs font-extrabold uppercase tracking-wider ${hasViolation ? 'text-red-900' : 'text-emerald-900'}`}>
+                                Camera &amp; Proctoring Integrity Summary (Grading Reference)
+                              </h3>
+                              <p className={`text-[11px] font-medium ${hasViolation ? 'text-red-700' : 'text-emerald-700'}`}>
+                                Logged webcam status, lens obstruction checks, and candidate visibility telemetry attached to this scorecard.
+                              </p>
+                            </div>
+                          </div>
+                          <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase border ${hasViolation
+                              ? 'bg-red-600 text-white border-red-700'
+                              : (camState === 'camera_on' ? 'bg-emerald-600 text-white border-emerald-700' : 'bg-slate-200 text-slate-700 border-slate-300')
+                            }`}>
+                            {stateLabel}
                           </span>
                         </div>
 
-                        {showAttemptSnapshots && (
-                          <div className="bg-white rounded-xl border border-slate-200 p-3">
-                            {loadingAttemptSnapshots ? (
-                              <div className="py-6 text-center text-xs text-slate-500 font-semibold">
-                                Loading stored database snapshots for this attempt...
-                              </div>
-                            ) : attemptSnapshots.length === 0 ? (
-                              <div className="py-6 text-center text-xs text-slate-400">
-                                No stored snapshots found for this attempt.
-                              </div>
-                            ) : (
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                {attemptSnapshots.map((snap) => (
-                                  <div
-                                    key={snap.id}
-                                    onClick={() => setInspectedSnapshot(snap)}
-                                    className="bg-slate-50 hover:bg-emerald-50/50 border border-slate-200 hover:border-emerald-400 rounded-xl p-2 space-y-1 cursor-pointer transition group"
-                                  >
-                                    {snap.image_data ? (
-                                      <img src={snap.image_data} alt={`Snapshot #${snap.id}`} className="w-full h-24 object-cover rounded-lg bg-black" />
-                                    ) : (
-                                      <div className="w-full h-24 bg-slate-200 rounded-lg flex items-center justify-center text-[10px] font-bold text-slate-500">
-                                        Camera Off
-                                      </div>
-                                    )}
-                                    <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-600">
-                                      <span>#{snap.id}</span>
-                                      <span className={snap.is_camera_active ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
-                                        {(snap.camera_state || (snap.is_camera_active ? 'on' : 'off')).replace(/_/g, ' ')}
-                                      </span>
-                                    </div>
-                                    <div className="text-[9px] text-blue-800 font-bold truncate">
-                                      {snap.effective_prune_at ? `🗓️ Prunes in ${snap.days_until_prune ?? '?'}d` : '📌 Pinned'}
-                                    </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                          <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera On</span>
+                            <span className="font-black text-sm text-emerald-700">
+                              {Number(pSum.camera_on_incidents ?? 0)}
+                            </span>
+                          </div>
+                          <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Off</span>
+                            <span className={`font-black text-sm ${Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                              {Number(pSum.camera_off_incidents ?? 0)}
+                            </span>
+                          </div>
+                          <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Camera Blocked</span>
+                            <span className={`font-black text-sm ${Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                              {Number(pSum.camera_blocked_incidents ?? 0)}
+                            </span>
+                          </div>
+                          <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">No Face Detected</span>
+                            <span className={`font-black text-sm ${Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
+                              {Number(pSum.face_not_visible_incidents ?? 0)}
+                            </span>
+                          </div>
+                          <div className="bg-white/90 p-2.5 rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase block">Total Violations</span>
+                            <span className={`font-black text-sm ${Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                              {Number(pSum.total_camera_violations ?? attempt.camera_violation_count ?? 0)} <span className="text-[10px] font-bold text-slate-500">({Number(pSum.snapshots_count ?? 0)} snaps)</span>
+                            </span>
+                          </div>
+                        </div>
+
+                        {pSum.grading_advisory && (
+                          <div className={`p-3 rounded-xl text-xs font-semibold border ${hasViolation
+                              ? 'bg-red-100/90 border-red-300 text-red-950'
+                              : 'bg-white/80 border-emerald-200 text-emerald-900'
+                            }`}>
+                            {hasViolation ? '⚠️ ' : '✓ '}{pSum.grading_advisory}
+                          </div>
+                        )}
+
+                        {isStaffViewer && Number(pSum.snapshots_count ?? 0) > 0 && (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between">
+                              <button
+                                type="button"
+                                onClick={handleToggleAttemptSnapshots}
+                                className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                              >
+                                <span>🖼️</span>
+                                <span>
+                                  {showAttemptSnapshots
+                                    ? `Hide Stored Database Snapshots (${Number(pSum.snapshots_count ?? 0)})`
+                                    : `Inspect Individual Stored Snapshots (${Number(pSum.snapshots_count ?? 0)})`}
+                                </span>
+                              </button>
+                              <span className="text-[10.5px] text-slate-500 font-medium">
+                                Click any frame to inspect full image &amp; prune date
+                              </span>
+                            </div>
+
+                            {showAttemptSnapshots && (
+                              <div className="bg-white rounded-xl border border-slate-200 p-3">
+                                {loadingAttemptSnapshots ? (
+                                  <div className="py-6 text-center text-xs text-slate-500 font-semibold">
+                                    Loading stored database snapshots for this attempt...
                                   </div>
-                                ))}
+                                ) : attemptSnapshots.length === 0 ? (
+                                  <div className="py-6 text-center text-xs text-slate-400">
+                                    No stored snapshots found for this attempt.
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                    {attemptSnapshots.map((snap) => (
+                                      <div
+                                        key={snap.id}
+                                        onClick={() => setInspectedSnapshot(snap)}
+                                        className="bg-slate-50 hover:bg-emerald-50/50 border border-slate-200 hover:border-emerald-400 rounded-xl p-2 space-y-1 cursor-pointer transition group"
+                                      >
+                                        {snap.image_data ? (
+                                          <img src={snap.image_data} alt={`Snapshot #${snap.id}`} className="w-full h-24 object-cover rounded-lg bg-black" />
+                                        ) : (
+                                          <div className="w-full h-24 bg-slate-200 rounded-lg flex items-center justify-center text-[10px] font-bold text-slate-500">
+                                            Camera Off
+                                          </div>
+                                        )}
+                                        <div className="flex items-center justify-between text-[9.5px] font-mono text-slate-600">
+                                          <span>#{snap.id}</span>
+                                          <span className={snap.is_camera_active ? 'text-emerald-700 font-bold' : 'text-red-700 font-bold'}>
+                                            {(snap.camera_state || (snap.is_camera_active ? 'on' : 'off')).replace(/_/g, ' ')}
+                                          </span>
+                                        </div>
+                                        <div className="text-[9px] text-blue-800 font-bold truncate">
+                                          {snap.effective_prune_at ? `🗓️ Prunes in ${snap.days_until_prune ?? '?'}d` : '📌 Pinned'}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
                         )}
-                      </div>
-                    )}
 
-                    {camEvents.length > 0 && (
-                      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-                        <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
-                          Chronological Camera State &amp; Visibility Log ({camEvents.length})
-                        </div>
-                        <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-[11px]">
-                          {camEvents.map((ev, i) => {
-                            const isWarn = ev.severity === 'WARNING' || ['camera_off', 'camera_blocked', 'face_not_visible'].includes(ev.state);
-                            return (
-                              <div key={i} className="px-3 py-2 flex items-start justify-between gap-3">
-                                <div className="flex items-start gap-2 min-w-0">
-                                  <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${
-                                    isWarn ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                                  }`}>
-                                    {(ev.state || 'event').replace(/_/g, ' ')}
-                                  </span>
-                                  <span className="text-slate-700 leading-snug">{ev.details}</span>
-                                </div>
-                                <span className="font-mono text-[10px] text-slate-500 shrink-0">{ev.timestamp}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* Dynamic Security & Proctoring Audit Logs (Not Hardcoded) */}
-              <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-base">🛡️</span>
-                    <div>
-                      <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
-                        Institutional Security &amp; Proctoring Audit Logs
-                      </h3>
-                      <p className="text-[11px] text-slate-500 font-medium">
-                        Live browser events, tab-switch incidents, and proctoring surveillance audit trail.
-                      </p>
-                    </div>
-                  </div>
-                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                    (attempt.security_logs && attempt.security_logs.length > 0) || attempt.tab_switches_count > 0
-                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                      : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                  }`}>
-                    {(attempt.security_logs && attempt.security_logs.length > 0) ? `${attempt.security_logs.length} Logged Incident(s)` : (attempt.tab_switches_count > 0 ? `${attempt.tab_switches_count} Tab Switch(es)` : '✓ Clean Session')}
-                  </span>
-                </div>
-
-                {attempt.security_logs && attempt.security_logs.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
-                      <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2">Timestamp (EAT)</th>
-                          <th className="px-3 py-2">Event / Action</th>
-                          <th className="px-3 py-2">Level</th>
-                          <th className="px-3 py-2">Audit Details</th>
-                          <th className="px-3 py-2">Source IP</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {attempt.security_logs.map((log) => {
-                          const levelStyles = {
-                            ERROR: 'bg-red-100 text-red-900 border-red-300',
-                            WARNING: 'bg-amber-100 text-amber-900 border-amber-300',
-                            AUDIT: 'bg-blue-100 text-blue-900 border-blue-300'
-                          };
-                          return (
-                            <tr key={log.id} className="hover:bg-slate-50 transition-colors">
-                              <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                                {formatTime(log.timestamp)}
-                              </td>
-                              <td className="px-3 py-2 font-mono font-bold text-[11px] text-slate-900 whitespace-nowrap">
-                                {log.action}
-                              </td>
-                              <td className="px-3 py-2 whitespace-nowrap">
-                                <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase border ${levelStyles[log.level] || 'bg-slate-100 text-slate-800 border-slate-200'}`}>
-                                  {log.level}
-                                </span>
-                              </td>
-                              <td className="px-3 py-2 text-[11px] text-slate-700 leading-snug">
-                                {log.details}
-                              </td>
-                              <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
-                                {log.ip_address || '127.0.0.1'}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center space-x-2.5">
-                    <span className="text-lg">✓</span>
-                    <div>
-                      <strong className="block font-bold">Clean Proctoring Session Recorded</strong>
-                      <span className="text-[11px] text-emerald-800">
-                        No unauthorized browser tab switches, background window blurs, or suspicious proctoring alerts were detected during this candidate&#39;s assessment session.
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-                {/* Structured questions pending grading notice */}
-                {attempt.is_graded === false && (
-                  <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-amber-900 text-xs flex items-center space-x-3">
-                    <span className="text-xl">⏳</span>
-                    <div>
-                      <strong className="block font-bold">Pending Lecturer &amp; Authorised User Evaluation</strong>
-                      <span className="text-[11px] text-amber-800">
-                        This examination submission is currently pending evaluation. The official pass or fail status and verified marks will be attached once approved and released.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Overall Lecturer Feedback banner */}
-                {attempt.structured_grades?.general_feedback && (
-                  <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-purple-950 text-xs space-y-1">
-                    <span className="font-extrabold text-[10px] uppercase tracking-wider text-purple-800 block">
-                      👨‍🏫 Lecturer Overall Assessment Feedback:
-                    </span>
-                    <p className="text-xs font-semibold italic text-purple-900 leading-relaxed">
-                      &quot;{attempt.structured_grades.general_feedback}&quot;
-                    </p>
-                  </div>
-                )}
-
-              {/* Questionnaire Breakdown */}
-              {questions && questions.length > 0 && (
-                <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-2xs space-y-5">
-                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                    <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                      Questionnaire Breakdown &amp; Answer Evaluation ({questions.length} questions)
-                    </h3>
-                  </div>
-
-                  <div className="space-y-5 divide-y divide-slate-100">
-                    {questions.map((q, idx) => {
-                      const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
-                      const rawAnsText = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
-                      // Clean written answer without raw pipe table text lines
-                      const studentAns = typeof rawAnsText === 'string'
-                        ? rawAnsText.split('\n').filter(line => !line.trim().startsWith('|')).join('\n').trim()
-                        : rawAnsText;
-                      const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
-                      const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
-                      const isStructured = q.question_type && q.question_type !== 'mcq';
-                      const qPoints = q.points || 1.0;
-                      const typeLabels = {
-                        structured: '✍️ Structured / Essay',
-                        calculation: '🧮 Calculation & Formula',
-                        tabular: '📊 Tabular / Schedule',
-                        fill_blank: '🔤 Fill-in-Blank / Matching'
-                      };
-
-                      if (isStructured) {
-                        const gradeEntry = attempt.structured_grades?.[q.id.toString()];
-                        const pointsAwarded = (gradeEntry && typeof gradeEntry === 'object') ? gradeEntry.points_awarded : (typeof gradeEntry === 'number' ? gradeEntry : undefined);
-                        const comment = (gradeEntry && typeof gradeEntry === 'object') ? gradeEntry.comment : '';
-
-                        return (
-                          <div key={q.id} className="pt-5 first:pt-0 space-y-3">
-                            <div className="flex items-start justify-between gap-4">
-                              <div className="space-y-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9.5px] font-black uppercase">
-                                    Section {q.section || 'A'}
-                                  </span>
-                                  <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-200">
-                                    {typeLabels[q.question_type] || '✍️ Written'}
-                                  </span>
-                                  <span className="text-[10px] text-slate-500 font-bold">Max: {qPoints} Mark{qPoints > 1 ? 's' : ''}</span>
-                                </div>
-                                <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed whitespace-pre-wrap">
-                                  Q{q.question_number || idx + 1}: {q.question_text}
-                                </h4>
-                              </div>
-
-                              <div className="shrink-0 text-right">
-                                {pointsAwarded !== undefined ? (
-                                  <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${Number(pointsAwarded) > 0 ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                                    {pointsAwarded} / {qPoints} Marks
-                                  </span>
-                                ) : (
-                                  <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 uppercase">
-                                    Pending Grade
-                                  </span>
-                                )}
-                              </div>
+                        {camEvents.length > 0 && (
+                          <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                            <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-600">
+                              Chronological Camera State &amp; Visibility Log ({camEvents.length})
                             </div>
-
-                            {/* Formula / Given Data */}
-                            {q.formula_data && (
-                              <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
-                                <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
-                                {q.formula_data}
-                              </div>
-                            )}
-
-                            {/* Question Image with Lightbox Preview */}
-                            {q.image_data && (
-                              <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
-                                <div
-                                  className="relative inline-block cursor-pointer"
-                                  onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
-                                  title="Click to view full size diagram"
-                                >
-                                  <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
-                                  <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
-                                    🔍 Enlarge
-                                  </div>
-                                </div>
-                                {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
-                              </div>
-                            )}
-
-                            {/* Question Tabular Data */}
-                            <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
-
-                            {/* Sub-parts */}
-                            {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
-                              <div className="space-y-1 pl-3 border-l-2 border-purple-300">
-                                {q.sub_parts.map((sp, spIdx) => (
-                                  <div key={spIdx} className="flex items-start justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
-                                    <div>
-                                      <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
-                                      <span className="text-slate-800">{sp.text}</span>
+                            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                              {camEvents.map((ev, i) => {
+                                const isWarn = ev.severity === 'WARNING' || ['camera_off', 'camera_blocked', 'face_not_visible'].includes(ev.state);
+                                return (
+                                  <div key={i} className="px-3 py-2 flex items-start justify-between gap-3">
+                                    <div className="flex items-start gap-2 min-w-0">
+                                      <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-black uppercase shrink-0 ${isWarn ? 'bg-red-100 text-red-800 border border-red-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                        }`}>
+                                        {(ev.state || 'event').replace(/_/g, ' ')}
+                                      </span>
+                                      <span className="text-slate-700 leading-snug">{ev.details}</span>
                                     </div>
-                                    <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
-                                      {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
-                                    </span>
+                                    <span className="font-mono text-[10px] text-slate-500 shrink-0">{ev.timestamp}</span>
                                   </div>
-                                ))}
-                              </div>
-                            )}
-
-                            {/* Candidate Written Answer */}
-                            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">
-                                  Candidate Submitted Answer:
-                                </span>
-                                {studentGraph && (
-                                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-black border border-emerald-300">
-                                    ✓ Graph Attached
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-slate-850 font-medium whitespace-pre-wrap leading-relaxed text-[11.5px]">
-                                {studentAns ? String(studentAns) : <span className="italic text-slate-400">(No written answer provided)</span>}
-                              </p>
+                                );
+                              })}
                             </div>
-
-                            {/* Candidate Submitted Plotted Graph */}
-                            {studentGraph && (
-                              <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl space-y-1.5 text-xs">
-                                <div className="flex items-center justify-between">
-                                  <span className="text-[10px] text-sky-900 font-bold uppercase tracking-wider flex items-center gap-1">
-                                    <span>📈</span>
-                                    <span>Candidate Submitted Graph / Curve:</span>
-                                  </span>
-                                  <span className="text-[9.5px] font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
-                                    Candidate Drawn &amp; Attached
-                                  </span>
-                                </div>
-                                <div
-                                  className="text-center group relative cursor-pointer inline-block"
-                                  onClick={() => setLightboxImage({ src: studentGraph, caption: `Candidate Submitted Graph for Question ${q.question_number || idx + 1}` })}
-                                  title="Click to view full size diagram"
-                                >
-                                  <img
-                                    src={studentGraph}
-                                    alt="Candidate Submitted Graph"
-                                    className="max-h-56 mx-auto rounded-lg object-contain border border-sky-300 bg-white p-1 hover:brightness-95 transition"
-                                  />
-                                  <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
-                                    🔍 Enlarge
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {/* Candidate Submitted Table */}
-                            {studentTable && Array.isArray(studentTable.headers) && studentTable.headers.length > 0 && (
-                              <div className="space-y-1">
-                                <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Candidate Attached Table Schedule:</span>
-                                <QuestionTableViewer tableData={studentTable} title="Candidate Table Submission" />
-                              </div>
-                            )}
-
-                            {/* Lecturer Feedback / Comments */}
-                            {comment && (
-                              <div className="p-3 bg-purple-50/80 border border-purple-200 rounded-xl text-xs text-purple-900 space-y-0.5">
-                                <span className="font-bold text-[10px] uppercase text-purple-800">Lecturer Feedback &amp; Marks Commentary:</span>
-                                <p className="text-[11.5px] italic leading-relaxed">{comment}</p>
-                              </div>
-                            )}
-
-                            {q.guidelines && (
-                              <p className="text-[10.5px] text-slate-500 italic">
-                                <strong className="not-italic text-slate-600">Grading Guidelines:</strong> {q.guidelines}
-                              </p>
-                            )}
                           </div>
-                        );
-                      }
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                      // MCQ Questions
-                      const correctAns = q.correct_option;
-                      const isCorrect = studentAns && correctAns && studentAns.toUpperCase() === correctAns.toUpperCase();
+                  {/* Dynamic Security & Proctoring Audit Logs (Not Hardcoded) */}
+                  <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-base">🛡️</span>
+                        <div>
+                          <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                            Institutional Security &amp; Proctoring Audit Logs
+                          </h3>
+                          <p className="text-[11px] text-slate-500 font-medium">
+                            Live browser events, tab-switch incidents, and proctoring surveillance audit trail.
+                          </p>
+                        </div>
+                      </div>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${(attempt.security_logs && attempt.security_logs.length > 0) || attempt.tab_switches_count > 0
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                          : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                        }`}>
+                        {(attempt.security_logs && attempt.security_logs.length > 0) ? `${attempt.security_logs.length} Logged Incident(s)` : (attempt.tab_switches_count > 0 ? `${attempt.tab_switches_count} Tab Switch(es)` : '✓ Clean Session')}
+                      </span>
+                    </div>
 
-                      return (
-                        <div key={q.id} className="pt-5 first:pt-0 space-y-3">
-                          <div className="flex items-start justify-between gap-4">
-                            <div className="space-y-0.5">
-                              <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9px] font-black uppercase mr-1.5">
-                                Section {q.section || 'A'}
-                              </span>
-                              <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 mr-2">
-                                🔘 Multiple Choice ({qPoints} Pt{qPoints > 1 ? 's' : ''})
-                              </span>
-                              <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed inline">
-                                Q{q.question_number || idx + 1}: {q.question_text}
-                              </h4>
-                            </div>
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 uppercase tracking-wider ${isCorrect ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
-                              {isCorrect ? `✓ Correct (${qPoints} pt)` : '✕ Incorrect (0 pt)'}
-                            </span>
-                          </div>
-
-                          {/* Formula / Given Data for MCQ */}
-                          {q.formula_data && (
-                            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
-                              <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
-                              {q.formula_data}
-                            </div>
-                          )}
-
-                          {/* Question Image with Lightbox Preview for MCQ */}
-                          {q.image_data && (
-                            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
-                              <div
-                                className="relative inline-block cursor-pointer"
-                                onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
-                                title="Click to view full size diagram"
-                              >
-                                <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
-                                <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
-                                  🔍 Enlarge
-                                </div>
-                              </div>
-                              {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
-                            </div>
-                          )}
-
-                          {/* Question Tabular Data for MCQ */}
-                          <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
-
-                          {/* Options grid */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold text-slate-700">
-                            {[
-                              { label: 'A', text: q.option_a },
-                              { label: 'B', text: q.option_b },
-                              { label: 'C', text: q.option_c },
-                              { label: 'D', text: q.option_d },
-                            ].map((opt) => {
-                              const isStudentChoice = studentAns === opt.label;
-                              const isCorrectChoice = correctAns === opt.label;
-
-                              let bgStyle = 'bg-slate-50 border-slate-200 text-slate-700';
-                              let labelStyle = 'bg-white border-slate-300 text-slate-500';
-
-                              if (isCorrectChoice) {
-                                bgStyle = 'bg-emerald-50 border-emerald-300 text-emerald-900';
-                                labelStyle = 'bg-emerald-600 border-emerald-600 text-white';
-                              } else if (isStudentChoice && !isCorrect) {
-                                bgStyle = 'bg-red-50 border-red-300 text-red-950';
-                                labelStyle = 'bg-red-600 border-red-600 text-white';
-                              }
-
+                    {attempt.security_logs && attempt.security_logs.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs border border-slate-200 rounded-xl overflow-hidden">
+                          <thead className="bg-slate-50 text-[10px] uppercase font-black text-slate-600 border-b border-slate-200">
+                            <tr>
+                              <th className="px-3 py-2">Timestamp (EAT)</th>
+                              <th className="px-3 py-2">Event / Action</th>
+                              <th className="px-3 py-2">Level</th>
+                              <th className="px-3 py-2">Audit Details</th>
+                              <th className="px-3 py-2">Source IP</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {attempt.security_logs.map((log) => {
+                              const levelStyles = {
+                                ERROR: 'bg-red-100 text-red-900 border-red-300',
+                                WARNING: 'bg-amber-100 text-amber-900 border-amber-300',
+                                AUDIT: 'bg-blue-100 text-blue-900 border-blue-300'
+                              };
                               return (
-                                <div
-                                  key={opt.label}
-                                  className={`px-3 py-2 rounded-xl border flex items-center space-x-2.5 ${bgStyle}`}
-                                >
-                                  <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] border shrink-0 ${labelStyle}`}>
-                                    {opt.label}
-                                  </span>
-                                  <span className="truncate">{opt.text}</span>
-                                </div>
+                                <tr key={log.id} className="hover:bg-slate-50 transition-colors">
+                                  <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                                    {formatTime(log.timestamp)}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono font-bold text-[11px] text-slate-900 whitespace-nowrap">
+                                    {log.action}
+                                  </td>
+                                  <td className="px-3 py-2 whitespace-nowrap">
+                                    <span className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase border ${levelStyles[log.level] || 'bg-slate-100 text-slate-800 border-slate-200'}`}>
+                                      {log.level}
+                                    </span>
+                                  </td>
+                                  <td className="px-3 py-2 text-[11px] text-slate-700 leading-snug">
+                                    {log.details}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
+                                    {log.ip_address || '127.0.0.1'}
+                                  </td>
+                                </tr>
                               );
                             })}
-                          </div>
-
-                          {/* Answers comparison row */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
-                            <div className={`p-2.5 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
-                              <span className="text-[10px] text-slate-500 font-bold uppercase block">Candidate Selected</span>
-                              <span className={`font-bold text-xs block mt-0.5 ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
-                                {formatAnswerText(q, studentAns)}
-                              </span>
-                            </div>
-                            <div className="p-2.5 rounded-xl bg-emerald-100/60 border border-emerald-300">
-                              <span className="text-[10px] text-emerald-900 font-bold uppercase block">✓ Official Answer Key</span>
-                              <span className="font-bold text-xs text-emerald-950 block mt-0.5">
-                                {formatAnswerText(q, correctAns)}
-                              </span>
-                            </div>
-                          </div>
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-emerald-900 text-xs flex items-center space-x-2.5">
+                        <span className="text-lg">✓</span>
+                        <div>
+                          <strong className="block font-bold">Clean Proctoring Session Recorded</strong>
+                          <span className="text-[11px] text-emerald-800">
+                            No unauthorized browser tab switches, background window blurs, or suspicious proctoring alerts were detected during this candidate&#39;s assessment session.
+                          </span>
                         </div>
-                      );
-                    })}
+                      </div>
+                    )}
                   </div>
+                </div>
+              )}
+
+              {activeTab === 'answers' && (
+                <div className="space-y-6">
+                  {/* Structured questions pending grading notice */}
+                  {attempt.is_graded === false && (
+                    <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl text-amber-900 text-xs flex items-center space-x-3">
+                      <span className="text-xl">⏳</span>
+                      <div>
+                        <strong className="block font-bold">Pending Lecturer &amp; Authorised User Evaluation</strong>
+                        <span className="text-[11px] text-amber-800">
+                          This assessment submission is currently pending final evaluation. The official pass or fail status and verified marks will be attached once finalized and released.
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Overall Lecturer Feedback banner */}
+                  {(attempt.structured_grades?.general_feedback || attempt.feedback) && (
+                    <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-purple-950 text-xs space-y-1">
+                      <span className="font-extrabold text-[10px] uppercase tracking-wider text-purple-800 block">
+                        👨‍🏫 Lecturer Overall Assessment Feedback:
+                      </span>
+                      <p className="text-xs font-semibold italic text-purple-900 leading-relaxed">
+                        &quot;{attempt.structured_grades?.general_feedback || attempt.feedback}&quot;
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Questionnaire Breakdown */}
+                  {questions && questions.length > 0 ? (
+                    <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-2xs space-y-5">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                          Questionnaire Breakdown &amp; Answer Evaluation ({questions.length} questions)
+                        </h3>
+                      </div>
+
+                      <div className="space-y-5 divide-y divide-slate-100">
+                        {questions.map((q, idx) => {
+                          const rawAns = attempt.answers?.[q.id.toString()] ?? attempt.answers?.[q.id];
+                          const rawAnsText = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.text : rawAns;
+                          // Clean written answer without raw pipe table text lines
+                          const studentAns = typeof rawAnsText === 'string'
+                            ? rawAnsText.split('\n').filter(line => !line.trim().startsWith('|')).join('\n').trim()
+                            : rawAnsText;
+                          const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
+                          const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (attempt.answers?.[`${q.id}_graph`] || null);
+                          const qTypeLower = (q.question_type || 'mcq').toLowerCase();
+                          const isStructured = type === 'test'
+                            ? !['mcq', 'tf'].includes(qTypeLower)
+                            : qTypeLower !== 'mcq';
+                          const qPoints = q.points || 1.0;
+                          const typeLabels = {
+                            short: '✏️ Short Answer',
+                            structured: '✍️ Structured / Essay',
+                            calculation: '🧮 Calculation & Formula',
+                            tabular: '📊 Tabular / Schedule',
+                            fill_blank: '🔤 Fill-in-Blank / Matching'
+                          };
+
+                          if (isStructured) {
+                            const gradeEntry = attempt.structured_grades?.[q.id.toString()];
+                            let pointsAwarded = (gradeEntry && typeof gradeEntry === 'object') ? gradeEntry.points_awarded : (typeof gradeEntry === 'number' ? gradeEntry : undefined);
+                            if (pointsAwarded === undefined && type === 'test' && qTypeLower === 'short' && q.correct_answer) {
+                              pointsAwarded = (studentAns && String(studentAns).trim().toLowerCase() === String(q.correct_answer).trim().toLowerCase()) ? qPoints : 0;
+                            }
+                            const comment = (gradeEntry && typeof gradeEntry === 'object') ? gradeEntry.comment : '';
+
+                            return (
+                              <div key={q.id} className="pt-5 first:pt-0 space-y-3">
+                                <div className="flex items-start justify-between gap-4">
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9.5px] font-black uppercase">
+                                        Section {q.section || 'A'}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-200">
+                                        {typeLabels[q.question_type] || '✍️ Written'}
+                                      </span>
+                                      <span className="text-[10px] text-slate-500 font-bold">Max: {qPoints} Mark{qPoints > 1 ? 's' : ''}</span>
+                                    </div>
+                                    <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed whitespace-pre-wrap">
+                                      Q{q.question_number || idx + 1}: {q.question_text}
+                                    </h4>
+                                  </div>
+
+                                  <div className="shrink-0 text-right">
+                                    {pointsAwarded !== undefined ? (
+                                      <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${Number(pointsAwarded) > 0 ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                        {pointsAwarded} / {qPoints} Marks
+                                      </span>
+                                    ) : (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 uppercase">
+                                        Pending Grade
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Formula / Given Data */}
+                                {q.formula_data && (
+                                  <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                                    <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
+                                    {q.formula_data}
+                                  </div>
+                                )}
+
+                                {/* Question Image with Lightbox Preview */}
+                                {q.image_data && (
+                                  <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
+                                    <div
+                                      className="relative inline-block cursor-pointer"
+                                      onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                                      title="Click to view full size diagram"
+                                    >
+                                      <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
+                                      <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                        🔍 Enlarge
+                                      </div>
+                                    </div>
+                                    {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
+                                  </div>
+                                )}
+
+                                {/* Question Tabular Data */}
+                                <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
+
+                                {/* Sub-parts */}
+                                {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
+                                  <div className="space-y-1 pl-3 border-l-2 border-purple-300">
+                                    {q.sub_parts.map((sp, spIdx) => (
+                                      <div key={spIdx} className="flex items-start justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
+                                        <div>
+                                          <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
+                                          <span className="text-slate-800">{sp.text}</span>
+                                        </div>
+                                        <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
+                                          {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Candidate Written Answer */}
+                                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 text-xs">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">
+                                      Candidate Submitted Answer:
+                                    </span>
+                                    {studentGraph && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-black border border-emerald-300">
+                                        ✓ Graph Attached
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-slate-850 font-medium whitespace-pre-wrap leading-relaxed text-[11.5px]">
+                                    {studentAns ? String(studentAns) : <span className="italic text-slate-400">(No written answer provided)</span>}
+                                  </p>
+                                </div>
+
+                                {/* Candidate Submitted Plotted Graph */}
+                                {studentGraph && (
+                                  <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl space-y-1.5 text-xs">
+                                    <div className="flex items-center justify-between">
+                                      <span className="text-[10px] text-sky-900 font-bold uppercase tracking-wider flex items-center gap-1">
+                                        <span>📈</span>
+                                        <span>Candidate Submitted Graph / Curve:</span>
+                                      </span>
+                                      <span className="text-[9.5px] font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
+                                        Candidate Drawn &amp; Attached
+                                      </span>
+                                    </div>
+                                    <div
+                                      className="text-center group relative cursor-pointer inline-block"
+                                      onClick={() => setLightboxImage({ src: studentGraph, caption: `Candidate Submitted Graph for Question ${q.question_number || idx + 1}` })}
+                                      title="Click to view full size diagram"
+                                    >
+                                      <img
+                                        src={studentGraph}
+                                        alt="Candidate Submitted Graph"
+                                        className="max-h-56 mx-auto rounded-lg object-contain border border-sky-300 bg-white p-1 hover:brightness-95 transition"
+                                      />
+                                      <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                        🔍 Enlarge
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Candidate Submitted Table */}
+                                {studentTable && Array.isArray(studentTable.headers) && studentTable.headers.length > 0 && (
+                                  <div className="space-y-1">
+                                    <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Candidate Attached Table Schedule:</span>
+                                    <QuestionTableViewer tableData={studentTable} title="Candidate Table Submission" />
+                                  </div>
+                                )}
+
+                                {/* Lecturer Feedback / Comments */}
+                                {comment && (
+                                  <div className="p-3 bg-purple-50/80 border border-purple-200 rounded-xl text-xs text-purple-900 space-y-0.5">
+                                    <span className="font-bold text-[10px] uppercase text-purple-800">Lecturer Feedback &amp; Marks Commentary:</span>
+                                    <p className="text-[11.5px] italic leading-relaxed">{comment}</p>
+                                  </div>
+                                )}
+
+                                {q.guidelines && (
+                                  <p className="text-[10.5px] text-slate-500 italic">
+                                    <strong className="not-italic text-slate-600">Grading Guidelines:</strong> {q.guidelines}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          }
+
+                          // MCQ / True-False Questions
+                          const correctAns = q.correct_option ?? q.correct_answer;
+                          const isCorrect = studentAns && correctAns && String(studentAns).trim().toUpperCase() === String(correctAns).trim().toUpperCase();
+                          const mcqGradeEntry = attempt.structured_grades?.[q.id.toString()];
+                          const mcqOverriddenPts = (mcqGradeEntry && typeof mcqGradeEntry === 'object' && mcqGradeEntry.points_awarded !== undefined && mcqGradeEntry.points_awarded !== '')
+                            ? Number(mcqGradeEntry.points_awarded)
+                            : (typeof mcqGradeEntry === 'number' ? mcqGradeEntry : null);
+                          const mcqAwardedPts = mcqOverriddenPts !== null ? mcqOverriddenPts : (isCorrect ? qPoints : 0);
+                          const mcqComment = (mcqGradeEntry && typeof mcqGradeEntry === 'object') ? mcqGradeEntry.comment : '';
+
+                          return (
+                            <div key={q.id} className="pt-5 first:pt-0 space-y-3">
+                              <div className="flex items-start justify-between gap-4">
+                                <div className="space-y-0.5">
+                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-white text-[9px] font-black uppercase mr-1.5">
+                                    Section {q.section || 'A'}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-800 border border-emerald-200 mr-2">
+                                    🔘 {q.question_type === 'tf' ? 'True / False' : 'Multiple Choice'} ({qPoints} Pt{qPoints > 1 ? 's' : ''})
+                                  </span>
+                                  <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed inline">
+                                    Q{q.question_number || idx + 1}: {q.question_text}
+                                  </h4>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 uppercase tracking-wider ${mcqAwardedPts > 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-100' : 'bg-red-50 text-red-700 border-red-100'}`}>
+                                  {mcqAwardedPts > 0 ? `✓ ${mcqAwardedPts} / ${qPoints} pt` : `✕ 0 / ${qPoints} pt`}
+                                </span>
+                              </div>
+
+                              {/* Formula / Given Data for MCQ */}
+                              {q.formula_data && (
+                                <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
+                                  <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Parameters:</span>
+                                  {q.formula_data}
+                                </div>
+                              )}
+
+                              {/* Question Image with Lightbox Preview for MCQ */}
+                              {q.image_data && (
+                                <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1 group">
+                                  <div
+                                    className="relative inline-block cursor-pointer"
+                                    onClick={() => setLightboxImage({ src: q.image_data, caption: q.image_caption || 'Question diagram' })}
+                                    title="Click to view full size diagram"
+                                  >
+                                    <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain hover:brightness-95 transition" />
+                                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 hover:bg-black/90 text-white text-[9px] font-bold rounded flex items-center gap-1 shadow-xs">
+                                      🔍 Enlarge
+                                    </div>
+                                  </div>
+                                  {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
+                                </div>
+                              )}
+
+                              {/* Question Tabular Data for MCQ */}
+                              <QuestionTableViewer tableData={q.table_data} rawText={q.question_text} />
+
+                              {/* Options grid */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-semibold text-slate-700">
+                                {[
+                                  { label: 'A', text: q.option_a },
+                                  { label: 'B', text: q.option_b },
+                                  { label: 'C', text: q.option_c },
+                                  { label: 'D', text: q.option_d },
+                                ].map((opt) => {
+                                  const isStudentChoice = studentAns === opt.label;
+                                  const isCorrectChoice = correctAns === opt.label;
+
+                                  let bgStyle = 'bg-slate-50 border-slate-200 text-slate-700';
+                                  let labelStyle = 'bg-white border-slate-300 text-slate-500';
+
+                                  if (isCorrectChoice) {
+                                    bgStyle = 'bg-emerald-50 border-emerald-300 text-emerald-900';
+                                    labelStyle = 'bg-emerald-600 border-emerald-600 text-white';
+                                  } else if (isStudentChoice && !isCorrect) {
+                                    bgStyle = 'bg-red-50 border-red-300 text-red-950';
+                                    labelStyle = 'bg-red-600 border-red-600 text-white';
+                                  }
+
+                                  return (
+                                    <div
+                                      key={opt.label}
+                                      className={`px-3 py-2 rounded-xl border flex items-center space-x-2.5 ${bgStyle}`}
+                                    >
+                                      <span className={`w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] border shrink-0 ${labelStyle}`}>
+                                        {opt.label}
+                                      </span>
+                                      <span className="truncate">{opt.text}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {/* Answers comparison row */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
+                                <div className={`p-2.5 rounded-xl border ${isCorrect ? 'bg-emerald-50 border-emerald-200' : 'bg-red-50 border-red-200'}`}>
+                                  <span className="text-[10px] text-slate-500 font-bold uppercase block">Candidate Selected</span>
+                                  <span className={`font-bold text-xs block mt-0.5 ${isCorrect ? 'text-emerald-800' : 'text-red-700'}`}>
+                                    {formatAnswerText(q, studentAns)}
+                                  </span>
+                                </div>
+                                <div className="p-2.5 rounded-xl bg-emerald-100/60 border border-emerald-300">
+                                  <span className="text-[10px] text-emerald-900 font-bold uppercase block">✓ Official Answer Key</span>
+                                  <span className="font-bold text-xs text-emerald-950 block mt-0.5">
+                                    {formatAnswerText(q, correctAns)}
+                                  </span>
+                                </div>
+                              </div>
+                              {mcqComment && (
+                                <div className="p-2.5 bg-purple-50/80 border border-purple-200 rounded-xl text-xs text-purple-900">
+                                  <span className="font-bold text-[10px] uppercase text-purple-800">Examiner Remark: </span>
+                                  <span className="italic">{mcqComment}</span>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center text-xs text-slate-500 font-semibold">
+                      No question answers are available to display yet.
+                    </div>
+                  )}
                 </div>
               )}
             </div>

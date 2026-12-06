@@ -6475,43 +6475,26 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 return Response({'detail': 'Permission Denied: You can only grade exams you created or are assigned to.'}, status=status.HTTP_403_FORBIDDEN)
 
         grades_data = request.data.get('grades', {})
-        feedback = request.data.get('feedback', '')
+        feedback = request.data.get('feedback', None)
 
         current_grades = dict(attempt.structured_grades or {})
         if isinstance(grades_data, dict):
-            current_grades.update(grades_data)
-        if feedback:
-            current_grades['general_feedback'] = feedback
+            for k, v in grades_data.items():
+                current_grades[str(k)] = v
+        if feedback is not None:
+            current_grades['general_feedback'] = str(feedback)
 
-        exam_questions = attempt.exam.questions.all()
-        total_pts = 0.0
-        earned_pts = 0.0
-        answers = attempt.answers or {}
-
-        for q in exam_questions:
-            q_pts = float(q.points or 1.0)
-            total_pts += q_pts
-            if q.question_type != 'mcq':
-                q_grade_info = current_grades.get(str(q.id))
-                if isinstance(q_grade_info, dict):
-                    awarded = float(q_grade_info.get('points_awarded', 0) or 0)
-                elif isinstance(q_grade_info, (int, float)):
-                    awarded = float(q_grade_info)
-                else:
-                    awarded = 0.0
-                earned_pts += min(max(0.0, awarded), q_pts)
-            else:
-                ans = answers.get(str(q.id))
-                ans_str = (ans.get('text', '') if isinstance(ans, dict) else str(ans or '')).strip().upper()
-                if ans is not None and q.correct_option and ans_str == str(q.correct_option).strip().upper():
-                    earned_pts += q_pts
-
-        if total_pts <= 0:
-            total_pts = float(exam_questions.count() or 1.0)
-
-        final_pct = round((earned_pts / total_pts * 100.0), 2)
-        attempt.score = final_pct
         attempt.structured_grades = current_grades
+        if hasattr(attempt, '_cached_points_breakdown_exam'):
+            delattr(attempt, '_cached_points_breakdown_exam')
+
+        from .serializers import _compute_attempt_points_breakdown
+        breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='exam')
+        earned_pts = breakdown['earned_points']
+        total_pts = breakdown['total_points']
+        final_pct = breakdown['computed_score_percentage']
+
+        attempt.score = final_pct
         pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
         attempt.passed = bool(final_pct >= pass_mark)
         attempt.is_graded = True
@@ -6521,7 +6504,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             user,
             "EXAM_STRUCTURED_GRADING",
             level="AUDIT",
-            details=f"Graded structured questions for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score}%, Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
+            details=f"Graded exam submission for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Points: {earned_pts}/{total_pts} ({attempt.score}%), Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
         )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
@@ -6537,12 +6520,17 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
                 return Response({'detail': 'Permission Denied: You can only grade exams you created or are assigned to.'}, status=status.HTTP_403_FORBIDDEN)
 
         custom_score = request.data.get('score')
-        if custom_score is not None:
+        if custom_score is not None and custom_score != '':
             try:
                 attempt.score = round(float(custom_score), 2)
             except (ValueError, TypeError):
                 pass
-        
+        else:
+            from .serializers import _compute_attempt_points_breakdown
+            breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='exam')
+            if breakdown['total_points'] > 0:
+                attempt.score = breakdown['computed_score_percentage']
+
         pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
         attempt.passed = bool((attempt.score or 0) >= pass_mark)
         attempt.is_graded = True
@@ -7870,28 +7858,34 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         test_questions = attempt.test.questions.all()
         total_points = 0.0
         earned_points = 0.0
+        has_open_short = False
 
         for q in test_questions:
-            total_points += q.points
+            q_pts = float(q.points or 1.0)
+            total_points += q_pts
             student_ans = merged_answers.get(str(q.id))
+            if q.question_type == 'short' and not (q.correct_answer or '').strip():
+                has_open_short = True
             if student_ans is not None:
                 if isinstance(student_ans, dict):
                     text_ans = student_ans.get('text', '')
                 else:
                     text_ans = str(student_ans)
                 if q.question_type == 'short':
-                    if str(text_ans).strip().lower() == str(q.correct_answer).strip().lower():
-                        earned_points += q.points
+                    if (q.correct_answer or '').strip() and str(text_ans).strip().lower() == str(q.correct_answer).strip().lower():
+                        earned_points += q_pts
                 else:
-                    if str(text_ans).strip().upper() == str(q.correct_answer).strip().upper():
-                        earned_points += q.points
+                    if (q.correct_answer or '').strip() and str(text_ans).strip().upper() == str(q.correct_answer).strip().upper():
+                        earned_points += q_pts
 
         score_percent = (earned_points / total_points * 100.0) if total_points > 0 else 0.0
-        passed = score_percent >= attempt.test.pass_percentage
+        pass_mark = float(getattr(attempt.test, 'pass_mark', getattr(attempt.test, 'pass_percentage', 50.0)) or 50.0)
+        passed = score_percent >= pass_mark
 
         attempt.answers = merged_answers
         attempt.score = round(score_percent, 2)
-        attempt.passed = passed
+        attempt.is_graded = not has_open_short
+        attempt.passed = passed if attempt.is_graded else False
         attempt.tab_switches_count = max(attempt.tab_switches_count, tab_switches)
         attempt.auto_submitted_reason = auto_submitted_reason
         attempt.submission_type = submission_type
@@ -7963,6 +7957,88 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             'attempt': TestAttemptSerializer(attempt, context={'request': request}).data,
             'questions': q_serializer.data
         })
+
+    @action(detail=True, methods=['post'], url_path='grade_structured', permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsDean | IsFacultyAdmin])
+    def grade_structured(self, request, pk=None):
+        attempt = self.get_object()
+        user = request.user
+        if user.role == 'lecturer':
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner = (attempt.test.lecturer == user)
+            is_assigned = (attempt.test.course_id in assigned_cids) or (attempt.test.course_unit and attempt.test.course_unit.lecturers.filter(id=user.id).exists())
+            if not (is_owner or is_assigned):
+                return Response({'detail': 'Permission Denied: You can only grade tests you created or are assigned to.'}, status=status.HTTP_403_FORBIDDEN)
+
+        grades_data = request.data.get('grades', {})
+        feedback = request.data.get('feedback', None)
+
+        current_grades = dict(attempt.structured_grades or {})
+        if isinstance(grades_data, dict):
+            for k, v in grades_data.items():
+                current_grades[str(k)] = v
+        if feedback is not None:
+            current_grades['general_feedback'] = str(feedback)
+            attempt.feedback = str(feedback)
+
+        attempt.structured_grades = current_grades
+        if hasattr(attempt, '_cached_points_breakdown_test'):
+            delattr(attempt, '_cached_points_breakdown_test')
+
+        from .serializers import _compute_attempt_points_breakdown
+        breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='test')
+        earned_pts = breakdown['earned_points']
+        total_pts = breakdown['total_points']
+        final_pct = breakdown['computed_score_percentage']
+
+        pass_mark = float(getattr(attempt.test, 'pass_mark', getattr(attempt.test, 'pass_percentage', 50.0)) or 50.0)
+        attempt.score = final_pct
+        attempt.passed = bool(final_pct >= pass_mark)
+        attempt.is_graded = True
+        attempt.save(update_fields=['score', 'structured_grades', 'feedback', 'is_graded', 'passed'])
+
+        log_system_event(
+            user,
+            "TEST_ATTEMPT_GRADED",
+            level="AUDIT",
+            details=f"Graded test submission for student {attempt.student.username} ({attempt.student.get_full_name()}) on test '{attempt.test.title}'. Points: {earned_pts}/{total_pts} ({attempt.score}%), Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
+        )
+        return Response(TestAttemptSerializer(attempt, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path='confirm_grade', permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsDean | IsFacultyAdmin])
+    def confirm_grade(self, request, pk=None):
+        attempt = self.get_object()
+        user = request.user
+        if user.role == 'lecturer':
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner = (attempt.test.lecturer == user)
+            is_assigned = (attempt.test.course_id in assigned_cids) or (attempt.test.course_unit and attempt.test.course_unit.lecturers.filter(id=user.id).exists())
+            if not (is_owner or is_assigned):
+                return Response({'detail': 'Permission Denied: You can only grade tests you created or are assigned to.'}, status=status.HTTP_403_FORBIDDEN)
+
+        custom_score = request.data.get('score')
+        if custom_score is not None and custom_score != '':
+            try:
+                attempt.score = round(float(custom_score), 2)
+            except (ValueError, TypeError):
+                pass
+        else:
+            from .serializers import _compute_attempt_points_breakdown
+            breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='test')
+            if breakdown['total_points'] > 0:
+                attempt.score = breakdown['computed_score_percentage']
+
+        pass_mark = float(getattr(attempt.test, 'pass_mark', getattr(attempt.test, 'pass_percentage', 50.0)) or 50.0)
+        attempt.passed = bool((attempt.score or 0) >= pass_mark)
+        attempt.is_graded = True
+        attempt.save(update_fields=['score', 'passed', 'is_graded'])
+
+        log_system_event(
+            user,
+            "TEST_GRADE_CONFIRMED",
+            level="AUDIT",
+            details=f"Grade confirmed for student {attempt.student.username} ({attempt.student.get_full_name()}) on test '{attempt.test.title}'. Final score: {attempt.score}%, Status: {'PASSED' if attempt.passed else 'FAILED'}"
+        )
+        return Response(TestAttemptSerializer(attempt, context={'request': request}).data)
 
 # 11. Class Content ViewSet
 class ClassContentViewSet(viewsets.ModelViewSet):

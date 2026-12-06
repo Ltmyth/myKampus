@@ -9,6 +9,7 @@ import ScorecardModal from '@/components/ScorecardModal';
 import { TableSkeleton, GridSkeleton } from '@/components/PortalSkeletons';
 import ProctoringExportBar from '@/components/ProctoringExportBar';
 import ProctoringSnapshotArchive from '@/components/ProctoringSnapshotArchive';
+import AssessmentGradingModal from '@/components/AssessmentGradingModal';
 
 export default function TestPortalPage() {
   const { user } = useAuth();
@@ -89,6 +90,7 @@ export default function TestPortalPage() {
   const [loading, setLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
   const [selectedScorecardAttempt, setSelectedScorecardAttempt] = useState(null);
+  const [gradingTestAttempt, setGradingTestAttempt] = useState(null);
 
   // Universal Confirmation Modal State
   const [confirmModal, setConfirmModal] = useState({
@@ -4210,7 +4212,12 @@ ANSWER: C`;
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-slate-700">
-                          {paginatedSubmissions.map((att) => (
+                          {paginatedSubmissions.map((att) => {
+                            const isUngraded = att.is_graded === false;
+                            const passMark = Number(att.pass_mark ?? att.pass_percentage ?? 50.0);
+                            const isPassed = !isUngraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (att.score || 0) >= passMark);
+                            const canGradeTest = ['lecturer', 'admin', 'platform_coordinator', 'dean', 'faculty_admin'].includes(user?.role);
+                            return (
                             <tr key={att.id} className="hover:bg-slate-50/80 transition-all">
                               <td className="px-4 py-3">
                                 <p className="font-extrabold text-slate-850">{att.student_name || att.student_username}</p>
@@ -4227,13 +4234,26 @@ ANSWER: C`;
                                 <p className="font-bold text-slate-800">{att.test_title}</p>
                                 <span className="text-[10px] font-bold text-brand-medium">Course: {att.test_course_code}</span>
                               </td>
-                              <td className="px-3 py-3 text-center font-black text-sm text-slate-850">
-                                {att.score !== null && att.score !== undefined ? `${att.score}%` : 'N/A'}
+                              <td className="px-3 py-3 text-center">
+                                <div className={`font-black text-sm ${isUngraded ? 'text-amber-800' : 'text-slate-850'}`}>
+                                  {att.score !== null && att.score !== undefined ? `${att.score}%` : 'N/A'}
+                                </div>
+                                {Number(att.total_points || 0) > 0 && (
+                                  <div className="text-[10px] font-bold text-slate-500 whitespace-nowrap">
+                                    {att.earned_points}/{att.total_points} pts{isUngraded ? ' (Draft)' : ''}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-3 text-center">
-                                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${att.passed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                                  {att.passed ? 'PASSED' : 'FAILED'}
-                                </span>
+                                {isUngraded ? (
+                                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border bg-amber-50 text-amber-800 border-amber-300 whitespace-nowrap">
+                                    ⏳ UNGRADED
+                                  </span>
+                                ) : (
+                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${isPassed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                    {isPassed ? 'PASSED' : 'FAILED'}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3 py-3 text-slate-600 font-medium text-[11px] whitespace-nowrap">
                                 <span className="inline-flex items-center gap-1 font-mono text-[10.5px]" suppressHydrationWarning>
@@ -4277,6 +4297,21 @@ ANSWER: C`;
                                       <span>Allow Reattempt</span>
                                     </button>
                                   )}
+                                  {canGradeTest && att.completed_at && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setGradingTestAttempt(att)}
+                                      className={`px-2.5 py-1.5 text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                                        isUngraded
+                                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      }`}
+                                      title="Grade or review candidate's test answers and proctoring logs"
+                                    >
+                                      <span>✍️</span>
+                                      <span>{isUngraded ? 'Grade' : 'Grade / Review'}</span>
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => setSelectedScorecardAttempt({ id: att.id, paperId: att.test, type: 'test', candidateName: att.student_name })}
                                     className="px-3 py-1.5 bg-brand-light hover:bg-brand-medium text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer whitespace-nowrap"
@@ -4286,7 +4321,8 @@ ANSWER: C`;
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                          );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -6007,6 +6043,24 @@ ANSWER: C`;
             </form>
           </div>
         </div>
+      )}
+
+      {/* Unified Test Grading Modal (Logs Tab first + Flashing Answers Tab + Live Point Summation) */}
+      {gradingTestAttempt && (
+        <AssessmentGradingModal
+          attempt={gradingTestAttempt}
+          type="test"
+          onClose={() => setGradingTestAttempt(null)}
+          onSaved={(updatedAttempt) => {
+            setSuccessMsg(
+              `Final test grade saved for ${updatedAttempt?.student_name || gradingTestAttempt.student_name || gradingTestAttempt.student_username}: ${updatedAttempt?.earned_points ?? ''}${updatedAttempt?.total_points ? `/${updatedAttempt.total_points} pts — ` : ''}${updatedAttempt?.score}% (${updatedAttempt?.passed ? 'PASSED' : 'FAILED'})`
+            );
+            setAttempts((prev) =>
+              prev.map((a) => (a.id === updatedAttempt?.id ? { ...a, ...updatedAttempt } : a))
+            );
+            setGradingTestAttempt(null);
+          }}
+        />
       )}
 
     </div>

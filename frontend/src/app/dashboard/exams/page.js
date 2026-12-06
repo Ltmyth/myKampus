@@ -15,6 +15,7 @@ import StudentCalculationPad from '@/components/StudentCalculationPad';
 import StudentGraphCanvas from '@/components/StudentGraphCanvas';
 import ProctoringExportBar from '@/components/ProctoringExportBar';
 import ProctoringSnapshotArchive, { SnapshotDetailModal } from '@/components/ProctoringSnapshotArchive';
+import AssessmentGradingModal from '@/components/AssessmentGradingModal';
 
 export default function ExamsPage() {
   const { user } = useAuth();
@@ -895,9 +896,12 @@ export default function ExamsPage() {
       const attAcad = att.academic_year;
       if (attAcad && attAcad !== selectedExamAcadSubFilter) return false;
     }
-    const isPassed = (att.score || 0) >= 50.0;
+    const isGraded = att.is_graded !== false;
+    const passMark = Number(att.pass_mark ?? 50.0);
+    const isPassed = isGraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (att.score || 0) >= passMark);
+    if (selectedSubStatusFilter === 'ungraded' && isGraded) return false;
     if (selectedSubStatusFilter === 'passed' && !isPassed) return false;
-    if (selectedSubStatusFilter === 'failed' && isPassed) return false;
+    if (selectedSubStatusFilter === 'failed' && (!isGraded || isPassed)) return false;
     if (examSubmissionSearch) {
       const q = examSubmissionSearch.toLowerCase();
       const sName = (att.student_name || '').toLowerCase();
@@ -910,9 +914,10 @@ export default function ExamsPage() {
   });
 
   const examSubTotalCount = filteredExamSubmissions.length;
-  const examSubPassedCount = filteredExamSubmissions.filter(a => (a.score || 0) >= 50.0).length;
-  const examSubPassRate = examSubTotalCount > 0 ? ((examSubPassedCount / examSubTotalCount) * 100).toFixed(1) : '0.0';
-  const examSubAvgScore = examSubTotalCount > 0 ? (filteredExamSubmissions.reduce((acc, a) => acc + (a.score || 0), 0) / examSubTotalCount).toFixed(1) : '0.0';
+  const examSubGradedList = filteredExamSubmissions.filter(a => a.is_graded !== false);
+  const examSubPassedCount = examSubGradedList.filter(a => (a.passed !== undefined && a.passed !== null ? Boolean(a.passed) : (a.score || 0) >= Number(a.pass_mark ?? 50.0))).length;
+  const examSubPassRate = examSubGradedList.length > 0 ? ((examSubPassedCount / examSubGradedList.length) * 100).toFixed(1) : '0.0';
+  const examSubAvgScore = examSubGradedList.length > 0 ? (examSubGradedList.reduce((acc, a) => acc + (a.score || 0), 0) / examSubGradedList.length).toFixed(1) : '0.0';
 
   // Unique Lecturers List for Timetables Filter
   const timetableLecturersList = useMemo(() => {
@@ -2028,56 +2033,10 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
     }
   };
 
-  const handleOpenGradingModal = async (att) => {
+  const handleOpenGradingModal = (att) => {
     setErrorMsg('');
     setSuccessMsg('');
     setGradingAttempt(att);
-    setGradingLoading(true);
-    try {
-      const examIdToFetch = att.exam || att.exam_id;
-      const qData = await api.get(`/exams/${examIdToFetch}/questions/`);
-      setGradingQuestions(qData || []);
-
-      const existingGrades = att.structured_grades || {};
-      const initialGrades = {};
-      (qData || []).forEach(q => {
-        if (q.question_type !== 'mcq') {
-          const prev = existingGrades[String(q.id)];
-          const pts = (prev && typeof prev === 'object') ? prev.points_awarded : (typeof prev === 'number' ? prev : 0);
-          const comm = (prev && typeof prev === 'object') ? prev.comment : '';
-          initialGrades[String(q.id)] = {
-            points_awarded: pts ?? 0,
-            comment: comm || '',
-            max_points: q.points || 1.0
-          };
-        }
-      });
-      setGradingForm({
-        grades: initialGrades,
-        feedback: existingGrades.general_feedback || ''
-      });
-    } catch (err) {
-      setErrorMsg(err.message || 'Failed to load exam questions for grading.');
-    } finally {
-      setGradingLoading(false);
-    }
-  };
-
-  const handleSubmitStructuredGrades = async () => {
-    if (!gradingAttempt) return;
-    setSubmitting(true);
-    setErrorMsg('');
-    setSuccessMsg('');
-    try {
-      const res = await api.post(`/attempts/${gradingAttempt.id}/grade_structured/`, gradingForm);
-      setSuccessMsg(`Successfully evaluated structured questions for candidate ${gradingAttempt.student_name || gradingAttempt.student_username}! Final Score: ${res.score}%`);
-      setGradingAttempt(null);
-      loadExamData();
-    } catch (err) {
-      setErrorMsg(err.response?.data?.detail || err.message || 'Failed to save structured grades.');
-    } finally {
-      setSubmitting(false);
-    }
   };
 
   const renderSubmissionTypeBadge = (type, reason, completedAt = undefined) => {
@@ -5517,7 +5476,8 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                   onChange={(e) => setSelectedSubStatusFilter(e.target.value)}
                   className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2.5 py-1.5 focus:ring-1 focus:ring-brand-light"
                 >
-                  <option value="All">All Statuses (Passed & Failed)</option>
+                  <option value="All">All Statuses (Ungraded, Passed &amp; Failed)</option>
+                  <option value="ungraded">Ungraded Exams Only</option>
                   <option value="passed">Passed Exams Only</option>
                   <option value="failed">Failed Exams Only</option>
                 </select>
@@ -5565,7 +5525,9 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         </thead>
                         <tbody className="divide-y divide-slate-100 text-slate-700">
                           {paginatedExamSubmissions.map((att) => {
-                            const isPassed = (att.score || 0) >= 50.0;
+                            const isUngraded = att.is_graded === false;
+                            const passMark = Number(att.pass_mark ?? 50.0);
+                            const isPassed = !isUngraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (att.score || 0) >= passMark);
                             return (
                               <tr key={att.id} className="hover:bg-slate-50/80 transition-all">
                                 <td className="px-4 py-3">
@@ -5583,13 +5545,26 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                   <p className="font-bold text-slate-800">{att.exam_title}</p>
                                   <span className="text-[10px] font-bold text-brand-medium">Course: {att.exam_course_code}</span>
                                 </td>
-                                <td className="px-3 py-3 text-center font-black text-sm text-slate-850">
-                                  {att.score !== null && att.score !== undefined ? `${att.score}%` : 'N/A'}
+                                <td className="px-3 py-3 text-center">
+                                  <div className={`font-black text-sm ${isUngraded ? 'text-amber-800' : 'text-slate-850'}`}>
+                                    {att.score !== null && att.score !== undefined ? `${att.score}%` : 'N/A'}
+                                  </div>
+                                  {Number(att.total_points || 0) > 0 && (
+                                    <div className="text-[10px] font-bold text-slate-500 whitespace-nowrap">
+                                      {att.earned_points}/{att.total_points} pts{isUngraded ? ' (Draft)' : ''}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-3 py-3 text-center">
-                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${isPassed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                                    {isPassed ? 'PASSED' : 'FAILED'}
-                                  </span>
+                                  {isUngraded ? (
+                                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border bg-amber-50 text-amber-800 border-amber-300 whitespace-nowrap">
+                                      ⏳ UNGRADED
+                                    </span>
+                                  ) : (
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${isPassed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                      {isPassed ? 'PASSED' : 'FAILED'}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-3 py-3 text-center whitespace-nowrap">
                                   {att.is_graded === false ? (
@@ -8471,457 +8446,27 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
         </div>
       )}
 
-      {/* Structured & Essay Questions Grading Pop-up Modal (No Page Reload) */}
+      {/* Unified Examination Grading Modal (Logs Tab first + Flashing Answers Tab + Live Point Summation) */}
       {gradingAttempt && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto animate-fade-in">
-          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden my-auto animate-scale-up">
-
-            {/* Modal Header */}
-            <div className="p-6 border-b border-slate-100 flex items-start justify-between bg-gradient-to-r from-emerald-50/50 to-white">
-              <div className="space-y-1">
-                <div className="flex items-center space-x-2">
-                  <span className="text-xl">✍️</span>
-                  <h3 className="text-lg font-black text-slate-850">
-                    Grade Candidate Submission
-                  </h3>
-                  {gradingAttempt.is_graded === false ? (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
-                      Needs Grading
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-300">
-                      Evaluated
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-semibold pt-1">
-                  <span>Candidate: <strong className="text-slate-900">{gradingAttempt.student_name || gradingAttempt.student_username}</strong></span>
-                  <span>•</span>
-                  <span>Reg No: <strong className="text-slate-900">{gradingAttempt.student_reg_number || 'N/A'}</strong></span>
-                  <span>•</span>
-                  <span>Exam: <strong className="text-brand-dark">{gradingAttempt.exam_title}</strong></span>
-                  <span>•</span>
-                  <span>Current Score: <strong className="text-emerald-700">{gradingAttempt.score !== null ? `${gradingAttempt.score}%` : 'Pending'}</strong></span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGradingAttempt(null)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center text-sm font-bold transition-all cursor-pointer"
-                aria-label="Close grading modal"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Modal Scrollable Body */}
-            <div className="p-6 overflow-y-auto custom-scrollbar space-y-6 flex-1 bg-slate-50/40">
-              {/* Proctoring & Camera Integrity Reference Panel for Lecturer / Admin Grading */}
-              {(() => {
-                const pSum = gradingAttempt.proctoring_summary || {};
-                const camState = (pSum.camera_state || gradingAttempt.camera_state || 'unknown').toLowerCase();
-                const hasViolation = Boolean(
-                  pSum.has_proctoring_violation ||
-                  ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
-                  (gradingAttempt.camera_violation_count || 0) > 0
-                );
-                return (
-                  <div className={`rounded-2xl p-4 border text-xs space-y-2 ${hasViolation ? 'bg-red-50 border-red-300 text-red-950' : 'bg-emerald-50/60 border-emerald-200 text-emerald-950'}`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-black uppercase tracking-wide text-[11px] flex items-center gap-1.5">
-                        <span>{hasViolation ? '🚨' : '📷'}</span>
-                        <span>Proctoring &amp; Camera Integrity Summary (Consider While Grading)</span>
-                      </span>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${hasViolation ? 'bg-red-600 text-white' : 'bg-emerald-600 text-white'}`}>
-                        {pSum.camera_state_label || camState.replace(/_/g, ' ')}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-[11px] font-bold">
-                      <span>Camera On: <strong className="text-emerald-700">{Number(pSum.camera_on_incidents ?? 0)}</strong></span>
-                      <span>•</span>
-                      <span>Camera Off: <strong className={Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.camera_off_incidents ?? 0)}</strong></span>
-                      <span>•</span>
-                      <span>Camera Blocked/Tape: <strong className={Number(pSum.camera_blocked_incidents ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.camera_blocked_incidents ?? 0)}</strong></span>
-                      <span>•</span>
-                      <span>No Face Detected: <strong className={Number(pSum.face_not_visible_incidents ?? 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}>{Number(pSum.face_not_visible_incidents ?? 0)}</strong></span>
-                      <span>•</span>
-                      <span>Total Camera Violations: <strong className={Number(pSum.total_camera_violations ?? gradingAttempt.camera_violation_count ?? 0) > 0 ? 'text-red-700' : 'text-emerald-700'}>{Number(pSum.total_camera_violations ?? gradingAttempt.camera_violation_count ?? 0)}</strong></span>
-                      <span>•</span>
-                      <span>Tab Switches: <strong className={(gradingAttempt.tab_switches_count || 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}>{gradingAttempt.tab_switches_count || 0}</strong></span>
-                    </div>
-                    {pSum.grading_advisory && (
-                      <p className="text-[11px] font-semibold leading-snug pt-1 border-t border-slate-200/70">
-                        {pSum.grading_advisory}
-                      </p>
-                    )}
-                    <div className="pt-1.5 flex items-center justify-end">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenCandidateSnapshots({
-                          student: gradingAttempt.student,
-                          name: gradingAttempt.student_name || gradingAttempt.student_username,
-                          student_username: gradingAttempt.student_username,
-                          exam: gradingAttempt.exam,
-                          attempt_id: gradingAttempt.id,
-                        })}
-                        className="px-3 py-1.5 bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-extrabold rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1.5"
-                      >
-                        <span>🖼️</span>
-                        <span>Inspect Stored Snapshots ({Number(pSum.snapshots_count ?? 0)})</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {gradingLoading ? (
-                <div className="py-16 text-center space-y-3">
-                  <div className="w-10 h-10 border-4 border-brand-light border-t-transparent rounded-full animate-spin mx-auto"></div>
-                  <p className="text-xs font-bold text-slate-500">Loading structured questions and candidate responses...</p>
-                </div>
-              ) : (() => {
-                const structuredQuestions = (gradingQuestions || []).filter(q => q.question_type !== 'mcq');
-                if (structuredQuestions.length === 0) {
-                  return (
-                    <div className="bg-blue-50 border border-blue-200 rounded-2xl p-6 text-center space-y-2">
-                      <span className="text-2xl">ℹ️</span>
-                      <h4 className="text-sm font-black text-blue-900">All Questions Are Autograded MCQs</h4>
-                      <p className="text-xs text-blue-700 max-w-md mx-auto">
-                        This examination does not contain open-ended, calculation, or tabular questions. The candidate's score ({gradingAttempt.score}%) was autograded directly against official question keys.
-                      </p>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div className="space-y-6">
-                    <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-2xl p-4 text-xs text-emerald-950 flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <span className="font-extrabold uppercase text-[11px] tracking-wide text-emerald-800">Lecturer Evaluation Guidelines</span>
-                        <p className="text-slate-600">Review student typed answers, calculations, and tabular work below, assign points awarded against each question's max points, and optionally provide examiner feedback.</p>
-                      </div>
-                      <span className="bg-emerald-700 text-white font-black px-2.5 py-1 rounded-xl text-xs whitespace-nowrap">
-                        {structuredQuestions.length} Written {structuredQuestions.length === 1 ? 'Question' : 'Questions'}
-                      </span>
-                    </div>
-
-                    {structuredQuestions.map((q, idx) => {
-                      const rawAns = (gradingAttempt.answers || {})[String(q.id)] ?? (gradingAttempt.answers || {})[Number(q.id)] ?? '';
-                      const rawAnsText = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.text || '') : (typeof rawAns === 'string' ? rawAns : '');
-                      // Clean written answer without raw pipe table text lines
-                      const studentAnswer = (rawAnsText || '')
-                        .split('\n')
-                        .filter(line => !line.trim().startsWith('|'))
-                        .join('\n')
-                        .trim();
-                      const studentGraph = (typeof rawAns === 'object' && rawAns !== null) ? rawAns.graph_image : (gradingAttempt.answers?.[`${q.id}_graph`] || null);
-                      const studentTable = (typeof rawAns === 'object' && rawAns !== null) ? (rawAns.table_data || rawAns.table) : null;
-                      const wordCount = studentAnswer ? studentAnswer.trim().split(/\s+/).filter(Boolean).length : 0;
-                      const maxPts = q.points || 1.0;
-                      const gradeItem = gradingForm.grades?.[String(q.id)] || { points_awarded: 0, comment: '', max_points: maxPts };
-                      const typeLabels = {
-                        structured: '✍️ Structured / Essay',
-                        calculation: '🧮 Calculation & Formula',
-                        tabular: '📊 Tabular / Schedule',
-                        fill_blank: '🔤 Fill-in-Blank / Matching'
-                      };
-
-                      return (
-                        <div key={q.id} className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
-                          {/* Question Title & Max Points */}
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-[10px] font-black text-white uppercase tracking-wider bg-slate-800 px-2 py-0.5 rounded-md">
-                                  Section {q.section || 'A'}
-                                </span>
-                                <span className="text-[10px] font-black text-brand-dark uppercase tracking-wider bg-brand-light/10 px-2 py-0.5 rounded-md">
-                                  Question {q.question_number || idx + 1} • {typeLabels[q.question_type] || '✍️ Written'}
-                                </span>
-                              </div>
-                              <h4 className="text-sm font-extrabold text-slate-850 whitespace-pre-wrap">{q.text || q.question_text}</h4>
-                            </div>
-                            <span className="text-xs font-black bg-slate-100 text-slate-700 px-2.5 py-1 rounded-lg border border-slate-200 whitespace-nowrap">
-                              Max: {maxPts} pts
-                            </span>
-                          </div>
-
-                          {/* Formula / Given Parameters */}
-                          {q.formula_data && (
-                            <div className="p-2.5 bg-blue-50/80 border border-blue-200 rounded-xl font-mono text-xs text-blue-950 whitespace-pre-wrap">
-                              <span className="text-[9.5px] font-sans font-extrabold uppercase text-blue-800 block mb-0.5">🧮 Formula / Given Data:</span>
-                              {q.formula_data}
-                            </div>
-                          )}
-
-                          {/* Uploaded Question Image */}
-                          {q.image_data && (
-                            <div className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-center space-y-1">
-                              <img src={q.image_data} alt={q.image_caption || 'Question diagram'} className="max-h-48 mx-auto rounded-lg object-contain" />
-                              {q.image_caption && <p className="text-[10.5px] font-bold text-slate-600 italic">{q.image_caption}</p>}
-                            </div>
-                          )}
-
-                          {/* Tabular Data */}
-                          {q.table_data && Array.isArray(q.table_data.headers) && q.table_data.headers.length > 0 && (
-                            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                              {q.table_data.title && (
-                                <div className="bg-amber-50 px-3 py-1.5 border-b border-amber-200 font-extrabold text-[11px] text-amber-950">
-                                  📊 {q.table_data.title}
-                                </div>
-                              )}
-                              <div className="overflow-x-auto">
-                                <table className="w-full text-left text-xs border-collapse">
-                                  <thead>
-                                    <tr className="bg-slate-100 border-b border-slate-200">
-                                      {q.table_data.headers.map((h, hi) => (
-                                        <th key={hi} className="px-2.5 py-1.5 border-r border-slate-200 font-extrabold text-slate-800">{h}</th>
-                                      ))}
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {(q.table_data.rows || []).map((r, ri) => (
-                                      <tr key={ri}>
-                                        {r.map((c, ci) => (
-                                          <td key={ci} className="px-2.5 py-1 border-r border-slate-100 text-slate-700">{c}</td>
-                                        ))}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Sub-parts */}
-                          {Array.isArray(q.sub_parts) && q.sub_parts.length > 0 && (
-                            <div className="space-y-1 pl-3 border-l-2 border-purple-300">
-                              {q.sub_parts.map((sp, spIdx) => (
-                                <div key={spIdx} className="flex items-start justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200 text-xs">
-                                  <div>
-                                    <strong className="text-purple-900 mr-1.5">{sp.label || `(${String.fromCharCode(97 + spIdx)})`}</strong>
-                                    <span className="text-slate-800">{sp.text}</span>
-                                  </div>
-                                  <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-900 font-extrabold text-[10px] shrink-0">
-                                    {sp.marks} {Number(sp.marks) === 1 ? 'mark' : 'marks'}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          {/* Lecturer Grading Scheme / Guidelines (if configured) */}
-                          {q.guidelines && (
-                            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3 text-xs text-amber-900">
-                              <span className="font-bold text-amber-950">📋 Marking Scheme / Key Points: </span>
-                              <span>{q.guidelines}</span>
-                            </div>
-                          )}
-
-                          {/* Student Typed Answer */}
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px] font-bold text-slate-500">
-                              <span>Candidate's Response:</span>
-                              <span className="font-mono text-slate-400">
-                                {wordCount} words
-                                {studentGraph && <span className="ml-1.5 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-black border border-emerald-300">✓ Graph Attached</span>}
-                              </span>
-                            </div>
-                            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-800 font-normal leading-relaxed whitespace-pre-wrap max-h-60 overflow-y-auto custom-scrollbar font-sans selection:bg-brand-light/20">
-                              {studentAnswer ? (
-                                studentAnswer
-                              ) : (
-                                <span className="text-slate-400 italic font-medium">[Candidate left this question blank / No answer provided]</span>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Candidate Submitted Plotted Graph */}
-                          {studentGraph && (
-                            <div className="p-3.5 bg-sky-50 border border-sky-300 rounded-xl space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10.5px] font-black text-sky-950 uppercase tracking-wide flex items-center gap-1.5">
-                                  <span>📈</span>
-                                  <span>Candidate Submitted Graph / Curve Plot</span>
-                                </span>
-                                <span className="text-[9.5px] font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded border border-sky-200">
-                                  Plotted &amp; Attached by Candidate
-                                </span>
-                              </div>
-                              <div
-                                className="text-center group relative cursor-pointer inline-block"
-                                onClick={() => setLightboxImage({ src: studentGraph, caption: `Candidate Plotted Graph for Question ${q.question_number || idx + 1}` })}
-                                title="Click to view full-size diagram"
-                              >
-                                <img
-                                  src={studentGraph}
-                                  alt="Candidate Submitted Graph"
-                                  className="max-h-60 mx-auto rounded-lg object-contain border border-sky-300 bg-white p-1 hover:brightness-95 transition shadow-sm"
-                                />
-                                <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-black/75 text-white text-[9.5px] font-bold rounded flex items-center gap-1">
-                                  🔍 Enlarge Plot
-                                </div>
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Candidate Submitted Attached Table */}
-                          {studentTable && Array.isArray(studentTable.headers) && studentTable.headers.length > 0 ? (
-                            <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-xl space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10.5px] font-black text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
-                                  <span>📊</span>
-                                  <span>Candidate Attached Table / Schedule</span>
-                                </span>
-                                <span className="text-[9.5px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded border border-amber-200">
-                                  Attached by Candidate
-                                </span>
-                              </div>
-                              <div className="overflow-x-auto bg-white rounded-lg border border-amber-200">
-                                <table className="w-full text-left text-xs border-collapse">
-                                  <thead>
-                                    <tr className="bg-amber-100/80 border-b border-amber-200">
-                                      {studentTable.headers.map((h, hi) => (
-                                        <th key={hi} className="px-2.5 py-1.5 border-r border-amber-200 font-extrabold text-amber-950">{h}</th>
-                                      ))}
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {(studentTable.rows || []).map((r, ri) => (
-                                      <tr key={ri} className="hover:bg-amber-50/30">
-                                        {r.map((c, ci) => (
-                                          <td key={ci} className="px-2.5 py-1.5 border-r border-slate-100 text-slate-800 font-medium">{c || '-'}</td>
-                                        ))}
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                          ) : (!studentTable && typeof rawAnsText === 'string' && rawAnsText.includes('|')) ? (
-                            <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-xl space-y-2">
-                              <QuestionTableViewer rawText={rawAnsText} title="Candidate Attached Schedule / Table" />
-                            </div>
-                          ) : null}
-
-                          {/* Grade Input & Examiner Feedback */}
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-                            <div>
-                              <label className="block text-[11px] font-extrabold text-slate-700 uppercase mb-1">
-                                Points Awarded (0 - {maxPts})
-                              </label>
-                              <div className="relative">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  max={maxPts}
-                                  step="0.5"
-                                  value={gradeItem.points_awarded ?? 0}
-                                  onChange={(e) => {
-                                    const val = parseFloat(e.target.value) || 0;
-                                    const clamped = Math.min(Math.max(0, val), maxPts);
-                                    setGradingForm(prev => ({
-                                      ...prev,
-                                      grades: {
-                                        ...prev.grades,
-                                        [String(q.id)]: {
-                                          ...(prev.grades[String(q.id)] || {}),
-                                          points_awarded: clamped,
-                                          max_points: maxPts
-                                        }
-                                      }
-                                    }));
-                                  }}
-                                  className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-black text-sm rounded-xl px-3 py-2 focus:ring-2 focus:ring-brand-light"
-                                />
-                                <span className="absolute right-3 top-2.5 text-xs font-bold text-slate-400">/ {maxPts}</span>
-                              </div>
-                            </div>
-                            <div className="sm:col-span-2">
-                              <label className="block text-[11px] font-extrabold text-slate-700 uppercase mb-1">
-                                Examiner Remark / Specific Feedback
-                              </label>
-                              <input
-                                type="text"
-                                placeholder="e.g. Excellent explanation of system constraints, partial credit on schema..."
-                                value={gradeItem.comment || ''}
-                                onChange={(e) => {
-                                  const comm = e.target.value;
-                                  setGradingForm(prev => ({
-                                    ...prev,
-                                    grades: {
-                                      ...prev.grades,
-                                      [String(q.id)]: {
-                                        ...(prev.grades[String(q.id)] || {}),
-                                        comment: comm,
-                                        max_points: maxPts
-                                      }
-                                    }
-                                  }));
-                                }}
-                                className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs rounded-xl px-3 py-2.5 focus:ring-2 focus:ring-brand-light"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    {/* Overall Lecturer Comments */}
-                    <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-2">
-                      <label className="block text-xs font-extrabold text-slate-800 uppercase tracking-wide">
-                        Overall Examiner Remarks / Commendations
-                      </label>
-                      <textarea
-                        rows={3}
-                        placeholder="Provide overall feedback, strengths, and areas for academic improvement..."
-                        value={gradingForm.feedback || ''}
-                        onChange={(e) => setGradingForm(prev => ({ ...prev, feedback: e.target.value }))}
-                        className="w-full bg-slate-50 border border-slate-200 text-slate-900 font-medium text-xs rounded-xl p-3 focus:ring-2 focus:ring-brand-light"
-                      />
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-slate-100 flex items-center justify-between bg-white">
-              <span className="text-xs text-slate-500 font-semibold">
-                Grades are instantly updated and recalculated without full-page reload.
-              </span>
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setGradingAttempt(null)}
-                  disabled={submitting}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSubmitStructuredGrades}
-                  disabled={submitting || gradingLoading}
-                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-2"
-                >
-                  {submitting ? (
-                    <>
-                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                      <span>Saving Grades...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>💾</span>
-                      <span>Save & Finalize Grades</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-          </div>
-        </div>
+        <AssessmentGradingModal
+          attempt={gradingAttempt}
+          type="exam"
+          onClose={() => setGradingAttempt(null)}
+          onSaved={(updatedAttempt) => {
+            setSuccessMsg(
+              `Final grade saved for ${updatedAttempt?.student_name || gradingAttempt.student_name || gradingAttempt.student_username}: ${updatedAttempt?.earned_points ?? ''}${updatedAttempt?.total_points ? `/${updatedAttempt.total_points} pts — ` : ''}${updatedAttempt?.score}% (${updatedAttempt?.passed ? 'PASSED' : 'FAILED'})`
+            );
+            setAllAttempts((prev) =>
+              prev.map((a) => (a.id === updatedAttempt?.id ? { ...a, ...updatedAttempt } : a))
+            );
+            setGradingAttempt(null);
+            loadExamData();
+          }}
+          onInspectSnapshots={(candidate) => handleOpenCandidateSnapshots(candidate)}
+          onLightboxImage={(src) =>
+            setLightboxImage({ src, caption: 'Candidate Submitted Diagram / Graph' })
+          }
+        />
       )}
 
       {/* Proctor Warning / Termination Modal */}

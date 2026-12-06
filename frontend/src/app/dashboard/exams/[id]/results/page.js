@@ -19,6 +19,8 @@ export default function ExamResultsPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [lightboxImage, setLightboxImage] = useState(null);
+  // Two scorecard tabs: Logs first (default), Answers second (flashing cue)
+  const [activeTab, setActiveTab] = useState('logs');
 
   useEffect(() => {
     if (examId) {
@@ -114,8 +116,9 @@ export default function ExamResultsPage() {
     );
   }
 
+  const isUngraded = attempt?.is_graded === false;
   const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
-  const passed = attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passMark);
+  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passMark));
   const studentDisplayName = attempt?.student_name || (user?.id === attempt?.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt?.student_username || 'Student');
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || (user?.id === attempt?.student ? user.reg_number : '') || 'N/A';
   const studentEmail = attempt?.student_email || (user?.id === attempt?.student ? user.email : '') || 'N/A';
@@ -188,30 +191,67 @@ export default function ExamResultsPage() {
           </div>
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Examination Status</span>
-            <span className={`font-extrabold block ${passed ? 'text-emerald-700' : 'text-red-700'}`}>
-              {passed ? `PASSED (≥ ${passMark}%)` : `FAILED (< ${passMark}%)`}
-            </span>
+            {isUngraded ? (
+              <span className="font-extrabold block text-amber-700">⏳ UNGRADED</span>
+            ) : (
+              <span className={`font-extrabold block ${passed ? 'text-emerald-700' : 'text-red-700'}`}>
+                {passed ? `PASSED (≥ ${passMark}%)` : `FAILED (< ${passMark}%)`}
+              </span>
+            )}
           </div>
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Grade Outcome</span>
-            <span className="font-extrabold text-slate-900 block">{attempt.score}% Final</span>
+            <span className="font-extrabold text-slate-900 block">
+              {isUngraded ? 'Pending Final Grading' : `${attempt.score}%${Number(attempt.total_points || 0) > 0 ? ` (${attempt.earned_points}/${attempt.total_points} pts)` : ' Final'}`}
+            </span>
           </div>
         </div>
       </div>
 
       {/* 2. Assessment Score & Timing Banner */}
-      <div className={`rounded-3xl p-8 border shadow-sm text-center relative overflow-hidden ${passed ? 'bg-gradient-to-br from-emerald-900 to-brand-dark text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 to-slate-900 text-white border-red-900/30'}`}>
+      <div className={`rounded-3xl p-8 border shadow-sm text-center relative overflow-hidden ${
+        isUngraded
+          ? 'bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white border-indigo-500/40'
+          : (passed ? 'bg-gradient-to-br from-emerald-900 to-brand-dark text-white border-brand-light/30' : 'bg-gradient-to-br from-red-950 to-slate-900 text-white border-red-900/30')
+      }`}>
 
-        <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-3 ${passed ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-red-500/20 text-red-300 border-red-500/30'}`}>
-          {passed ? '🎉 EXAMINATION PASSED' : '⚠️ EXAMINATION FAILED'}
-        </span>
+        {isUngraded ? (
+          <span className="inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-3 bg-indigo-500/20 text-indigo-200 border-indigo-400/40">
+            ⏳ UNGRADED SUBMISSION
+          </span>
+        ) : (
+          <span className={`inline-block px-3.5 py-1 rounded-full text-xs font-black tracking-wider uppercase border mb-3 ${passed ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' : 'bg-red-500/20 text-red-300 border-red-500/30'}`}>
+            {passed ? '🎉 EXAMINATION PASSED' : '⚠️ EXAMINATION FAILED'}
+          </span>
+        )}
 
         {/* Big Score Display */}
         <div className="my-4">
-          <span className="text-6xl sm:text-7xl font-black tracking-tight">{attempt.score}%</span>
-          <p className="text-xs text-white/70 font-semibold mt-1.5">
-            Pass Mark Target: {passMark}% · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
-          </p>
+          {isUngraded ? (
+            <>
+              <span className="text-4xl sm:text-5xl font-black tracking-tight text-indigo-200">Pending Final Grading</span>
+              {Number(attempt.total_points || 0) > 0 && user?.role !== 'student' && (
+                <p className="text-xs text-amber-200 font-bold mt-2">
+                  Autograded Draft: {attempt.earned_points} / {attempt.total_points} pts ({attempt.score ?? 0}%) — Not Finalized
+                </p>
+              )}
+              <p className="text-xs text-white/70 font-semibold mt-1.5">
+                Official pass/fail outcome will appear after lecturer grading is finalized.
+              </p>
+            </>
+          ) : (
+            <>
+              <span className="text-6xl sm:text-7xl font-black tracking-tight">{attempt.score}%</span>
+              {Number(attempt.total_points || 0) > 0 && (
+                <p className="text-sm text-emerald-200 font-black mt-1.5">
+                  Total Score: {attempt.earned_points} / {attempt.total_points} Points
+                </p>
+              )}
+              <p className="text-xs text-white/70 font-semibold mt-1.5">
+                Pass Mark Target: {passMark}% · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
+              </p>
+            </>
+          )}
         </div>
 
         {/* Timing & Security Audit Grid */}
@@ -274,6 +314,58 @@ export default function ExamResultsPage() {
 
       </div>
 
+      {/* Two-Tab Navigation: Logs FIRST (default), Answers SECOND (flashing cue while on Logs) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-100 border border-slate-200 rounded-2xl p-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('logs')}
+            className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === 'logs'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <span>🛡️</span>
+            <span>Logs</span>
+            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
+              activeTab === 'logs' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+            }`}>
+              {(attempt.security_logs?.length || 0) + (attempt.proctoring_summary?.camera_events?.length || 0)}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('answers')}
+            className={`relative px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${
+              activeTab === 'answers'
+                ? 'bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300'
+                : 'bg-amber-500 hover:bg-amber-600 text-white shadow-md ring-2 ring-amber-300 animate-pulse'
+            }`}
+          >
+            {activeTab !== 'answers' && (
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-90"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
+              </span>
+            )}
+            <span>📝</span>
+            <span>Answers</span>
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-black/20 text-white">
+              {questions.length} Qs
+            </span>
+          </button>
+        </div>
+        {Number(attempt.total_points || 0) > 0 && (
+          <span className="px-3 py-1 rounded-xl bg-white border border-slate-200 text-xs font-black text-slate-800">
+            Total: {attempt.earned_points} / {attempt.total_points} pts
+          </span>
+        )}
+      </div>
+
+      {/* TAB 1: LOGS (DEFAULT FIRST) */}
+      {activeTab === 'logs' && (
+      <div className="space-y-6">
       {/* Camera State & Proctoring Integrity Summary (Attached to Scorecard for Grading Review) */}
       {(() => {
         const pSum = attempt.proctoring_summary || {};
@@ -351,7 +443,48 @@ export default function ExamResultsPage() {
         );
       })()}
 
-      {/* 3. Questionnaire Breakdown & Performance */}
+      {/* Security & Proctoring Audit Logs Table */}
+      <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+          <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+            <span>🛡️</span>
+            <span>Security &amp; Proctoring Audit Logs ({attempt.security_logs?.length || 0})</span>
+          </h3>
+        </div>
+        {attempt.security_logs && attempt.security_logs.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase font-black text-slate-500">
+                  <th className="px-3 py-2">Timestamp (EAT)</th>
+                  <th className="px-3 py-2">Level</th>
+                  <th className="px-3 py-2">Event</th>
+                  <th className="px-3 py-2">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {attempt.security_logs.map((log, i) => (
+                  <tr key={log.id || i}>
+                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">{formatUgandanTime(log.timestamp)}</td>
+                    <td className="px-3 py-2 font-black text-[10px]">{log.level}</td>
+                    <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">{log.action}</td>
+                    <td className="px-3 py-2 text-slate-600">{log.details}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl text-xs font-semibold text-emerald-900">
+            ✓ Clean proctoring session — no security warnings were logged during this examination.
+          </div>
+        )}
+      </div>
+      </div>
+      )}
+
+      {/* TAB 2: ANSWERS */}
+      {activeTab === 'answers' && (
       <div className="bg-white rounded-3xl p-6 md:p-8 shadow-sm border border-slate-100 space-y-6">
         <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider border-b border-slate-100 pb-3 flex items-center justify-between">
           <span>Questionnaire Breakdown &amp; Performance</span>
@@ -627,6 +760,7 @@ export default function ExamResultsPage() {
           })}
         </div>
       </div>
+      )}
 
       <div className="text-center pt-2">
         <button

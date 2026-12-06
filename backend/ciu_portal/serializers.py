@@ -860,6 +860,96 @@ def _build_attempt_proctoring_summary(obj, assessment_type='exam'):
     }
 
 
+def _compute_attempt_points_breakdown(obj, assessment_type='exam'):
+    """
+    Computes exact earned/total points across MCQ/objective and written/structured questions
+    for both ExamAttempt and TestAttempt, seamlessly supporting existing and newly graded records.
+    """
+    parent = getattr(obj, 'exam', None) if assessment_type == 'exam' else getattr(obj, 'test', None)
+    if not parent:
+        return {
+            'earned_points': 0.0,
+            'total_points': 0.0,
+            'mcq_earned_points': 0.0,
+            'mcq_total_points': 0.0,
+            'structured_earned_points': 0.0,
+            'structured_total_points': 0.0,
+            'computed_score_percentage': float(getattr(obj, 'score', 0.0) or 0.0),
+        }
+
+    questions = list(parent.questions.all())
+    answers = obj.answers or {}
+    structured_grades = getattr(obj, 'structured_grades', None) or {}
+
+    total_pts = 0.0
+    earned_pts = 0.0
+    mcq_total = 0.0
+    mcq_earned = 0.0
+    structured_total = 0.0
+    structured_earned = 0.0
+
+    for q in questions:
+        q_pts = float(getattr(q, 'points', 1.0) or 1.0)
+        total_pts += q_pts
+        q_key = str(q.id)
+        q_grade_info = structured_grades.get(q_key)
+        if q_grade_info is None and q.id in structured_grades:
+            q_grade_info = structured_grades.get(q.id)
+
+        raw_ans = answers.get(q_key)
+        if raw_ans is None and q.id in answers:
+            raw_ans = answers.get(q.id)
+        ans_text = (raw_ans.get('text', '') if isinstance(raw_ans, dict) else ('' if raw_ans is None else str(raw_ans))).strip()
+
+        q_type = (getattr(q, 'question_type', 'mcq') or 'mcq').lower()
+        is_objective = (q_type == 'mcq') if assessment_type == 'exam' else (q_type in ['mcq', 'tf'])
+
+        has_manual_override = (
+            (isinstance(q_grade_info, dict) and q_grade_info.get('points_awarded') not in [None, ''])
+            or isinstance(q_grade_info, (int, float))
+        )
+
+        if is_objective:
+            mcq_total += q_pts
+            if has_manual_override:
+                raw_aw = q_grade_info.get('points_awarded', 0) if isinstance(q_grade_info, dict) else q_grade_info
+                try:
+                    pts_val = min(max(0.0, float(raw_aw or 0.0)), q_pts)
+                except (ValueError, TypeError):
+                    pts_val = 0.0
+            else:
+                expected = getattr(q, 'correct_option', None) if assessment_type == 'exam' else getattr(q, 'correct_answer', None)
+                pts_val = q_pts if (raw_ans is not None and expected and ans_text.upper() == str(expected).strip().upper()) else 0.0
+            mcq_earned += pts_val
+            earned_pts += pts_val
+        else:
+            structured_total += q_pts
+            if has_manual_override:
+                raw_aw = q_grade_info.get('points_awarded', 0) if isinstance(q_grade_info, dict) else q_grade_info
+                try:
+                    pts_val = min(max(0.0, float(raw_aw or 0.0)), q_pts)
+                except (ValueError, TypeError):
+                    pts_val = 0.0
+            elif assessment_type == 'test' and q_type == 'short':
+                expected = getattr(q, 'correct_answer', None)
+                pts_val = q_pts if (raw_ans is not None and expected and ans_text.lower() == str(expected).strip().lower()) else 0.0
+            else:
+                pts_val = 0.0
+            structured_earned += pts_val
+            earned_pts += pts_val
+
+    computed_pct = round((earned_pts / total_pts * 100.0), 2) if total_pts > 0 else 0.0
+    return {
+        'earned_points': round(earned_pts, 2),
+        'total_points': round(total_pts, 2),
+        'mcq_earned_points': round(mcq_earned, 2),
+        'mcq_total_points': round(mcq_total, 2),
+        'structured_earned_points': round(structured_earned, 2),
+        'structured_total_points': round(structured_total, 2),
+        'computed_score_percentage': computed_pct,
+    }
+
+
 class ExamAttemptSerializer(serializers.ModelSerializer):
     student_name = serializers.SerializerMethodField()
     student_username = serializers.CharField(source='student.username', read_only=True)
@@ -901,6 +991,9 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
     proctoring_summary = serializers.SerializerMethodField()
+    points_breakdown = serializers.SerializerMethodField()
+    earned_points = serializers.SerializerMethodField()
+    total_points = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamAttempt
@@ -924,6 +1017,21 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
 
     def get_proctoring_summary(self, obj):
         return _build_attempt_proctoring_summary(obj, assessment_type='exam')
+
+    def _get_exam_points(self, obj):
+        cache_attr = '_cached_points_breakdown_exam'
+        if not hasattr(obj, cache_attr):
+            setattr(obj, cache_attr, _compute_attempt_points_breakdown(obj, assessment_type='exam'))
+        return getattr(obj, cache_attr)
+
+    def get_points_breakdown(self, obj):
+        return self._get_exam_points(obj)
+
+    def get_earned_points(self, obj):
+        return self._get_exam_points(obj)['earned_points']
+
+    def get_total_points(self, obj):
+        return self._get_exam_points(obj)['total_points']
 
     def get_pass_percentage(self, obj):
         if not obj.exam:
@@ -1030,6 +1138,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
                 else:
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
+        pass_mark = float(getattr(instance.exam, 'pass_mark', 50.0) or 50.0) if instance.exam else 50.0
         # Exams appear ungraded on submission until reviewed and graded by lecturers / authorized staff!
         if not instance.is_graded:
             data['is_graded'] = False
@@ -1037,16 +1146,23 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
             data['passed'] = None
             if request and request.user and request.user.role == 'student':
                 data['score'] = None
+                data['earned_points'] = None
+                data['points_breakdown'] = None
         else:
             data['is_graded'] = True
             data['grading_status'] = 'Graded'
-            data['passed'] = bool(instance.passed if instance.passed is not None else (instance.score >= 50.0))
+            data['passed'] = bool(instance.passed if instance.passed is not None else ((instance.score or 0) >= pass_mark))
 
-        # Mask score for student users if results are NOT released by the Academic Registrar yet (for completed attempts)!
+        # Mask score for student users if results are NOT released by the Academic Registrar / Lecturer yet (for completed attempts)!
         if request and request.user and request.user.role == 'student':
             if instance.completed_at and not instance.exam.is_results_released:
                 data['score'] = None
+                data['passed'] = None
                 data['answers'] = {}
+                data['structured_grades'] = {}
+                data['earned_points'] = None
+                data['total_points'] = None
+                data['points_breakdown'] = None
                 data['results_released'] = False
             else:
                 data['results_released'] = True
@@ -1236,6 +1352,9 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     completed_at_eat = serializers.SerializerMethodField()
     security_logs = serializers.SerializerMethodField()
     proctoring_summary = serializers.SerializerMethodField()
+    points_breakdown = serializers.SerializerMethodField()
+    earned_points = serializers.SerializerMethodField()
+    total_points = serializers.SerializerMethodField()
 
     class Meta:
         model = TestAttempt
@@ -1259,6 +1378,21 @@ class TestAttemptSerializer(serializers.ModelSerializer):
 
     def get_proctoring_summary(self, obj):
         return _build_attempt_proctoring_summary(obj, assessment_type='test')
+
+    def _get_test_points(self, obj):
+        cache_attr = '_cached_points_breakdown_test'
+        if not hasattr(obj, cache_attr):
+            setattr(obj, cache_attr, _compute_attempt_points_breakdown(obj, assessment_type='test'))
+        return getattr(obj, cache_attr)
+
+    def get_points_breakdown(self, obj):
+        return self._get_test_points(obj)
+
+    def get_earned_points(self, obj):
+        return self._get_test_points(obj)['earned_points']
+
+    def get_total_points(self, obj):
+        return self._get_test_points(obj)['total_points']
 
     def get_pass_percentage(self, obj):
         if not obj.test:
@@ -1365,12 +1499,30 @@ class TestAttemptSerializer(serializers.ModelSerializer):
                 else:
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
+        pass_mark = float(getattr(instance.test, 'pass_mark', getattr(instance.test, 'pass_percentage', 50.0)) or 50.0) if instance.test else 50.0
+        if not instance.is_graded:
+            data['is_graded'] = False
+            data['grading_status'] = 'Ungraded'
+            data['passed'] = None
+            if request and request.user and request.user.role == 'student':
+                data['score'] = None
+                data['earned_points'] = None
+                data['points_breakdown'] = None
+        else:
+            data['is_graded'] = True
+            data['grading_status'] = 'Graded'
+            data['passed'] = bool(instance.passed if instance.passed is not None else ((instance.score or 0) >= pass_mark))
+
         if request and request.user and request.user.role == 'student':
             if instance.completed_at and not instance.test.is_results_released:
                 data['score'] = None
                 data['answers'] = {}
+                data['structured_grades'] = {}
                 data['feedback'] = None
                 data['passed'] = None
+                data['earned_points'] = None
+                data['total_points'] = None
+                data['points_breakdown'] = None
                 data['results_released'] = False
             else:
                 data['results_released'] = True

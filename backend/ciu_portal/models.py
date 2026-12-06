@@ -435,6 +435,8 @@ class TestAttempt(models.Model):
     started_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     answers = models.JSONField(default=dict, blank=True)
+    structured_grades = models.JSONField(default=dict, blank=True, help_text="Format: {'question_id': {'points_awarded': float, 'max_points': float, 'comment': str}}")
+    is_graded = models.BooleanField(default=True, help_text="Whether grading/review has been finalized by lecturer/authorised user")
     score = models.FloatField(default=0.0)
     passed = models.BooleanField(default=False)
     tab_switches_count = models.IntegerField(default=0)
