@@ -4758,26 +4758,64 @@ class ExamViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         user = self.request.user
-        if user.role in ['faculty_admin', 'dean', 'registrar', 'dvc', 'vc']:
-            raise serializers.ValidationError({"detail": "Permission Denied: Faculty Secretaries, Deans, Academic Registrars, DVC, and VC are restricted from editing exams."})
+        instance = serializer.instance
+        scoring_fields = {'max_score', 'exam_weight_percentage', 'coursework_weight_percentage', 'pass_mark', 'pass_percentage'}
+        incoming_keys = set(k for k in (self.request.data.keys() if hasattr(self.request.data, 'keys') else []))
+        is_scoring_only = bool(incoming_keys) and incoming_keys.issubset(scoring_fields)
+
+        if user.role in ['registrar', 'dvc', 'vc']:
+            raise serializers.ValidationError({"detail": "Permission Denied: Academic Registrars, DVC, and VC are restricted from editing exams."})
+        if user.role in ['faculty_admin', 'dean'] and not is_scoring_only:
+            raise serializers.ValidationError({"detail": "Permission Denied: Faculty Admins and Deans can only update exam scoring settings (max score, weights, pass mark) directly."})
         if user.role == 'lecturer':
-            if serializer.instance.lecturer != user:
-                raise serializers.ValidationError({"detail": "Permission Denied: You can only update your own created exams."})
-            if serializer.instance.is_approved_by_dean:
-                raise serializers.ValidationError({"detail": "Permission Denied: Approved exams cannot be modified by the lecturer."})
-        
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner_or_assigned = (
+                instance.lecturer == user or
+                instance.course_id in assigned_cids or
+                (instance.course_unit and instance.course_unit.lecturers.filter(id=user.id).exists())
+            )
+            if not is_owner_or_assigned:
+                raise serializers.ValidationError({"detail": "Permission Denied: You can only update your own created or assigned exams."})
+            if instance.is_approved_by_dean and not is_scoring_only:
+                raise serializers.ValidationError({"detail": "Permission Denied: Approved exams cannot have questions or schedules modified by the lecturer. You can still update scoring settings (Max Score, Weights, Pass Mark)."})
+
+        # Only enforce future-date checks if the date/time is actually being CHANGED!
+        # This allows editing details or scoring settings on past/ended exams without altering date or time.
         scheduled_start = serializer.validated_data.get('scheduled_start')
         due_date = serializer.validated_data.get('due_date')
         now = timezone.now()
         min_allowed = now - timezone.timedelta(minutes=5)
-        if 'scheduled_start' in serializer.validated_data and scheduled_start and scheduled_start < min_allowed:
+
+        start_changed = (
+            'scheduled_start' in serializer.validated_data and
+            scheduled_start is not None and
+            (instance.scheduled_start is None or abs((scheduled_start - instance.scheduled_start).total_seconds()) > 60)
+        )
+        due_changed = (
+            'due_date' in serializer.validated_data and
+            due_date is not None and
+            (instance.due_date is None or abs((due_date - instance.due_date).total_seconds()) > 60)
+        )
+
+        if start_changed and scheduled_start < min_allowed:
             raise serializers.ValidationError({"scheduled_start": "Exam start date and time cannot be set to a past time."})
-        if 'due_date' in serializer.validated_data and due_date and due_date < min_allowed:
+        if due_changed and due_date < min_allowed:
             raise serializers.ValidationError({"due_date": "Exam stop date and time cannot be set to a past time."})
-        if scheduled_start and due_date and due_date <= scheduled_start:
-            raise serializers.ValidationError({"due_date": "Exam stop time must be strictly after the start time."})
+        if (start_changed or due_changed):
+            eff_start = scheduled_start if 'scheduled_start' in serializer.validated_data else instance.scheduled_start
+            eff_due = due_date if 'due_date' in serializer.validated_data else instance.due_date
+            if eff_start and eff_due and eff_due <= eff_start:
+                raise serializers.ValidationError({"due_date": "Exam stop time must be strictly after the start time."})
+
+        old_max = instance.max_score
+        old_weight = instance.exam_weight_percentage
+        old_pass = instance.pass_mark
 
         exam = serializer.save()
+
+        if exam.max_score != old_max or exam.exam_weight_percentage != old_weight or exam.pass_mark != old_pass:
+            _recalculate_exam_attempts_for_scoring(exam)
+
         log_system_event(user, f"Exam Updated: {exam.title} ({exam.course.code})", level="INFO")
 
     def perform_destroy(self, instance):
@@ -5185,11 +5223,19 @@ class ExamViewSet(viewsets.ModelViewSet):
         exam = self.get_object()
         user = request.user
         if user.role == 'lecturer':
-            is_owner = (exam.lecturer == user) or (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner = (
+                exam.lecturer == user or
+                exam.course_id in assigned_cids or
+                (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+            )
             if not is_owner:
                 return Response({'detail': 'Permission Denied: You can only configure your own timetabled exams.'}, status=status.HTTP_403_FORBIDDEN)
-            if exam.is_approved_by_dean:
-                return Response({'detail': 'Permission Denied: Approved exams cannot be modified unless approval is revoked.'}, status=status.HTTP_403_FORBIDDEN)
+            scoring_only_keys = {'max_score', 'exam_weight_percentage', 'coursework_weight_percentage', 'pass_mark', 'pass_percentage'}
+            req_keys = set(request.data.keys())
+            is_scoring_only = bool(req_keys) and req_keys.issubset(scoring_only_keys)
+            if exam.is_approved_by_dean and not is_scoring_only:
+                return Response({'detail': 'Permission Denied: Approved exams cannot be modified unless approval is revoked. You can still update scoring settings (Max Score, Weights, Pass Mark).'}, status=status.HTTP_403_FORBIDDEN)
 
         update_fields = []
         if 'instructions' in request.data:
@@ -5247,7 +5293,109 @@ class ExamViewSet(viewsets.ModelViewSet):
                 return Response({'detail': 'Exam contribution weight must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
         if update_fields:
             exam.save(update_fields=list(dict.fromkeys(update_fields)))
+            if any(f in update_fields for f in ['max_score', 'exam_weight_percentage', 'coursework_weight_percentage', 'pass_mark']):
+                _recalculate_exam_attempts_for_scoring(exam)
         return Response(ExamSerializer(exam, context={'request': request}).data)
+
+    @action(
+        detail=True,
+        methods=['post', 'patch'],
+        url_path='update_scoring_settings',
+        permission_classes=[permissions.IsAuthenticated, IsLecturer | IsAdmin | IsPlatformCoordinator | IsDean | IsFacultyAdmin]
+    )
+    def update_scoring_settings(self, request, pk=None):
+        """
+        Safely updates an exam's maximum score (e.g. 50, 60, 100), exam/coursework contribution
+        weights (e.g. 60% / 40%), and pass mark WITHOUT changing date, time, questions, or Dean
+        approval status — works seamlessly on approved, past, and ended exams and recalculates
+        all existing submissions with zero data loss.
+        """
+        exam = self.get_object()
+        user = request.user
+        if user.role == 'lecturer':
+            assigned_cids = user.assigned_courses.values_list('id', flat=True)
+            is_owner_or_assigned = (
+                exam.lecturer == user or
+                exam.course_id in assigned_cids or
+                (exam.course_unit and exam.course_unit.lecturers.filter(id=user.id).exists())
+            )
+            if not is_owner_or_assigned:
+                return Response(
+                    {'detail': 'Permission Denied: You can only manage scoring settings for your own or assigned exams.'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+        elif user.role in ['dean', 'faculty_admin']:
+            assigned_facs = get_user_assigned_faculties(user)
+            exam_fac_id = exam.course.faculty_id if exam.course else (exam.course_unit.course.faculty_id if exam.course_unit and exam.course_unit.course else None)
+            if assigned_facs.exists() and exam_fac_id and not assigned_facs.filter(id=exam_fac_id).exists():
+                return Response(
+                    {'detail': 'Permission Denied: This exam does not belong to your assigned faculty.'},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
+        update_fields = []
+        if 'max_score' in request.data:
+            raw_ms = request.data.get('max_score')
+            if raw_ms in (None, '', 'null', 'None'):
+                exam.max_score = None
+                update_fields.append('max_score')
+            else:
+                try:
+                    ms_val = float(raw_ms)
+                    if ms_val <= 0.0:
+                        return Response({'detail': 'Maximum exam score must be greater than 0.'}, status=status.HTTP_400_BAD_REQUEST)
+                    exam.max_score = round(ms_val, 2)
+                    update_fields.append('max_score')
+                except (ValueError, TypeError):
+                    return Response({'detail': 'Maximum exam score must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'exam_weight_percentage' in request.data or 'coursework_weight_percentage' in request.data:
+            raw_ew = request.data.get('exam_weight_percentage')
+            raw_cw = request.data.get('coursework_weight_percentage')
+            try:
+                if raw_ew not in (None, ''):
+                    ew_val = float(raw_ew)
+                elif raw_cw not in (None, ''):
+                    ew_val = 100.0 - float(raw_cw)
+                else:
+                    ew_val = 100.0
+                if not (0.0 <= ew_val <= 100.0):
+                    return Response({'detail': 'Exam contribution weight must be between 0 and 100%.'}, status=status.HTTP_400_BAD_REQUEST)
+                exam.exam_weight_percentage = round(ew_val, 2)
+                exam.coursework_weight_percentage = round(100.0 - exam.exam_weight_percentage, 2)
+                update_fields.extend(['exam_weight_percentage', 'coursework_weight_percentage'])
+            except (ValueError, TypeError):
+                return Response({'detail': 'Exam contribution weight must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'pass_mark' in request.data or 'pass_percentage' in request.data:
+            raw_pm = request.data.get('pass_mark') if 'pass_mark' in request.data else request.data.get('pass_percentage')
+            try:
+                pm_val = float(raw_pm)
+                if not (0.0 <= pm_val <= 100.0):
+                    return Response({'detail': 'Pass mark must be between 0 and 100.'}, status=status.HTTP_400_BAD_REQUEST)
+                exam.pass_mark = round(pm_val, 2)
+                update_fields.append('pass_mark')
+            except (ValueError, TypeError):
+                return Response({'detail': 'Pass mark must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        recalculated_count = 0
+        if update_fields:
+            exam.save(update_fields=list(dict.fromkeys(update_fields)))
+            recalculated_count = _recalculate_exam_attempts_for_scoring(exam)
+            log_system_event(
+                user,
+                "EXAM_SCORING_SETTINGS_UPDATED",
+                level="AUDIT",
+                details=(
+                    f"Updated scoring settings for exam '{exam.title}' ({exam.course.code}) without altering schedule/date: "
+                    f"Max Score={exam.max_score}, Exam Weight={exam.exam_weight_percentage}% (Coursework={exam.coursework_weight_percentage}%), "
+                    f"Pass Mark={exam.pass_mark}. Recalculated {recalculated_count} existing attempt(s)."
+                )
+            )
+
+        data = ExamSerializer(exam, context={'request': request}).data
+        data['recalculated_attempts_count'] = recalculated_count
+        return Response(data)
 
     def _extract_uploaded_image_map(self, request):
         import base64
@@ -6039,6 +6187,30 @@ class ExamViewSet(viewsets.ModelViewSet):
         log_system_event(user, "BULK_EXAM_PUBLISH_SUCCESS", level="AUDIT", details=f"Bulk {status_label} {count} exam(s)."[:150])
         return Response({'detail': f'Successfully {status_label} {count} examination(s).', 'count': count, 'is_published': is_published})
 
+def _recalculate_exam_attempts_for_scoring(exam):
+    """
+    Safely recalculates score and pass/fail status across all existing completed attempts
+    for an exam after its max_score, exam_weight_percentage, or pass_mark is updated.
+    Never modifies student answers, structured_grades, or include_in_total selections.
+    """
+    from .serializers import _compute_attempt_points_breakdown
+
+    pass_mark = float(exam.pass_mark) if exam.pass_mark is not None else 0.0
+    updated_count = 0
+    for att in ExamAttempt.objects.filter(exam=exam, completed_at__isnull=False):
+        if hasattr(att, '_cached_points_breakdown_exam'):
+            delattr(att, '_cached_points_breakdown_exam')
+        breakdown = _compute_attempt_points_breakdown(att, assessment_type='exam')
+        new_score = breakdown['final_score']
+        new_passed = bool(new_score >= pass_mark) if att.is_graded else False
+        if att.score != new_score or att.passed != new_passed:
+            att.score = new_score
+            att.passed = new_passed
+            att.save(update_fields=['score', 'passed'])
+            updated_count += 1
+    return updated_count
+
+
 def _build_exam_results_export_rows(attempts):
     """
     Build standardized, zero-hardcoded export rows for Exam Results (CSV & Excel),
@@ -6767,6 +6939,35 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         grades_data = request.data.get('grades', {})
         feedback = request.data.get('feedback', None)
+
+        # Allow lecturer / authorized staff to optionally adjust exam max_score / weight / pass_mark
+        # right during grading or grading review (including for past/ended exams without altering dates!)
+        exam_obj = getattr(attempt, 'exam', None)
+        exam_scoring_fields = []
+        if exam_obj and 'exam_max_score' in request.data:
+            raw_ms = request.data.get('exam_max_score')
+            if raw_ms in (None, '', 'null', 'None'):
+                exam_obj.max_score = None
+                exam_scoring_fields.append('max_score')
+            else:
+                try:
+                    ms_val = float(raw_ms)
+                    if ms_val > 0:
+                        exam_obj.max_score = round(ms_val, 2)
+                        exam_scoring_fields.append('max_score')
+                except (ValueError, TypeError):
+                    pass
+        if exam_obj and 'exam_weight_percentage' in request.data and request.data.get('exam_weight_percentage') not in (None, ''):
+            try:
+                ew_val = min(max(0.0, float(request.data.get('exam_weight_percentage'))), 100.0)
+                exam_obj.exam_weight_percentage = round(ew_val, 2)
+                exam_obj.coursework_weight_percentage = round(100.0 - exam_obj.exam_weight_percentage, 2)
+                exam_scoring_fields.extend(['exam_weight_percentage', 'coursework_weight_percentage'])
+            except (ValueError, TypeError):
+                pass
+        if exam_scoring_fields:
+            exam_obj.save(update_fields=list(dict.fromkeys(exam_scoring_fields)))
+            _recalculate_exam_attempts_for_scoring(exam_obj)
 
         current_grades = dict(attempt.structured_grades or {})
         if isinstance(grades_data, dict):
@@ -8286,6 +8487,35 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         grades_data = request.data.get('grades', {})
         feedback = request.data.get('feedback', None)
+
+        # Allow lecturer / authorized staff to optionally adjust exam max_score / weight / pass_mark
+        # right during grading or grading review (including for past/ended exams without altering dates!)
+        exam_obj = getattr(attempt, 'exam', None)
+        exam_scoring_fields = []
+        if exam_obj and 'exam_max_score' in request.data:
+            raw_ms = request.data.get('exam_max_score')
+            if raw_ms in (None, '', 'null', 'None'):
+                exam_obj.max_score = None
+                exam_scoring_fields.append('max_score')
+            else:
+                try:
+                    ms_val = float(raw_ms)
+                    if ms_val > 0:
+                        exam_obj.max_score = round(ms_val, 2)
+                        exam_scoring_fields.append('max_score')
+                except (ValueError, TypeError):
+                    pass
+        if exam_obj and 'exam_weight_percentage' in request.data and request.data.get('exam_weight_percentage') not in (None, ''):
+            try:
+                ew_val = min(max(0.0, float(request.data.get('exam_weight_percentage'))), 100.0)
+                exam_obj.exam_weight_percentage = round(ew_val, 2)
+                exam_obj.coursework_weight_percentage = round(100.0 - exam_obj.exam_weight_percentage, 2)
+                exam_scoring_fields.extend(['exam_weight_percentage', 'coursework_weight_percentage'])
+            except (ValueError, TypeError):
+                pass
+        if exam_scoring_fields:
+            exam_obj.save(update_fields=list(dict.fromkeys(exam_scoring_fields)))
+            _recalculate_exam_attempts_for_scoring(exam_obj)
 
         current_grades = dict(attempt.structured_grades or {})
         if isinstance(grades_data, dict):

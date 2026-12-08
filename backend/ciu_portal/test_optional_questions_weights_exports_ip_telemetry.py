@@ -1,4 +1,5 @@
 import io
+from datetime import timedelta
 import openpyxl
 from django.test import TestCase
 from django.utils import timezone
@@ -256,3 +257,140 @@ class OptionalQuestionsWeightsExportsIpTelemetryTests(TestCase):
 
         att.refresh_from_db()
         self.assertTrue(any(ev.get("ip_address") == "41.210.145.88" for ev in att.camera_events))
+
+    def test_03_lecturer_can_update_max_score_on_approved_ended_exam_without_changing_dates_and_regrade_past_submissions(self):
+        """
+        Verifies:
+        1) Lecturer can update max_score, exam_weight_percentage, and pass_mark on an ALREADY
+           Dean-approved AND ENDED (past scheduled_start and due_date) exam WITHOUT altering
+           scheduled_start, due_date, questions, or approval status — via BOTH:
+           - POST /api/exams/{id}/update_scoring_settings/
+           - PATCH /api/exams/{id}/ (scoring-only fields)
+           - Inline exam_max_score / exam_weight_percentage during grade_structured review
+        2) Existing past submissions are automatically recalculated with zero data loss
+           (answers, structured_grades, feedback preserved).
+        3) During grading review of a legacy past submission where the student attempted all
+           optional Section B questions (initially scoring >100% against max_score=60),
+           lecturer can exclude extra optional questions so score drops cleanly to 48/60 = 80.0%.
+        """
+        past_start = timezone.now() - timedelta(days=5)
+        past_due = past_start + timedelta(hours=2)
+
+        exam = Exam.objects.create(
+            title="Past Ended Corporate Finance Exam",
+            course=self.course,
+            lecturer=self.lecturer,
+            duration_minutes=120,
+            scheduled_start=past_start,
+            due_date=past_due,
+            pass_mark=50.0,
+            max_score=None,  # Lecturer forgot to set max_score before exam ended!
+            exam_weight_percentage=100.0,
+            is_published=True,
+            is_active=True,
+            is_approved_by_dean=True,
+        )
+
+        q_mcq = Question.objects.create(
+            exam=exam, section="A", question_type="mcq", question_text="NPV rule?",
+            option_a="Accept if NPV > 0", option_b="Reject if NPV > 0", correct_option="A", points=20.0
+        )
+        q_b1 = Question.objects.create(exam=exam, section="B", question_type="structured", question_text="Optional B1", points=20.0)
+        q_b2 = Question.objects.create(exam=exam, section="B", question_type="structured", question_text="Optional B2", points=20.0)
+        q_b3 = Question.objects.create(exam=exam, section="B", question_type="structured", question_text="Optional B3", points=20.0)
+        q_b4 = Question.objects.create(exam=exam, section="B", question_type="structured", question_text="Optional B4", points=20.0)
+
+        # Create a legacy already-graded past submission where student answered all 4 optional B questions
+        # and lecturer had graded all 4 without `include_in_total` flags (total points = 20+15+13+18+16 = 82)
+        original_answers = {
+            str(q_mcq.id): "A",
+            str(q_b1.id): {"text": "Legacy B1 answer"},
+            str(q_b2.id): {"text": "Legacy B2 answer"},
+            str(q_b3.id): {"text": "Legacy B3 extra answer"},
+            str(q_b4.id): {"text": "Legacy B4 extra answer"},
+        }
+        past_attempt = ExamAttempt.objects.create(
+            exam=exam,
+            student=self.student,
+            is_graded=True,
+            completed_at=past_start + timedelta(hours=1, minutes=45),
+            answers=original_answers,
+            structured_grades={
+                str(q_mcq.id): {"points_awarded": 20.0, "max_points": 20.0, "is_auto": True},
+                str(q_b1.id): {"points_awarded": 15.0, "max_points": 20.0, "comment": "Good B1"},
+                str(q_b2.id): {"points_awarded": 13.0, "max_points": 20.0},
+                str(q_b3.id): {"points_awarded": 18.0, "max_points": 20.0},
+                str(q_b4.id): {"points_awarded": 16.0, "max_points": 20.0},
+            },
+            score=82.0,
+            passed=True,
+        )
+
+        self.client.force_authenticate(user=self.lecturer)
+
+        # 1) Dedicated endpoint: Lecturer updates max_score=60, exam_weight=60% on approved + ended exam
+        upd_res = self.client.post(f"/api/exams/{exam.id}/update_scoring_settings/", {
+            "max_score": 60.0,
+            "exam_weight_percentage": 60.0,
+            "pass_mark": 50.0,
+        }, format="json")
+        self.assertEqual(upd_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(upd_res.data["recalculated_attempts_count"], 1)
+
+        exam.refresh_from_db()
+        self.assertEqual(exam.max_score, 60.0)
+        self.assertEqual(exam.exam_weight_percentage, 60.0)
+        self.assertEqual(exam.coursework_weight_percentage, 40.0)
+        # Verify dates & Dean approval remain 100% untouched!
+        self.assertEqual(exam.scheduled_start, past_start)
+        self.assertEqual(exam.due_date, past_due)
+        self.assertTrue(exam.is_approved_by_dean)
+
+        # Verify past attempt was automatically recalculated with ZERO data loss
+        past_attempt.refresh_from_db()
+        self.assertEqual(past_attempt.answers, original_answers)
+        self.assertEqual(past_attempt.structured_grades[str(q_b1.id)]["comment"], "Good B1")
+        # Before excluding extra optional questions: 82 / 60 = 136.67%
+        self.assertEqual(past_attempt.score, 136.67)
+
+        # 2) Standard PATCH on approved + ended exam with scoring-only fields also succeeds without date errors
+        patch_res = self.client.patch(f"/api/exams/{exam.id}/", {
+            "max_score": 50.0,
+        }, format="json")
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        exam.refresh_from_db()
+        self.assertEqual(exam.max_score, 50.0)
+        self.assertEqual(exam.scheduled_start, past_start)
+        self.assertEqual(exam.due_date, past_due)
+
+        # 3) Grading review on past submission: lecturer restores max_score=60 inline AND excludes B3 & B4
+        review_res = self.client.post(f"/api/attempts/{past_attempt.id}/grade_structured/", {
+            "exam_max_score": 60.0,
+            "exam_weight_percentage": 60.0,
+            "grades": {
+                str(q_mcq.id): {"points_awarded": 20.0, "max_points": 20.0, "include_in_total": True},
+                str(q_b1.id): {"points_awarded": 15.0, "max_points": 20.0, "include_in_total": True},
+                str(q_b2.id): {"points_awarded": 13.0, "max_points": 20.0, "include_in_total": True},
+                str(q_b3.id): {"points_awarded": 18.0, "max_points": 20.0, "include_in_total": False},
+                str(q_b4.id): {"points_awarded": 16.0, "max_points": 20.0, "include_in_total": False},
+            },
+            "feedback": "Reviewed past script: only 2 optional Section B answers counted (48/60 = 80%)."
+        }, format="json")
+        self.assertEqual(review_res.status_code, status.HTTP_200_OK)
+        # Counted: 20 + 15 + 13 = 48.0 / 60.0 = 80.0% (no longer 136.67%!)
+        self.assertEqual(review_res.data["earned_points"], 48.0)
+        self.assertEqual(review_res.data["effective_max_score"], 60.0)
+        self.assertEqual(review_res.data["percentage_score"], 80.0)
+        self.assertEqual(review_res.data["score"], 80.0)
+        self.assertEqual(review_res.data["weighted_contribution"], 48.0)
+        self.assertEqual(set(review_res.data["excluded_question_ids"]), {q_b3.id, q_b4.id})
+        self.assertTrue(review_res.data["passed"])
+
+        # Double-check dates & student answers still untouched
+        exam.refresh_from_db()
+        past_attempt.refresh_from_db()
+        self.assertEqual(exam.max_score, 60.0)
+        self.assertEqual(exam.scheduled_start, past_start)
+        self.assertEqual(exam.due_date, past_due)
+        self.assertEqual(past_attempt.answers, original_answers)
+        self.assertTrue(SystemLog.objects.filter(user=self.lecturer, action="EXAM_SCORING_SETTINGS_UPDATED").exists())

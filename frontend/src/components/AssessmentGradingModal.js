@@ -50,6 +50,14 @@ export default function AssessmentGradingModal({
   const [overallFeedback, setOverallFeedback] = useState('');
   const [localLightbox, setLocalLightbox] = useState(null);
 
+  // Inline Exam Scoring Settings (Max Score, Weight, Pass Mark) — editable even on past/ended exams without altering dates!
+  const [showScoringEditor, setShowScoringEditor] = useState(false);
+  const [inlineMaxScore, setInlineMaxScore] = useState('');
+  const [inlineExamWeight, setInlineExamWeight] = useState('100');
+  const [inlinePassMark, setInlinePassMark] = useState('50');
+  const [savingScoring, setSavingScoring] = useState(false);
+  const [scoringNotice, setScoringNotice] = useState('');
+
   const isExam = type === 'exam';
 
   useEffect(() => {
@@ -71,6 +79,25 @@ export default function AssessmentGradingModal({
         const loadedQuestions = Array.isArray(res?.questions) ? res.questions : [];
         setFullAttempt(loadedAttempt);
         setQuestions(loadedQuestions);
+        if (isExam) {
+          setInlineMaxScore(
+            loadedAttempt?.exam_max_score !== null && loadedAttempt?.exam_max_score !== undefined
+              ? String(loadedAttempt.exam_max_score)
+              : ''
+          );
+          setInlineExamWeight(
+            loadedAttempt?.exam_weight_percentage !== null && loadedAttempt?.exam_weight_percentage !== undefined
+              ? String(loadedAttempt.exam_weight_percentage)
+              : '100'
+          );
+          setInlinePassMark(
+            loadedAttempt?.pass_mark !== null && loadedAttempt?.pass_mark !== undefined
+              ? String(loadedAttempt.pass_mark)
+              : '50'
+          );
+          setShowScoringEditor(false);
+          setScoringNotice('');
+        }
 
         const existingGrades = loadedAttempt.structured_grades || {};
         const answers = loadedAttempt.answers || {};
@@ -272,6 +299,129 @@ export default function AssessmentGradingModal({
         },
       };
     });
+  };
+
+  const isQuestionAttempted = (q) => {
+    const qKey = String(q.id);
+    const rawAns =
+      (fullAttempt?.answers || {})[qKey] ??
+      (fullAttempt?.answers || {})[Number(q.id)];
+    if (rawAns === null || rawAns === undefined || rawAns === '') return false;
+    if (typeof rawAns === 'object') {
+      const hasText = Boolean(rawAns.text && String(rawAns.text).trim().length > 0);
+      const hasGraph = Boolean(rawAns.graph_image || fullAttempt?.answers?.[`${q.id}_graph`]);
+      const tbl = rawAns.table_data || rawAns.table;
+      const hasTable = Boolean(tbl && Array.isArray(tbl.headers) && tbl.headers.length > 0);
+      return hasText || hasGraph || hasTable;
+    }
+    return String(rawAns).trim().length > 0;
+  };
+
+  // One-click helper: Count all attempted written/optional questions, exclude unattempted ones
+  const handleSelectAllAttemptedOptional = () => {
+    setGradesMap((prev) => {
+      const next = { ...prev };
+      questions.forEach((q) => {
+        const qType = String(q.question_type || 'mcq').toLowerCase();
+        const isObj = isExam ? qType === 'mcq' : ['mcq', 'tf'].includes(qType);
+        if (isObj) return;
+        const qKey = String(q.id);
+        const maxPts = Number(q.points || 0);
+        const attempted = isQuestionAttempted(q);
+        next[qKey] = {
+          ...(next[qKey] || { points_awarded: '0', comment: '', max_points: maxPts }),
+          include_in_total: attempted,
+        };
+      });
+      return next;
+    });
+  };
+
+  // One-click helper: Auto-pick best-scoring attempted optional questions that fit within effectiveMax (prevents >100%)
+  const handleAutoFitOptionalWithinMax = () => {
+    const targetMax = liveScore.effectiveMax > 0 ? liveScore.effectiveMax : liveScore.totalMax;
+    const remainingBudget = Math.max(0, targetMax - liveScore.objectiveMax);
+    const writtenQs = questions.filter((q) => {
+      const qType = String(q.question_type || 'mcq').toLowerCase();
+      return !(isExam ? qType === 'mcq' : ['mcq', 'tf'].includes(qType));
+    });
+    // Sort attempted written questions by highest awarded points first, then max points
+    const ranked = writtenQs
+      .map((q) => {
+        const qKey = String(q.id);
+        const maxPts = Number(q.points || 0);
+        const aw = parseFloat(gradesMap[qKey]?.points_awarded);
+        return {
+          q,
+          qKey,
+          maxPts,
+          attempted: isQuestionAttempted(q),
+          awarded: Number.isFinite(aw) ? Math.min(Math.max(0, aw), maxPts) : 0,
+        };
+      })
+      .sort((a, b) => {
+        if (a.attempted !== b.attempted) return a.attempted ? -1 : 1;
+        return b.awarded - a.awarded;
+      });
+
+    let usedMax = 0;
+    const selectedKeys = new Set();
+    ranked.forEach((item) => {
+      if (!item.attempted) return;
+      if (remainingBudget <= 0 || usedMax + item.maxPts <= remainingBudget + 0.001) {
+        selectedKeys.add(item.qKey);
+        usedMax += item.maxPts;
+      }
+    });
+
+    setGradesMap((prev) => {
+      const next = { ...prev };
+      writtenQs.forEach((q) => {
+        const qKey = String(q.id);
+        const maxPts = Number(q.points || 0);
+        next[qKey] = {
+          ...(next[qKey] || { points_awarded: '0', comment: '', max_points: maxPts }),
+          include_in_total: selectedKeys.has(qKey),
+        };
+      });
+      return next;
+    });
+  };
+
+  // Save inline Exam Max Score / Weight / Pass Mark right from the grading modal (works on past/ended exams!)
+  const handleSaveInlineExamScoring = async () => {
+    const targetExamId = fullAttempt?.exam || attempt?.exam;
+    if (!isExam || !targetExamId) return;
+    setSavingScoring(true);
+    setError('');
+    setScoringNotice('');
+    try {
+      const ewVal = inlineExamWeight !== '' ? Math.min(Math.max(0, parseFloat(inlineExamWeight)), 100) : 100;
+      const pmVal = inlinePassMark !== '' ? Math.min(Math.max(0, parseFloat(inlinePassMark)), 100) : 50;
+      const msVal = inlineMaxScore !== '' && parseFloat(inlineMaxScore) > 0 ? parseFloat(inlineMaxScore) : null;
+      const updatedExam = await api.post(`/exams/${targetExamId}/update_scoring_settings/`, {
+        max_score: msVal,
+        exam_weight_percentage: ewVal,
+        coursework_weight_percentage: Math.round((100 - ewVal) * 100) / 100,
+        pass_mark: pmVal,
+      });
+      setFullAttempt((prev) => ({
+        ...prev,
+        exam_max_score: updatedExam?.max_score ?? msVal,
+        effective_max_score: updatedExam?.effective_max_score ?? msVal ?? prev?.total_points,
+        exam_weight_percentage: updatedExam?.exam_weight_percentage ?? ewVal,
+        coursework_weight_percentage: updatedExam?.coursework_weight_percentage ?? Math.round((100 - ewVal) * 100) / 100,
+        pass_mark: updatedExam?.pass_mark ?? pmVal,
+      }));
+      setShowScoringEditor(false);
+      setScoringNotice(
+        `Exam scoring updated without changing schedule/date: Max Score = ${msVal ?? 'Paper Sum'}, Exam Weight = ${ewVal}% (${Math.round((100 - ewVal) * 100) / 100}% CW), Pass Mark = ${pmVal}%.`
+      );
+    } catch (err) {
+      setError(err?.message || 'Failed to update exam scoring settings.');
+    } finally {
+      setSavingScoring(false);
+    }
   };
 
   const handlePointsChange = (qId, rawValue, maxPts) => {
@@ -862,7 +1012,17 @@ export default function AssessmentGradingModal({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isExam && (
+                      <button
+                        type="button"
+                        onClick={() => setShowScoringEditor((v) => !v)}
+                        className="px-2.5 py-1 rounded-xl text-[10.5px] font-black bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 transition cursor-pointer"
+                        title="Change Exam Max Score (e.g. 50, 60, 100), Exam/Coursework Weights, or Pass Mark without altering date/time"
+                      >
+                        ⚙️ {showScoringEditor ? 'Close Max Score' : 'Edit Max Score / Weight'}
+                      </button>
+                    )}
                     <span
                       className={`px-3 py-1 rounded-full text-xs font-black uppercase border ${liveScore.willPass
                           ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
@@ -876,12 +1036,130 @@ export default function AssessmentGradingModal({
                   </div>
                 </div>
 
+                {/* Inline Exam Max Score / Weight / Pass Mark Editor (works on past/ended/approved exams!) */}
+                {isExam && showScoringEditor && (
+                  <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-black text-[10.5px] uppercase text-indigo-950">
+                        ⚙️ Manage Exam Max Score &amp; Final Grade Weight (Safe for Ended / Approved Exams — Preserves Date &amp; Time)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                      <div>
+                        <label className="block text-[10px] font-extrabold text-slate-700 uppercase mb-1">
+                          Max Score (Out Of)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.5"
+                          value={inlineMaxScore}
+                          onChange={(e) => setInlineMaxScore(e.target.value)}
+                          placeholder="e.g. 50, 60, 100"
+                          className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg font-bold text-xs text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold text-slate-700 uppercase mb-1">
+                          Exam Weight % (CW: {Math.max(0, Math.round((100 - (parseFloat(inlineExamWeight) || 0)) * 100) / 100)}%)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="1"
+                          value={inlineExamWeight}
+                          onChange={(e) => setInlineExamWeight(e.target.value)}
+                          placeholder="60"
+                          className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg font-bold text-xs text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-extrabold text-slate-700 uppercase mb-1">
+                          Pass Mark %
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.5"
+                          value={inlinePassMark}
+                          onChange={(e) => setInlinePassMark(e.target.value)}
+                          placeholder="50"
+                          className="w-full px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg font-bold text-xs text-slate-900"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveInlineExamScoring}
+                        disabled={savingScoring}
+                        className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white font-black text-xs rounded-lg shadow-xs cursor-pointer"
+                      >
+                        {savingScoring ? 'Saving...' : '✓ Apply to Exam'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {scoringNotice && (
+                  <div className="p-2 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-bold text-emerald-900 flex items-center justify-between">
+                    <span>✅ {scoringNotice}</span>
+                    <button type="button" onClick={() => setScoringNotice('')} className="text-emerald-700 font-black ml-2 cursor-pointer">✕</button>
+                  </div>
+                )}
+
+                {/* Optional Written Questions Selection Helper (Section B / C — prevents >100% on past & new submissions) */}
+                {(() => {
+                  const nonObjQs = questions.filter((q) => {
+                    const qt = String(q.question_type || 'mcq').toLowerCase();
+                    return !(isExam ? qt === 'mcq' : ['mcq', 'tf'].includes(qt));
+                  });
+                  if (nonObjQs.length < 2) return null;
+                  const attemptedCount = nonObjQs.filter((q) => isQuestionAttempted(q)).length;
+                  const countedCount = nonObjQs.filter((q) => gradesMap[String(q.id)]?.include_in_total !== false).length;
+                  const excludedCount = nonObjQs.length - countedCount;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[11px]">
+                      <span className="font-bold text-slate-700">
+                        📋 Optional / Written Questions:{' '}
+                        <strong className="text-slate-900">{attemptedCount}/{nonObjQs.length} attempted</strong> ·{' '}
+                        <strong className="text-emerald-700">{countedCount} counted</strong> ·{' '}
+                        <strong className="text-amber-700">{excludedCount} excluded</strong>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleSelectAllAttemptedOptional}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold rounded-lg border border-slate-200 text-[10px] cursor-pointer"
+                          title="Count all attempted written questions and exclude blank ones"
+                        >
+                          ✓ Count Attempted Only
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleAutoFitOptionalWithinMax}
+                          className="px-2.5 py-1 bg-emerald-100 hover:bg-emerald-200 text-emerald-900 font-extrabold rounded-lg border border-emerald-300 text-[10px] cursor-pointer"
+                          title="Automatically select highest-scoring attempted optional questions fitting within the Exam Max Score to prevent >100%"
+                        >
+                          ⭐ Auto-Pick Best Within Max Score
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {liveScore.exceedsMax && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] font-bold text-amber-950 flex items-center gap-2">
-                    <span>⚠️</span>
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] font-bold text-amber-950 flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      Counted points ({formatPoints(liveScore.totalEarned)} pts) exceed the exam maximum score ({formatPoints(liveScore.effectiveMax)} pts). Uncheck extra optional questions below so the student&apos;s score does not exceed 100%.
+                      ⚠️ Counted points ({formatPoints(liveScore.totalEarned)} pts) exceed the exam maximum score ({formatPoints(liveScore.effectiveMax)} pts — {liveScore.percentage}%). Exclude extra optional questions below or click &quot;Auto-Pick Best Within Max Score&quot;.
                     </span>
+                    <button
+                      type="button"
+                      onClick={handleAutoFitOptionalWithinMax}
+                      className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-black rounded-lg text-[10px] cursor-pointer whitespace-nowrap"
+                    >
+                      Fix Now
+                    </button>
                   </div>
                 )}
               </div>
@@ -972,18 +1250,29 @@ export default function AssessmentGradingModal({
                                 Q{q.question_number || idx + 1} • {typeBadges[qType] || '✍️ Question'}
                               </span>
                               {!isObjective && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleIncludeQuestion(q.id, maxPts)}
-                                  className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-md border transition cursor-pointer ${
-                                    isIncludedInTotal
-                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
-                                      : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400'
-                                  }`}
-                                  title="Choose whether this optional question counts toward the student's total score"
-                                >
-                                  {isIncludedInTotal ? '✓ Counted in Total Score' : '⊘ Excluded (Optional Extra)'}
-                                </button>
+                                <>
+                                  <span
+                                    className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${
+                                      isQuestionAttempted(q)
+                                        ? 'bg-sky-50 text-sky-800 border-sky-200'
+                                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                                    }`}
+                                  >
+                                    {isQuestionAttempted(q) ? '✓ Attempted' : '○ Unattempted'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleIncludeQuestion(q.id, maxPts)}
+                                    className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-md border transition cursor-pointer ${
+                                      isIncludedInTotal
+                                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                                        : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400'
+                                    }`}
+                                    title="Choose whether this optional question counts toward the student's total score"
+                                  >
+                                    {isIncludedInTotal ? '✓ Counted in Total Score' : '⊘ Excluded (Optional Extra)'}
+                                  </button>
+                                </>
                               )}
                               {isObjective && (
                                 <span

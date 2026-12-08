@@ -220,6 +220,13 @@ export default function ExamsPage() {
   const [editExamIsActive, setEditExamIsActive] = useState(true);
   const [showStudioGraphCanvas, setShowStudioGraphCanvas] = useState(false);
 
+  // Dedicated Scoring Settings Modal State (Max Score, Exam/Coursework Weights, Pass Mark — works on Approved/Ended Exams!)
+  const [scoringSettingsModal, setScoringSettingsModal] = useState(null);
+  const [scoringMaxScoreInput, setScoringMaxScoreInput] = useState('');
+  const [scoringExamWeightInput, setScoringExamWeightInput] = useState('100');
+  const [scoringPassMarkInput, setScoringPassMarkInput] = useState('50');
+  const [savingScoringModal, setSavingScoringModal] = useState(false);
+
   // Autocalculate duration from scheduled start and stop/due dates
   const handleScheduledStartChange = (val) => {
     setScheduledStart(val);
@@ -1318,14 +1325,54 @@ export default function ExamsPage() {
     });
   };
 
+  const handleOpenScoringSettingsModal = (exam) => {
+    if (!exam) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setScoringSettingsModal(exam);
+    setScoringMaxScoreInput(exam.max_score !== undefined && exam.max_score !== null ? String(exam.max_score) : '');
+    setScoringExamWeightInput(exam.exam_weight_percentage !== undefined && exam.exam_weight_percentage !== null ? String(exam.exam_weight_percentage) : '100');
+    setScoringPassMarkInput(exam.pass_mark !== undefined && exam.pass_mark !== null ? String(exam.pass_mark) : '50');
+  };
+
+  const handleSaveScoringSettingsModal = async (e) => {
+    e.preventDefault();
+    if (!scoringSettingsModal) return;
+    setSavingScoringModal(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const ewVal = scoringExamWeightInput !== '' ? Math.min(Math.max(0, parseFloat(scoringExamWeightInput)), 100) : 100;
+      const pmVal = scoringPassMarkInput !== '' ? Math.min(Math.max(0, parseFloat(scoringPassMarkInput)), 100) : 50;
+      const msVal = scoringMaxScoreInput !== '' && parseFloat(scoringMaxScoreInput) > 0 ? parseFloat(scoringMaxScoreInput) : null;
+      const res = await api.post(`/exams/${scoringSettingsModal.id}/update_scoring_settings/`, {
+        max_score: msVal,
+        exam_weight_percentage: ewVal,
+        coursework_weight_percentage: Math.round((100 - ewVal) * 100) / 100,
+        pass_mark: pmVal,
+      });
+      setSuccessMsg(
+        `Updated scoring settings for '${scoringSettingsModal.title}' without altering exam date/time: Max Score = ${msVal ?? 'Paper Sum'}, Exam Weight = ${ewVal}% (${Math.round((100 - ewVal) * 100) / 100}% CW), Pass Mark = ${pmVal}%.` +
+        (res?.recalculated_attempts_count ? ` Recalculated ${res.recalculated_attempts_count} existing submission(s).` : '')
+      );
+      setScoringSettingsModal(null);
+      loadExamData();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to update exam scoring settings.');
+    } finally {
+      setSavingScoringModal(false);
+    }
+  };
+
   const handleOpenEditExamModal = (exam) => {
     if (isExecutiveReadOnly) return;
     if (isLecturer && exam.lecturer !== user?.id && exam.lecturer_name !== user?.username) {
       setErrorMsg('Permission Denied: You can only edit exams that you created.');
       return;
     }
+    // For approved/ended exams, open Scoring Settings modal so lecturers can still adjust Max Score, Weights & Pass Mark without altering schedule/questions!
     if (isLecturer && exam.is_approved_by_dean) {
-      setErrorMsg('Permission Denied: Approved exams cannot be edited by the lecturer.');
+      handleOpenScoringSettingsModal(exam);
       return;
     }
     setEditingExamModal(exam);
@@ -1353,20 +1400,25 @@ export default function ExamsPage() {
       return;
     }
     const isStrictAdmin = (user?.role === 'admin' || user?.is_superuser);
+    const origStartLocal = toUgandanDatetimeLocal(editingExamModal.scheduled_start);
+    const origDueLocal = toUgandanDatetimeLocal(editingExamModal.due_date);
+    const startWasChanged = Boolean(editExamScheduledStart) && editExamScheduledStart !== origStartLocal;
+    const dueWasChanged = Boolean(editExamDueDate) && editExamDueDate !== origDueLocal;
+
     if (isStrictAdmin) {
-      if (editExamScheduledStart && new Date(editExamScheduledStart).getTime() < Date.now() - 60000) {
-        setErrorMsg('Validation Error: Exam start date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
+      if (startWasChanged && new Date(editExamScheduledStart).getTime() < Date.now() - 60000) {
+        setErrorMsg('Validation Error: Exam start date & time cannot be changed to a past time. Ugandan time (EAT) is strictly enforced.');
         return;
       }
-      if (editExamDueDate) {
+      if (dueWasChanged) {
         if (new Date(editExamDueDate).getTime() < Date.now() - 60000) {
-          setErrorMsg('Validation Error: Exam stop date & time cannot be in the past. Ugandan time (EAT) is strictly enforced.');
+          setErrorMsg('Validation Error: Exam stop date & time cannot be changed to a past time. Ugandan time (EAT) is strictly enforced.');
           return;
         }
-        if (editExamScheduledStart && new Date(editExamDueDate).getTime() <= new Date(editExamScheduledStart).getTime()) {
-          setErrorMsg('Validation Error: Stop date & time must be strictly after the start date & time.');
-          return;
-        }
+      }
+      if ((startWasChanged || dueWasChanged) && editExamScheduledStart && editExamDueDate && new Date(editExamDueDate).getTime() <= new Date(editExamScheduledStart).getTime()) {
+        setErrorMsg('Validation Error: Stop date & time must be strictly after the start date & time.');
+        return;
       }
     }
     setErrorMsg('');
@@ -1392,8 +1444,8 @@ export default function ExamsPage() {
 
       if (isStrictAdmin) {
         payload.duration_minutes = parseInt(editExamDuration);
-        payload.scheduled_start = getUgandanISOString(editExamScheduledStart);
-        payload.due_date = getUgandanISOString(editExamDueDate);
+        if (startWasChanged) payload.scheduled_start = getUgandanISOString(editExamScheduledStart);
+        if (dueWasChanged) payload.due_date = getUgandanISOString(editExamDueDate);
       }
 
       await api.patch(`/exams/${editingExamModal.id}/`, payload);
@@ -3869,6 +3921,24 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                     >
                                       <span>📊 Results CSV</span>
                                     </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadResultsExcel(examItem.id)}
+                                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
+                                      title="Export Results Excel (.xlsx)"
+                                    >
+                                      <span>📗 Excel</span>
+                                    </button>
+                                    {(isAdmin || isDean || isFacultyAdmin || (isLecturer && (examItem.lecturer === user?.id || examItem.lecturer_name === user?.username))) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenScoringSettingsModal(examItem)}
+                                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 min-w-[76px] bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10.5px] font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
+                                        title="Manage Exam Max Score (e.g. 50, 60, 100), Exam/Coursework Weights, and Pass Mark — works even for past/ended/approved exams without changing date or time"
+                                      >
+                                        <span>🎯 Max Score</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -5457,6 +5527,17 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     <span>📗</span>
                     <span>Export Excel (.xlsx)</span>
                   </button>
+                  {currentFilteredExam && (isAdmin || isDean || isFacultyAdmin || isLecturer) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenScoringSettingsModal(currentFilteredExam)}
+                      className="inline-flex items-center gap-1.5 text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-300 px-3 py-1.5 rounded-xl shadow-sm transition-all cursor-pointer"
+                      title="Set or update Exam Max Score (e.g. 50, 60, 100), Weights, and Pass Mark without altering exam date/time"
+                    >
+                      <span>🎯</span>
+                      <span>Max Score &amp; Weight</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => handleReleaseExamResults(selectedExamFilter)}
                     className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl border shadow-sm transition-all cursor-pointer ${currentFilteredExam?.results_released
@@ -8607,6 +8688,112 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Exam Scoring Settings Modal (Max Score, Weights, Pass Mark — works on Approved / Ended / Past Exams without changing Date/Time!) */}
+      {scoringSettingsModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <span>🎯</span>
+                  <span>Exam Max Score &amp; Weight Settings</span>
+                </h3>
+                <p className="text-xs font-semibold text-slate-500 mt-0.5 truncate max-w-xs">
+                  {scoringSettingsModal.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScoringSettingsModal(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] font-semibold text-emerald-950">
+              ✅ Safe for approved, past, or ended exams: updates maximum score, exam/coursework weights, and pass mark <strong>without changing exam date, time, or questions</strong>, and automatically recalculates existing submissions.
+            </div>
+
+            <form onSubmit={handleSaveScoringSettingsModal} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-extrabold text-slate-700 uppercase text-[10.5px] mb-1">
+                  Exam Maximum Score (Out Of — e.g. 50, 60, 70, 100)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="0.5"
+                  value={scoringMaxScoreInput}
+                  onChange={(e) => setScoringMaxScoreInput(e.target.value)}
+                  placeholder="Leave blank to use sum of paper points"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                />
+                {scoringSettingsModal.paper_total_points > 0 && (
+                  <p className="text-[10.5px] text-slate-500 font-medium mt-1">
+                    Current sum of all questions on paper: <strong>{scoringSettingsModal.paper_total_points} pts</strong>
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-extrabold text-slate-700 uppercase text-[10.5px] mb-1">
+                    Exam Weight %
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={scoringExamWeightInput}
+                    onChange={(e) => setScoringExamWeightInput(e.target.value)}
+                    placeholder="e.g. 60"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <p className="text-[10px] text-indigo-700 font-bold mt-1">
+                    Coursework Weight: {Math.max(0, Math.round((100 - (parseFloat(scoringExamWeightInput) || 0)) * 100) / 100)}%
+                  </p>
+                </div>
+                <div>
+                  <label className="block font-extrabold text-slate-700 uppercase text-[10.5px] mb-1">
+                    Pass Mark %
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.5"
+                    value={scoringPassMarkInput}
+                    onChange={(e) => setScoringPassMarkInput(e.target.value)}
+                    placeholder="50"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setScoringSettingsModal(null)}
+                  disabled={savingScoringModal}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingScoringModal}
+                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-black rounded-xl shadow-sm cursor-pointer"
+                >
+                  {savingScoringModal ? 'Updating...' : '💾 Save & Recalculate'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

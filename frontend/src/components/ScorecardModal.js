@@ -733,9 +733,10 @@ export default function ScorecardModal({
                               pointsAwarded = (studentAns && String(studentAns).trim().toLowerCase() === String(q.correct_answer).trim().toLowerCase()) ? qPoints : 0;
                             }
                             const comment = (gradeEntry && typeof gradeEntry === 'object') ? gradeEntry.comment : '';
+                            const isExcludedOptional = Boolean(gradeEntry && typeof gradeEntry === 'object' && gradeEntry.include_in_total === false);
 
                             return (
-                              <div key={q.id} className="pt-5 first:pt-0 space-y-3">
+                              <div key={q.id} className={`pt-5 first:pt-0 space-y-3 ${isExcludedOptional ? 'opacity-70' : ''}`}>
                                 <div className="flex items-start justify-between gap-4">
                                   <div className="space-y-1">
                                     <div className="flex flex-wrap items-center gap-2">
@@ -745,6 +746,11 @@ export default function ScorecardModal({
                                       <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-200">
                                         {typeLabels[q.question_type] || '✍️ Written'}
                                       </span>
+                                      {isExcludedOptional && (
+                                        <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300">
+                                          ⊘ Excluded Optional Extra (Not Counted)
+                                        </span>
+                                      )}
                                       <span className="text-[10px] text-slate-500 font-bold">Max: {qPoints} Mark{qPoints > 1 ? 's' : ''}</span>
                                     </div>
                                     <h4 className="text-xs sm:text-sm font-bold text-slate-800 leading-relaxed whitespace-pre-wrap">
@@ -753,7 +759,11 @@ export default function ScorecardModal({
                                   </div>
 
                                   <div className="shrink-0 text-right">
-                                    {pointsAwarded !== undefined ? (
+                                    {isExcludedOptional ? (
+                                      <span className="px-2.5 py-1 rounded-xl text-[10.5px] font-black bg-slate-100 text-slate-600 border border-slate-300 line-through">
+                                        {pointsAwarded ?? 0} / {qPoints} Marks (Excl.)
+                                      </span>
+                                    ) : pointsAwarded !== undefined ? (
                                       <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${Number(pointsAwarded) > 0 ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
                                         {pointsAwarded} / {qPoints} Marks
                                       </span>
