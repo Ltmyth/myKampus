@@ -196,6 +196,8 @@ export default function ExamsPage() {
   const [targetCourseUnitIds, setTargetCourseUnitIds] = useState([]);
   const [duration, setDuration] = useState(60);
   const [passMark, setPassMark] = useState(50);
+  const [examMaxScore, setExamMaxScore] = useState('100');
+  const [examWeightPercentage, setExamWeightPercentage] = useState('60');
   const [examYearOfStudy, setExamYearOfStudy] = useState(0); // 0 = All Years, 1-4 = Year X
   const [scheduledStart, setScheduledStart] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -207,6 +209,8 @@ export default function ExamsPage() {
   const [editExamTitle, setEditExamTitle] = useState('');
   const [editExamDuration, setEditExamDuration] = useState(60);
   const [editExamPassMark, setEditExamPassMark] = useState(50);
+  const [editExamMaxScore, setEditExamMaxScore] = useState('');
+  const [editExamWeightPercentage, setEditExamWeightPercentage] = useState('100');
   const [editExamScheduledStart, setEditExamScheduledStart] = useState('');
   const [editExamDueDate, setEditExamDueDate] = useState('');
   const [editExamSemester, setEditExamSemester] = useState('0');
@@ -418,6 +422,8 @@ export default function ExamsPage() {
   // Scorecard Preview & Full Exam Building Studio Modal State
   const [examScorecardPreviewData, setExamScorecardPreviewData] = useState(null);
   const [studioPassMark, setStudioPassMark] = useState(50);
+  const [studioMaxScore, setStudioMaxScore] = useState('');
+  const [studioExamWeightPercentage, setStudioExamWeightPercentage] = useState('100');
   const [studioActiveSection, setStudioActiveSection] = useState('ALL');
   const [studioPaperInstructions, setStudioPaperInstructions] = useState('');
   const [studioSectionsConfig, setStudioSectionsConfig] = useState([
@@ -897,8 +903,8 @@ export default function ExamsPage() {
       if (attAcad && attAcad !== selectedExamAcadSubFilter) return false;
     }
     const isGraded = att.is_graded !== false;
-    const passMark = Number(att.pass_mark ?? 50.0);
-    const isPassed = isGraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (att.score || 0) >= passMark);
+    const passMark = att.pass_mark !== undefined && att.pass_mark !== null ? Number(att.pass_mark) : 0;
+    const isPassed = isGraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (Number(att.score || 0) >= passMark));
     if (selectedSubStatusFilter === 'ungraded' && isGraded) return false;
     if (selectedSubStatusFilter === 'passed' && !isPassed) return false;
     if (selectedSubStatusFilter === 'failed' && (!isGraded || isPassed)) return false;
@@ -915,9 +921,9 @@ export default function ExamsPage() {
 
   const examSubTotalCount = filteredExamSubmissions.length;
   const examSubGradedList = filteredExamSubmissions.filter(a => a.is_graded !== false);
-  const examSubPassedCount = examSubGradedList.filter(a => (a.passed !== undefined && a.passed !== null ? Boolean(a.passed) : (a.score || 0) >= Number(a.pass_mark ?? 50.0))).length;
+  const examSubPassedCount = examSubGradedList.filter(a => (a.passed !== undefined && a.passed !== null ? Boolean(a.passed) : (Number(a.score || 0) >= (a.pass_mark !== undefined && a.pass_mark !== null ? Number(a.pass_mark) : 0)))).length;
   const examSubPassRate = examSubGradedList.length > 0 ? ((examSubPassedCount / examSubGradedList.length) * 100).toFixed(1) : '0.0';
-  const examSubAvgScore = examSubGradedList.length > 0 ? (examSubGradedList.reduce((acc, a) => acc + (a.score || 0), 0) / examSubGradedList.length).toFixed(1) : '0.0';
+  const examSubAvgScore = examSubGradedList.length > 0 ? (examSubGradedList.reduce((acc, a) => acc + Number(a.score || 0), 0) / examSubGradedList.length).toFixed(1) : '0.0';
 
   // Unique Lecturers List for Timetables Filter
   const timetableLecturersList = useMemo(() => {
@@ -1326,6 +1332,8 @@ export default function ExamsPage() {
     setEditExamTitle(exam.title);
     setEditExamDuration(exam.duration_minutes || 60);
     setEditExamPassMark(exam.pass_mark !== undefined && exam.pass_mark !== null ? exam.pass_mark : 50);
+    setEditExamMaxScore(exam.max_score !== undefined && exam.max_score !== null ? String(exam.max_score) : '');
+    setEditExamWeightPercentage(exam.exam_weight_percentage !== undefined && exam.exam_weight_percentage !== null ? String(exam.exam_weight_percentage) : '100');
     setEditExamScheduledStart(toUgandanDatetimeLocal(exam.scheduled_start));
     setEditExamDueDate(toUgandanDatetimeLocal(exam.due_date));
     setEditExamSemester(String(exam.semester ?? 0));
@@ -1366,9 +1374,13 @@ export default function ExamsPage() {
     setSubmitting(true);
 
     try {
+      const ewVal = editExamWeightPercentage !== '' ? Math.min(Math.max(0, parseFloat(editExamWeightPercentage)), 100) : 100;
       const payload = {
         title: editExamTitle,
         pass_mark: parseFloat(editExamPassMark || 50.0),
+        max_score: editExamMaxScore !== '' && parseFloat(editExamMaxScore) > 0 ? parseFloat(editExamMaxScore) : null,
+        exam_weight_percentage: ewVal,
+        coursework_weight_percentage: Math.round((100 - ewVal) * 100) / 100,
         is_active: editExamIsActive,
         semester: parseInt(editExamSemester || 0),
         year_of_study: parseInt(editExamYearOfStudy || 0),
@@ -1475,6 +1487,8 @@ export default function ExamsPage() {
       const data = await api.get(`/exams/${examItem.id}/preview_scorecard/`);
       setExamScorecardPreviewData(data);
       setStudioPassMark(data.pass_mark !== undefined && data.pass_mark !== null ? data.pass_mark : (data.pass_percentage ?? 50));
+      setStudioMaxScore(data.max_score !== undefined && data.max_score !== null ? String(data.max_score) : '');
+      setStudioExamWeightPercentage(data.exam_weight_percentage !== undefined && data.exam_weight_percentage !== null ? String(data.exam_weight_percentage) : '100');
       setStudioPaperInstructions(data.instructions || '1. Read all instructions carefully before answering.\n2. Write clear, legible responses and show all calculation steps where applicable.\n3. Observe the compulsory and optional question rules indicated for each section.');
       setStudioSectionsConfig(
         Array.isArray(data.sections_config) && data.sections_config.length > 0
@@ -1495,10 +1509,14 @@ export default function ExamsPage() {
     setErrorMsg('');
     setSuccessMsg('');
     try {
+      const studioEw = studioExamWeightPercentage !== '' ? Math.min(Math.max(0, parseFloat(studioExamWeightPercentage)), 100) : 100;
       await api.post(`/exams/${examId}/save_paper_config/`, {
         instructions: studioPaperInstructions,
         sections_config: studioSectionsConfig,
-        pass_mark: parseFloat(studioPassMark || 50.0)
+        pass_mark: parseFloat(studioPassMark || 50.0),
+        max_score: studioMaxScore !== '' && parseFloat(studioMaxScore) > 0 ? parseFloat(studioMaxScore) : null,
+        exam_weight_percentage: studioEw,
+        coursework_weight_percentage: Math.round((100 - studioEw) * 100) / 100,
       });
       const updated = await api.get(`/exams/${examId}/preview_scorecard/`);
       setExamScorecardPreviewData(updated);
@@ -1710,6 +1728,9 @@ export default function ExamsPage() {
         additional_course_units: [],
         duration_minutes: parseInt(duration || 180),
         pass_mark: parseFloat(passMark || 50.0),
+        max_score: examMaxScore !== '' && parseFloat(examMaxScore) > 0 ? parseFloat(examMaxScore) : null,
+        exam_weight_percentage: examWeightPercentage !== '' ? Math.min(Math.max(0, parseFloat(examWeightPercentage)), 100) : 100,
+        coursework_weight_percentage: examWeightPercentage !== '' ? Math.round((100 - Math.min(Math.max(0, parseFloat(examWeightPercentage)), 100)) * 100) / 100 : 0,
         year_of_study: parseInt(examYearOfStudy || 1),
         target_years: targetYears.length > 0 ? targetYears.map(y => parseInt(y)) : [parseInt(examYearOfStudy || 1)],
         semester: parseInt(examSemester || 1),
@@ -2252,6 +2273,25 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
 
   const downloadResultsCSV = (examId) => {
     downloadProtectedFile(`/exams/${examId}/export_csv/`);
+  };
+
+  const downloadResultsExcel = (examId) => {
+    downloadProtectedFile(`/exams/${examId}/export_excel/`);
+  };
+
+  const downloadFilteredExamResults = (format = 'csv') => {
+    const action = format === 'excel' ? 'export_excel' : 'export_csv';
+    if (selectedExamFilter && selectedExamFilter !== 'All') {
+      downloadProtectedFile(`/exams/${selectedExamFilter}/${action}/`);
+      return;
+    }
+    const params = new URLSearchParams();
+    if (selectedExamCourseSubFilter && selectedExamCourseSubFilter !== 'All') params.append('course', selectedExamCourseSubFilter);
+    if (selectedExamUnitSubFilter && selectedExamUnitSubFilter !== 'All') params.append('course_unit', selectedExamUnitSubFilter);
+    if (selectedExamAcadSubFilter && selectedExamAcadSubFilter !== 'All') params.append('academic_year', selectedExamAcadSubFilter);
+    if (selectedSubStatusFilter && selectedSubStatusFilter !== 'All') params.append('status', selectedSubStatusFilter);
+    const qs = params.toString();
+    downloadProtectedFile(`/attempts/${action}/${qs ? `?${qs}` : ''}`);
   };
 
   // Group Exams under Scoped Faculties for Staff & Students
@@ -3161,13 +3201,13 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                           )}
                                           {myAttempt ? (
                                             myAttempt.completed_at ? (
-                                              examItem.is_results_released ? (
-                                                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 block">
-                                                  Score: {myAttempt.score}%
+                                              examItem.is_results_released && myAttempt.is_graded !== false ? (
+                                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border block ${myAttempt.passed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                                  Score: {myAttempt.score} pts ({myAttempt.passed ? 'PASSED' : 'FAILED'})
                                                 </span>
                                               ) : (
                                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200 block">
-                                                  🔒 Results Withheld
+                                                  {myAttempt.is_graded === false ? '⏳ Ungraded' : '🔒 Results Withheld'}
                                                 </span>
                                               )
                                             ) : (
@@ -4294,6 +4334,39 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                   </div>
                 </div>
 
+                {/* Exam Max Score (Out Of) & Final Grade Contribution Weights */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-emerald-50/60 border border-emerald-200 rounded-xl">
+                  <div>
+                    <label className="block text-emerald-950 text-[11px] font-extrabold uppercase mb-1">
+                      Exam Max Score (Out Of)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.5"
+                      value={examMaxScore}
+                      onChange={(e) => setExamMaxScore(e.target.value)}
+                      placeholder="e.g. 50, 60, 70, 100"
+                      className="w-full px-3 py-1.5 bg-white border border-emerald-200 rounded-lg text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-emerald-950 text-[11px] font-extrabold uppercase mb-1">
+                      Exam Weight % <span className="text-slate-500 font-semibold">(Coursework: {Math.max(0, Math.round((100 - (parseFloat(examWeightPercentage) || 0)) * 100) / 100)}%)</span>
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value={examWeightPercentage}
+                      onChange={(e) => setExamWeightPercentage(e.target.value)}
+                      placeholder="e.g. 60 (40% CW)"
+                      className="w-full px-3 py-1.5 bg-white border border-emerald-200 rounded-lg text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-slate-700 text-xs font-bold uppercase mb-1">Target Semester</label>
@@ -5374,7 +5447,15 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     title="Export class results to CSV spreadsheet"
                   >
                     <span>📥</span>
-                    <span>Download Class Results (CSV)</span>
+                    <span>Export CSV</span>
+                  </button>
+                  <button
+                    onClick={() => downloadResultsExcel(selectedExamFilter)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 rounded-xl shadow-sm transition-all cursor-pointer"
+                    title="Export full class exam results as formatted Excel (.xlsx) workbook"
+                  >
+                    <span>📗</span>
+                    <span>Export Excel (.xlsx)</span>
                   </button>
                   <button
                     onClick={() => handleReleaseExamResults(selectedExamFilter)}
@@ -5424,19 +5505,39 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                 Student Examination Attempts Audit ({filteredExamSubmissions.length})
               </h3>
 
-              {(selectedExamFilter !== 'All' || selectedExamCourseSubFilter !== 'All' || selectedSubStatusFilter !== 'All' || examSubmissionSearch) && (
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={() => {
-                    setSelectedExamFilter('All');
-                    setSelectedExamCourseSubFilter('All');
-                    setSelectedSubStatusFilter('All');
-                    setExamSubmissionSearch('');
-                  }}
-                  className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-3 py-1 rounded-lg transition-all"
+                  type="button"
+                  onClick={() => downloadFilteredExamResults('csv')}
+                  className="inline-flex items-center gap-1.5 text-xs font-extrabold bg-blue-700 hover:bg-blue-800 text-white px-3 py-1.5 rounded-xl shadow-xs transition-all cursor-pointer"
+                  title="Export exam results (with points scored, max score, percentage, and exam weight contribution) to CSV"
                 >
-                  ✕ Reset All Filters
+                  <span>📊</span>
+                  <span>Export Results (CSV)</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => downloadFilteredExamResults('excel')}
+                  className="inline-flex items-center gap-1.5 text-xs font-extrabold bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 rounded-xl shadow-xs transition-all cursor-pointer"
+                  title="Export exam results (with points scored, max score, percentage, and exam weight contribution) to Excel (.xlsx)"
+                >
+                  <span>📗</span>
+                  <span>Export Results (Excel)</span>
+                </button>
+                {(selectedExamFilter !== 'All' || selectedExamCourseSubFilter !== 'All' || selectedSubStatusFilter !== 'All' || examSubmissionSearch) && (
+                  <button
+                    onClick={() => {
+                      setSelectedExamFilter('All');
+                      setSelectedExamCourseSubFilter('All');
+                      setSelectedSubStatusFilter('All');
+                      setExamSubmissionSearch('');
+                    }}
+                    className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 border border-red-200 px-3 py-1.5 rounded-xl transition-all cursor-pointer"
+                  >
+                    ✕ Reset Filters
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Filter Controls */}
@@ -5513,7 +5614,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                           <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-bold text-[11px]">
                             <th className="px-4 py-3">Student Name & Reg No</th>
                             <th className="px-4 py-3">Exam Paper Title</th>
-                            <th className="px-3 py-3 text-center">Score %</th>
+                            <th className="px-3 py-3 text-center">Score (Pts)</th>
                             <th className="px-3 py-3 text-center">Status</th>
                             <th className="px-3 py-3 text-center">Grading</th>
                             <th className="px-3 py-3">Student Started (EAT)</th>
@@ -5526,8 +5627,8 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         <tbody className="divide-y divide-slate-100 text-slate-700">
                           {paginatedExamSubmissions.map((att) => {
                             const isUngraded = att.is_graded === false;
-                            const passMark = Number(att.pass_mark ?? 50.0);
-                            const isPassed = !isUngraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (att.score || 0) >= passMark);
+                            const passMark = att.pass_mark !== undefined && att.pass_mark !== null ? Number(att.pass_mark) : 0;
+                            const isPassed = !isUngraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (Number(att.score || 0) >= passMark));
                             return (
                               <tr key={att.id} className="hover:bg-slate-50/80 transition-all">
                                 <td className="px-4 py-3">
@@ -5543,15 +5644,24 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                                 </td>
                                 <td className="px-4 py-3">
                                   <p className="font-bold text-slate-800">{att.exam_title}</p>
-                                  <span className="text-[10px] font-bold text-brand-medium">Course: {att.exam_course_code}</span>
+                                  <span className="text-[10px] font-bold text-brand-medium">Course: {att.exam_course_code} · Pass Mark: {passMark} pts</span>
                                 </td>
                                 <td className="px-3 py-3 text-center">
                                   <div className={`font-black text-sm ${isUngraded ? 'text-amber-800' : 'text-slate-850'}`}>
-                                    {att.score !== null && att.score !== undefined ? `${att.score}%` : 'N/A'}
+                                    {att.score !== null && att.score !== undefined
+                                      ? (att.exam_max_score != null ? `${att.score}%` : `${att.score} pts`)
+                                      : 'N/A'}
                                   </div>
-                                  {Number(att.total_points || 0) > 0 && (
+                                  {Number(att.effective_max_score || att.total_points || 0) > 0 && (
                                     <div className="text-[10px] font-bold text-slate-500 whitespace-nowrap">
-                                      {att.earned_points}/{att.total_points} pts{isUngraded ? ' (Draft)' : ''}
+                                      {att.earned_points}/{att.effective_max_score || att.total_points} pts
+                                      {att.percentage_score !== undefined && att.percentage_score !== null && att.exam_max_score == null ? ` (${att.percentage_score}%)` : ''}
+                                      {isUngraded ? ' (Draft)' : ''}
+                                    </div>
+                                  )}
+                                  {Number(att.exam_weight_percentage ?? 100) < 100 && !isUngraded && (
+                                    <div className="text-[9.5px] font-extrabold text-indigo-700 whitespace-nowrap">
+                                      Contrib: {att.weighted_contribution}%/{att.exam_weight_percentage}%
                                     </div>
                                   )}
                                 </td>
@@ -6187,6 +6297,37 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                         className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
                         placeholder="50"
                         required
+                      />
+                    </div>
+                  </div>
+
+                  {/* Edit Exam Max Score & Final Grade Weight Contribution */}
+                  <div className="grid grid-cols-2 gap-2 p-2.5 bg-emerald-50/60 border border-emerald-200 rounded-xl">
+                    <div>
+                      <label className="block text-emerald-950 font-extrabold uppercase mb-1 text-[10px]">Exam Max Score (Out Of)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="0.5"
+                        value={editExamMaxScore}
+                        onChange={(e) => setEditExamMaxScore(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 rounded-xl text-xs font-bold text-slate-800"
+                        placeholder="e.g. 50, 60, 100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-emerald-950 font-extrabold uppercase mb-1 text-[10px]">
+                        Exam Weight % (CW: {Math.max(0, Math.round((100 - (parseFloat(editExamWeightPercentage) || 0)) * 100) / 100)}%)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={editExamWeightPercentage}
+                        onChange={(e) => setEditExamWeightPercentage(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-emerald-200 rounded-xl text-xs font-bold text-slate-800"
+                        placeholder="60"
                       />
                     </div>
                   </div>
@@ -7347,22 +7488,46 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-emerald-50/50 rounded-xl border border-emerald-200">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-emerald-50/50 rounded-xl border border-emerald-200">
                     <div>
                       <label className="block font-extrabold text-[10px] text-slate-800 uppercase mb-1">Pass Mark % *</label>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.5"
-                          value={studioPassMark}
-                          onChange={(e) => setStudioPassMark(e.target.value)}
-                          className="w-28 px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-850 text-xs focus:ring-1 focus:ring-emerald-500"
-                          placeholder="50"
-                        />
-                        <span className="text-[10.5px] text-slate-600 font-semibold">% required score to pass</span>
-                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.5"
+                        value={studioPassMark}
+                        onChange={(e) => setStudioPassMark(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-850 text-xs focus:ring-1 focus:ring-emerald-500"
+                        placeholder="50"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-extrabold text-[10px] text-slate-800 uppercase mb-1">Exam Max Score (Out Of)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="0.5"
+                        value={studioMaxScore}
+                        onChange={(e) => setStudioMaxScore(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-850 text-xs focus:ring-1 focus:ring-emerald-500"
+                        placeholder="e.g. 50, 60, 70, 100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-extrabold text-[10px] text-slate-800 uppercase mb-1">
+                        Exam Weight % (CW: {Math.max(0, Math.round((100 - (parseFloat(studioExamWeightPercentage) || 0)) * 100) / 100)}%)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="1"
+                        value={studioExamWeightPercentage}
+                        onChange={(e) => setStudioExamWeightPercentage(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-bold text-slate-850 text-xs focus:ring-1 focus:ring-emerald-500"
+                        placeholder="60"
+                      />
                     </div>
                   </div>
 
@@ -8454,7 +8619,7 @@ MARKING GUIDE: Award 2.5 marks for each informed consent element: competence, di
           onClose={() => setGradingAttempt(null)}
           onSaved={(updatedAttempt) => {
             setSuccessMsg(
-              `Final grade saved for ${updatedAttempt?.student_name || gradingAttempt.student_name || gradingAttempt.student_username}: ${updatedAttempt?.earned_points ?? ''}${updatedAttempt?.total_points ? `/${updatedAttempt.total_points} pts — ` : ''}${updatedAttempt?.score}% (${updatedAttempt?.passed ? 'PASSED' : 'FAILED'})`
+              `Final grade saved for ${updatedAttempt?.student_name || gradingAttempt.student_name || gradingAttempt.student_username}: ${updatedAttempt?.score} pts${updatedAttempt?.total_points ? ` (of ${updatedAttempt.total_points} paper pts)` : ''} — ${updatedAttempt?.passed ? 'PASSED' : 'FAILED'} (Pass Mark: ${updatedAttempt?.pass_mark} pts)`
             );
             setAllAttempts((prev) =>
               prev.map((a) => (a.id === updatedAttempt?.id ? { ...a, ...updatedAttempt } : a))

@@ -48,7 +48,7 @@ class GradingExamsTestsAndScorecardTests(TestCase):
         gate.is_exam_100_gate_enabled = False
         gate.save()
 
-    def test_01_all_mcq_exam_shows_ungraded_until_final_grading_and_hidden_from_student_until_released(self):
+    def test_01_all_mcq_exam_cumulative_points_ungraded_until_finalized_and_hidden_until_released(self):
         exam = Exam.objects.create(
             title="Epidemiology MCQ Final",
             course=self.course,
@@ -62,11 +62,11 @@ class GradingExamsTestsAndScorecardTests(TestCase):
         )
         q1 = Question.objects.create(
             exam=exam, question_type="mcq", question_text="Q1",
-            option_a="A1", option_b="B1", correct_option="A", points=4.0, section="A"
+            option_a="A1", option_b="B1", correct_option="A", points=25.0, section="A"
         )
         q2 = Question.objects.create(
             exam=exam, question_type="mcq", question_text="Q2",
-            option_a="A2", option_b="B2", correct_option="B", points=6.0, section="A"
+            option_a="A2", option_b="B2", correct_option="B", points=35.0, section="A"
         )
 
         # Student starts & submits all-MCQ exam
@@ -100,23 +100,25 @@ class GradingExamsTestsAndScorecardTests(TestCase):
         self.assertFalse(lec_attempt.data["is_graded"])
         self.assertEqual(lec_attempt.data["grading_status"], "Ungraded")
         self.assertIsNone(lec_attempt.data["passed"])
-        self.assertEqual(lec_attempt.data["earned_points"], 10.0)
-        self.assertEqual(lec_attempt.data["total_points"], 10.0)
+        # Cumulative points = 25 + 35 = 60.0 (not scaled to 100!)
+        self.assertEqual(lec_attempt.data["score"], 60.0)
+        self.assertEqual(lec_attempt.data["earned_points"], 60.0)
+        self.assertEqual(lec_attempt.data["total_points"], 60.0)
 
         # Lecturer finalizes grade via grade_structured
         grade_res = self.client.post(f"/api/attempts/{attempt_id}/grade_structured/", {
             "grades": {
-                str(q1.id): {"points_awarded": 4.0, "max_points": 4.0, "comment": "Correct"},
-                str(q2.id): {"points_awarded": 6.0, "max_points": 6.0, "comment": "Correct"},
+                str(q1.id): {"points_awarded": 25.0, "max_points": 25.0, "comment": "Correct"},
+                str(q2.id): {"points_awarded": 35.0, "max_points": 35.0, "comment": "Correct"},
             },
             "feedback": "Well done!"
         }, format="json")
         self.assertEqual(grade_res.status_code, status.HTTP_200_OK)
         self.assertTrue(grade_res.data["is_graded"])
         self.assertTrue(grade_res.data["passed"])
-        self.assertEqual(grade_res.data["score"], 100.0)
-        self.assertEqual(grade_res.data["earned_points"], 10.0)
-        self.assertEqual(grade_res.data["total_points"], 10.0)
+        self.assertEqual(grade_res.data["score"], 60.0)
+        self.assertEqual(grade_res.data["earned_points"], 60.0)
+        self.assertEqual(grade_res.data["total_points"], 60.0)
 
         # Student STILL cannot see results until exam results are released
         self.client.force_authenticate(user=self.student)
@@ -124,19 +126,26 @@ class GradingExamsTestsAndScorecardTests(TestCase):
         self.assertFalse(stu_before_release.data["is_results_released"])
         self.assertIsNone(stu_before_release.data["attempt"]["score"])
 
-        # Release results -> student now sees final score, points, and passed outcome
+        # Release results -> student now sees final cumulative score and passed outcome
         exam.is_results_released = True
         exam.save()
         stu_after_release = self.client.get(f"/api/attempts/{attempt_id}/results/")
         self.assertTrue(stu_after_release.data["is_results_released"])
-        self.assertEqual(stu_after_release.data["attempt"]["score"], 100.0)
+        self.assertEqual(stu_after_release.data["attempt"]["score"], 60.0)
         self.assertTrue(stu_after_release.data["attempt"]["passed"])
-        self.assertEqual(stu_after_release.data["attempt"]["earned_points"], 10.0)
-        self.assertEqual(stu_after_release.data["attempt"]["total_points"], 10.0)
+        self.assertEqual(stu_after_release.data["attempt"]["earned_points"], 60.0)
+        self.assertEqual(stu_after_release.data["attempt"]["total_points"], 60.0)
 
-    def test_02_mixed_exam_points_sum_accurately_and_respect_pass_mark(self):
+    def test_02_exam_cumulative_points_add_up_to_final_score_and_evaluate_strictly_against_set_pass_mark(self):
+        """
+        Tests two real university scenarios:
+        1) 70-mark exam with pass_mark=45: awarding 15 + 25 = 40 MUST produce final score 40 (FAILED, NOT inflated to 57.14%).
+           Revising to 15 + 32 = 47 MUST produce final score 47 (PASSED).
+        2) Optional-questions exam totaling 120 paper marks with pass_mark=50:
+           awarding 20 + 18 + 16 = 54 MUST produce final score 54 (PASSED, NOT deflated to 45%).
+        """
         exam = Exam.objects.create(
-            title="Biostatistics Mixed Exam",
+            title="Biostatistics 70-Mark Final Exam",
             course=self.course,
             lecturer=self.lecturer,
             duration_minutes=90,
@@ -144,15 +153,15 @@ class GradingExamsTestsAndScorecardTests(TestCase):
             is_active=True,
             is_approved_by_dean=True,
             is_results_released=False,
-            pass_mark=65.0
+            pass_mark=45.0
         )
         q_mcq = Question.objects.create(
             exam=exam, question_type="mcq", question_text="Mean of 2 and 4?",
-            option_a="3", option_b="5", correct_option="A", points=5.0, section="A"
+            option_a="3", option_b="5", correct_option="A", points=20.0, section="A"
         )
         q_essay = Question.objects.create(
             exam=exam, question_type="structured", question_text="Explain p-values.",
-            points=15.0, section="B"
+            points=50.0, section="B"
         )
 
         self.client.force_authenticate(user=self.student)
@@ -166,33 +175,77 @@ class GradingExamsTestsAndScorecardTests(TestCase):
             "submission_type": "manual"
         }, format="json")
 
-        # Lecturer awards 7/15 on essay -> total = (5 + 7) / 20 = 12/20 = 60.0% < 65.0% => FAILED
+        # Lecturer adjusts MCQ to 15 and essay to 25 -> cumulative = 40.0 < 45.0 => FAILED
         self.client.force_authenticate(user=self.lecturer)
         res_fail = self.client.post(f"/api/attempts/{attempt_id}/grade_structured/", {
             "grades": {
-                str(q_essay.id): {"points_awarded": 7.0, "max_points": 15.0, "comment": "Partial explanation"}
+                str(q_mcq.id): {"points_awarded": 15.0, "max_points": 20.0, "comment": "Partial"},
+                str(q_essay.id): {"points_awarded": 25.0, "max_points": 50.0, "comment": "Partial explanation"}
             },
             "feedback": "Needs deeper interpretation."
         }, format="json")
         self.assertEqual(res_fail.status_code, status.HTTP_200_OK)
-        self.assertEqual(res_fail.data["earned_points"], 12.0)
-        self.assertEqual(res_fail.data["total_points"], 20.0)
-        self.assertEqual(res_fail.data["score"], 60.0)
+        self.assertEqual(res_fail.data["earned_points"], 40.0)
+        self.assertEqual(res_fail.data["total_points"], 70.0)
+        self.assertEqual(res_fail.data["score"], 40.0)
         self.assertTrue(res_fail.data["is_graded"])
         self.assertFalse(res_fail.data["passed"])
 
-        # Lecturer revises essay score to 10/15 -> total = (5 + 10) / 20 = 15/20 = 75.0% >= 65.0% => PASSED
+        # Lecturer revises essay to 32 -> cumulative = 15 + 32 = 47.0 >= 45.0 => PASSED
         res_pass = self.client.post(f"/api/attempts/{attempt_id}/grade_structured/", {
             "grades": {
-                str(q_essay.id): {"points_awarded": 10.0, "max_points": 15.0, "comment": "Revised after review"}
+                str(q_mcq.id): {"points_awarded": 15.0, "max_points": 20.0, "comment": "Partial"},
+                str(q_essay.id): {"points_awarded": 32.0, "max_points": 50.0, "comment": "Revised after review"}
             },
             "feedback": "Good statistical reasoning."
         }, format="json")
         self.assertEqual(res_pass.status_code, status.HTTP_200_OK)
-        self.assertEqual(res_pass.data["earned_points"], 15.0)
-        self.assertEqual(res_pass.data["total_points"], 20.0)
-        self.assertEqual(res_pass.data["score"], 75.0)
+        self.assertEqual(res_pass.data["earned_points"], 47.0)
+        self.assertEqual(res_pass.data["total_points"], 70.0)
+        self.assertEqual(res_pass.data["score"], 47.0)
         self.assertTrue(res_pass.data["passed"])
+
+        # Optional-question exam (120 paper marks total, student answers 2 of 4 essays, pass_mark = 50.0)
+        opt_exam = Exam.objects.create(
+            title="Health Policy Optional Sections Exam",
+            course=self.course,
+            lecturer=self.lecturer,
+            duration_minutes=120,
+            is_published=True,
+            is_active=True,
+            is_approved_by_dean=True,
+            is_results_released=False,
+            pass_mark=50.0
+        )
+        oq1 = Question.objects.create(exam=opt_exam, question_type="mcq", question_text="Core Q", option_a="Yes", option_b="No", correct_option="A", points=20.0, section="A")
+        oq2 = Question.objects.create(exam=opt_exam, question_type="structured", question_text="Opt 1", points=25.0, section="B")
+        oq3 = Question.objects.create(exam=opt_exam, question_type="structured", question_text="Opt 2", points=25.0, section="B")
+        oq4 = Question.objects.create(exam=opt_exam, question_type="structured", question_text="Opt 3 (unattempted)", points=25.0, section="B")
+        oq5 = Question.objects.create(exam=opt_exam, question_type="structured", question_text="Opt 4 (unattempted)", points=25.0, section="B")
+
+        self.client.force_authenticate(user=self.student)
+        opt_att_id = self.client.post(f"/api/exams/{opt_exam.id}/start_attempt/").data["id"]
+        self.client.post(f"/api/attempts/{opt_att_id}/submit/", {
+            "answers": {str(oq1.id): "A", str(oq2.id): {"text": "Answer 1"}, str(oq3.id): {"text": "Answer 2"}},
+            "is_manual_click": True,
+            "submission_type": "manual"
+        }, format="json")
+
+        self.client.force_authenticate(user=self.lecturer)
+        opt_res = self.client.post(f"/api/attempts/{opt_att_id}/grade_structured/", {
+            "grades": {
+                str(oq2.id): {"points_awarded": 18.0, "max_points": 25.0},
+                str(oq3.id): {"points_awarded": 16.0, "max_points": 25.0},
+                str(oq4.id): {"points_awarded": 0.0, "max_points": 25.0},
+                str(oq5.id): {"points_awarded": 0.0, "max_points": 25.0},
+            }
+        }, format="json")
+        self.assertEqual(opt_res.status_code, status.HTTP_200_OK)
+        # 20 (MCQ) + 18 + 16 = 54.0 >= 50.0 => PASSED
+        self.assertEqual(opt_res.data["score"], 54.0)
+        self.assertEqual(opt_res.data["earned_points"], 54.0)
+        self.assertEqual(opt_res.data["total_points"], 120.0)
+        self.assertTrue(opt_res.data["passed"])
 
     def test_03_test_grading_works_seamlessly_and_existing_data_computes_breakdown(self):
         test_obj = Test.objects.create(

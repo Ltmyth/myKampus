@@ -5214,8 +5214,39 @@ class ExamViewSet(viewsets.ModelViewSet):
                     return Response({'detail': 'Pass mark must be a percentage between 0 and 100.'}, status=status.HTTP_400_BAD_REQUEST)
             except (ValueError, TypeError):
                 return Response({'detail': 'Pass mark must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'max_score' in request.data:
+            raw_ms = request.data.get('max_score')
+            if raw_ms in (None, '', 'null', 'None'):
+                exam.max_score = None
+                update_fields.append('max_score')
+            else:
+                try:
+                    ms_float = float(raw_ms)
+                    if ms_float <= 0.0:
+                        return Response({'detail': 'Maximum exam score must be greater than 0.'}, status=status.HTTP_400_BAD_REQUEST)
+                    exam.max_score = round(ms_float, 2)
+                    update_fields.append('max_score')
+                except (ValueError, TypeError):
+                    return Response({'detail': 'Maximum exam score must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
+        if 'exam_weight_percentage' in request.data or 'coursework_weight_percentage' in request.data:
+            raw_ew = request.data.get('exam_weight_percentage')
+            raw_cw = request.data.get('coursework_weight_percentage')
+            try:
+                if raw_ew not in (None, ''):
+                    ew_float = float(raw_ew)
+                elif raw_cw not in (None, ''):
+                    ew_float = 100.0 - float(raw_cw)
+                else:
+                    ew_float = 100.0
+                if not (0.0 <= ew_float <= 100.0):
+                    return Response({'detail': 'Exam contribution weight must be between 0 and 100%.'}, status=status.HTTP_400_BAD_REQUEST)
+                exam.exam_weight_percentage = round(ew_float, 2)
+                exam.coursework_weight_percentage = round(100.0 - exam.exam_weight_percentage, 2)
+                update_fields.extend(['exam_weight_percentage', 'coursework_weight_percentage'])
+            except (ValueError, TypeError):
+                return Response({'detail': 'Exam contribution weight must be a valid number.'}, status=status.HTTP_400_BAD_REQUEST)
         if update_fields:
-            exam.save(update_fields=update_fields)
+            exam.save(update_fields=list(dict.fromkeys(update_fields)))
         return Response(ExamSerializer(exam, context={'request': request}).data)
 
     def _extract_uploaded_image_map(self, request):
@@ -5631,8 +5662,13 @@ class ExamViewSet(viewsets.ModelViewSet):
             'performance_summary': performance_summary,
             'is_results_released': bool(exam.is_results_released),
             'total_questions': questions.count(),
-            'pass_mark': float(getattr(exam, 'pass_mark', 50.0) or 50.0),
-            'pass_percentage': float(getattr(exam, 'pass_mark', 50.0) or 50.0),
+            'paper_total_points': round(sum(float(q.points or 0.0) for q in questions), 2),
+            'max_score': float(exam.max_score) if (exam.max_score is not None and float(exam.max_score) > 0) else None,
+            'effective_max_score': round(float(exam.max_score), 2) if (exam.max_score is not None and float(exam.max_score) > 0) else round(sum(float(q.points or 0.0) for q in questions), 2),
+            'exam_weight_percentage': float(exam.exam_weight_percentage if exam.exam_weight_percentage is not None else 100.0),
+            'coursework_weight_percentage': float(exam.coursework_weight_percentage if exam.coursework_weight_percentage is not None else 0.0),
+            'pass_mark': float(exam.pass_mark) if exam.pass_mark is not None else 0.0,
+            'pass_percentage': float(exam.pass_mark) if exam.pass_mark is not None else 0.0,
             'questions': questions_data,
             'preview_mode': True,
             'card_type': 'exam_scorecard'
@@ -5910,7 +5946,8 @@ class ExamViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['get'], permission_classes=[permissions.AllowAny])
     def export_csv(self, request, pk=None):
         authenticate_token_param(request)
-        if not request.user or not request.user.is_authenticated or request.user.role not in ['admin', 'platform_coordinator', 'lecturer', 'dean', 'dvc', 'registrar', 'faculty_admin']:
+        allowed_roles = ['admin', 'platform_coordinator', 'lecturer', 'dean', 'dvc', 'vc', 'registrar', 'faculty_admin', 'faculty_secretary']
+        if not request.user or not request.user.is_authenticated or (request.user.role not in allowed_roles and not request.user.is_superuser):
             return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
 
         exam = self.get_object()
@@ -5920,36 +5957,40 @@ class ExamViewSet(viewsets.ModelViewSet):
             is_assigned = (exam.course_id in assigned_cids) or (exam.course_unit and exam.course_unit.lecturers.filter(id=request.user.id).exists())
             if not (is_owner or is_assigned):
                 return Response({'detail': 'Permission Denied: You can only export submissions from your assigned exams.'}, status=status.HTTP_403_FORBIDDEN)
-        attempts = exam.attempts.select_related('student').all()
+        attempts = exam.attempts.select_related('student', 'student__faculty', 'exam', 'exam__course', 'exam__course__faculty', 'exam__course_unit').all()
 
-        response = HttpResponse(content_type='text/csv')
+        headers, rows = _build_exam_results_export_rows(attempts)
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
         response['Content-Disposition'] = f'attachment; filename="Exam_Results_{exam.course.code}_{exam.id}.csv"'
-
         writer = csv.writer(response)
-        writer.writerow(['Student Username', 'Full Name', 'Reg Number', 'Email', 'Exam Title', 'Course Code', 'Pass Mark (%)', 'Score (%)', 'Grading Status', 'Passed Status', 'Start Time (EAT)', 'Submitted At (EAT)', 'Submission Type', 'Tab Switches', 'Is Late', 'Late Reason', 'Status'])
-
-        for att in attempts:
-            writer.writerow([
-                att.student.username,
-                att.student.get_full_name(),
-                att.student.reg_number or att.student.registration_number or 'N/A',
-                att.student.email,
-                exam.title,
-                exam.course.code,
-                exam.pass_mark,
-                att.score,
-                'Fully Graded' if att.is_graded else 'Pending Grading',
-                'PASSED' if att.passed else ('FAILED' if att.is_graded else 'PENDING'),
-                att.started_at.strftime('%Y-%m-%d %H:%M:%S') if att.started_at else 'N/A',
-                att.completed_at.strftime('%Y-%m-%d %H:%M:%S') if att.completed_at else 'In Progress',
-                att.get_submission_type_display_safe(),
-                att.tab_switches_count,
-                'YES' if att.is_late else 'NO',
-                att.late_submission_reason or '',
-                'Completed' if att.completed_at else 'Incomplete'
-            ])
-
+        writer.writerow(headers)
+        for r in rows:
+            writer.writerow(r)
         return response
+
+    @action(detail=True, methods=['get'], url_path='export_excel', permission_classes=[permissions.AllowAny])
+    def export_excel(self, request, pk=None):
+        authenticate_token_param(request)
+        allowed_roles = ['admin', 'platform_coordinator', 'lecturer', 'dean', 'dvc', 'vc', 'registrar', 'faculty_admin', 'faculty_secretary']
+        if not request.user or not request.user.is_authenticated or (request.user.role not in allowed_roles and not request.user.is_superuser):
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        exam = self.get_object()
+        if request.user.role == 'lecturer':
+            assigned_cids = request.user.assigned_courses.values_list('id', flat=True)
+            is_owner = (exam.lecturer == request.user)
+            is_assigned = (exam.course_id in assigned_cids) or (exam.course_unit and exam.course_unit.lecturers.filter(id=request.user.id).exists())
+            if not (is_owner or is_assigned):
+                return Response({'detail': 'Permission Denied: You can only export submissions from your assigned exams.'}, status=status.HTTP_403_FORBIDDEN)
+        attempts = exam.attempts.select_related('student', 'student__faculty', 'exam', 'exam__course', 'exam__course__faculty', 'exam__course_unit').all()
+
+        headers, rows = _build_exam_results_export_rows(attempts)
+        return _build_excel_http_response(
+            headers=headers,
+            rows=rows,
+            filename=f"Exam_Results_{exam.course.code}_{exam.id}.xlsx",
+            sheet_title=f"{exam.course.code} Results"
+        )
 
     @action(detail=True, methods=['get'], url_path='download_results', permission_classes=[permissions.AllowAny])
     def download_results(self, request, pk=None):
@@ -5998,6 +6039,217 @@ class ExamViewSet(viewsets.ModelViewSet):
         log_system_event(user, "BULK_EXAM_PUBLISH_SUCCESS", level="AUDIT", details=f"Bulk {status_label} {count} exam(s)."[:150])
         return Response({'detail': f'Successfully {status_label} {count} examination(s).', 'count': count, 'is_published': is_published})
 
+def _build_exam_results_export_rows(attempts):
+    """
+    Build standardized, zero-hardcoded export rows for Exam Results (CSV & Excel),
+    including considered points, configured exam max score, percentage, exam/coursework
+    contribution weights, weighted contribution, excluded optional questions, pass/fail,
+    and accurate EAT timing + proctoring telemetry.
+    """
+    from .serializers import _compute_attempt_points_breakdown
+
+    headers = [
+        'Student Username', 'Full Name', 'Reg Number', 'Email', 'Faculty',
+        'Course Code', 'Course Unit', 'Exam Title',
+        'Points Scored (Considered)', 'Exam Max Score (Out Of)', 'Raw Paper Total Points',
+        'Excluded Optional Questions', 'Percentage Score (%)',
+        'Exam Weight (%)', 'Coursework Weight (%)', 'Weighted Exam Contribution (%)',
+        'Final Recorded Score', 'Pass Mark', 'Grading Status', 'Passed Status',
+        'Start Time (EAT)', 'Submitted At (EAT)', 'Submission Type',
+        'Tab Switches', 'Camera Violations', 'Camera State', 'Is Late', 'Late Reason', 'Status'
+    ]
+    rows = []
+    for att in attempts:
+        exam = att.exam
+        breakdown = _compute_attempt_points_breakdown(att, assessment_type='exam')
+        pass_mark = float(exam.pass_mark) if (exam and exam.pass_mark is not None) else 0.0
+        att_score = float(att.score or 0.0)
+        att_passed = bool(att_score >= pass_mark) if att.is_graded else None
+
+        fac_name = ''
+        if att.student and att.student.faculty:
+            fac_name = att.student.faculty.name
+        elif exam and exam.course and exam.course.faculty:
+            fac_name = exam.course.faculty.name
+
+        unit_label = ''
+        if exam and exam.course_unit:
+            unit_label = f"{exam.course_unit.code} - {exam.course_unit.name}"
+
+        start_eat = timezone.localtime(att.started_at).strftime('%Y-%m-%d %H:%M:%S EAT') if att.started_at else 'N/A'
+        sub_eat = timezone.localtime(att.completed_at).strftime('%Y-%m-%d %H:%M:%S EAT') if att.completed_at else 'In Progress'
+
+        rows.append([
+            att.student.username if att.student else 'N/A',
+            att.student.get_full_name() if att.student else 'N/A',
+            (att.student.reg_number or att.student.registration_number or 'N/A') if att.student else 'N/A',
+            att.student.email if att.student else '',
+            fac_name,
+            exam.course.code if (exam and exam.course) else '',
+            unit_label,
+            exam.title if exam else '',
+            breakdown['earned_points'],
+            breakdown['effective_max_score'],
+            breakdown['total_points'],
+            len(breakdown.get('excluded_question_ids') or []),
+            breakdown['computed_score_percentage'],
+            breakdown['exam_weight_percentage'],
+            breakdown['coursework_weight_percentage'],
+            breakdown['weighted_contribution'],
+            att_score,
+            pass_mark,
+            'Graded' if att.is_graded else 'Ungraded',
+            ('PASSED' if att_passed else 'FAILED') if att.is_graded else 'UNGRADED',
+            start_eat,
+            sub_eat,
+            att.get_submission_type_display_safe(),
+            att.tab_switches_count,
+            getattr(att, 'camera_violation_count', 0) or 0,
+            getattr(att, 'camera_state', 'unknown') or 'unknown',
+            'YES' if att.is_late else 'NO',
+            att.late_submission_reason or '',
+            'Completed' if att.completed_at else 'In Progress',
+        ])
+    return headers, rows
+
+
+def _build_excel_http_response(headers, rows, filename='Exam_Results.xlsx', sheet_title='Exam Results'):
+    """Generate a clean, styled .xlsx workbook using openpyxl (cross-platform Windows & Ubuntu)."""
+    import io
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = str(sheet_title)[:31]
+
+    header_fill = PatternFill(start_color='1E3A5F', end_color='1E3A5F', fill_type='solid')
+    header_font = Font(bold=True, color='FFFFFF', size=10)
+
+    ws.append(headers)
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+
+    for r in rows:
+        ws.append(r)
+
+    ws.freeze_panes = 'A2'
+    for col_idx, col_cells in enumerate(ws.columns, start=1):
+        max_len = max((len(str(c.value or '')) for c in col_cells), default=10)
+        ws.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = min(max(max_len + 3, 12), 42)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    response = HttpResponse(
+        buf.getvalue(),
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
+
+
+def _merge_attempt_answers(existing_answers, incoming_answers):
+    """
+    Non-destructive answer merger ensuring zero student data/progress loss across
+    autosaves, power blackouts, network drops, and reconnections.
+    Preserves previously saved text, attached tables, and plotted graphs unless
+    explicitly superseded with non-empty data.
+    """
+    merged = dict(existing_answers or {})
+    if not isinstance(incoming_answers, dict):
+        return merged
+
+    for raw_k, new_val in incoming_answers.items():
+        k = str(raw_k)
+        old_val = merged.get(k)
+
+        if new_val is None:
+            continue
+
+        if isinstance(old_val, dict) and isinstance(new_val, dict):
+            combined = dict(old_val)
+            for sub_k, sub_v in new_val.items():
+                if sub_v is None:
+                    continue
+                if sub_k == 'text':
+                    # Keep non-empty text or allow explicit edit when non-empty
+                    if str(sub_v).strip() != '' or not str(old_val.get('text', '')).strip():
+                        combined['text'] = sub_v
+                elif sub_k in ('table_data', 'table', 'graph_image'):
+                    if sub_v:
+                        combined[sub_k] = sub_v
+                else:
+                    combined[sub_k] = sub_v
+            merged[k] = combined
+        elif isinstance(old_val, dict) and isinstance(new_val, str):
+            # Preserve existing table_data/graph_image if incoming is plain string
+            combined = dict(old_val)
+            if new_val.strip() != '' or not str(old_val.get('text', '')).strip():
+                combined['text'] = new_val
+            merged[k] = combined
+        elif isinstance(new_val, str):
+            if new_val.strip() != '' or not (isinstance(old_val, str) and old_val.strip()):
+                merged[k] = new_val
+        else:
+            merged[k] = new_val
+
+    return merged
+
+
+def _log_assessment_telemetry_events(user, assessment_type, paper_title, attempt_id, events, answered_count=None):
+    """Record client-side inactivity, network loss/recovery, and progress checkpoint events into SystemLog."""
+    if not isinstance(events, list) or not events:
+        return 0
+    prefix = 'EXAM' if assessment_type == 'exam' else 'TEST'
+    logged = 0
+    for ev in events[:25]:
+        if not isinstance(ev, dict):
+            continue
+        ev_type = str(ev.get('event_type') or ev.get('type') or 'PROGRESS').strip().upper()
+        client_ts = ev.get('client_timestamp') or ev.get('timestamp') or ''
+        details_msg = str(ev.get('details') or '').strip()
+        idle_secs = ev.get('idle_seconds')
+        offline_secs = ev.get('offline_duration_seconds')
+        ev_answered = ev.get('answered_count', answered_count)
+
+        if ev_type in ('NETWORK_LOST', 'OFFLINE'):
+            action = f"{prefix}_NETWORK_LOST"
+            level = 'WARNING'
+        elif ev_type in ('NETWORK_RESTORED', 'ONLINE', 'RECONNECTED'):
+            action = f"{prefix}_NETWORK_RESTORED"
+            level = 'AUDIT'
+        elif ev_type in ('INACTIVITY_DETECTED', 'INACTIVE', 'IDLE'):
+            action = f"{prefix}_INACTIVITY_DETECTED"
+            level = 'WARNING'
+        elif ev_type in ('ACTIVITY_RESUMED', 'ACTIVE_RESUMED'):
+            action = f"{prefix}_ACTIVITY_RESUMED"
+            level = 'AUDIT'
+        else:
+            action = f"{prefix}_PROGRESS_SYNC"
+            level = 'AUDIT'
+
+        parts = [f"[{paper_title}] Attempt #{attempt_id}"]
+        if details_msg:
+            parts.append(details_msg)
+        if idle_secs is not None:
+            parts.append(f"Idle Duration: {idle_secs}s")
+        if offline_secs is not None:
+            parts.append(f"Offline Duration: {offline_secs}s")
+        if ev_answered is not None:
+            parts.append(f"Answered Qs: {ev_answered}")
+        if client_ts:
+            parts.append(f"Client Time: {client_ts}")
+
+        log_system_event(user, action, level=level, details=" | ".join(parts))
+        logged += 1
+    return logged
+
+
 def auto_finalize_expired_attempts(exam=None, test=None, student=None):
     """
     Centralized auto-finalizer:
@@ -6027,20 +6279,16 @@ def auto_finalize_expired_attempts(exam=None, test=None, student=None):
 
         if effective_stop and now >= (effective_stop + grace_window):
             exam_questions = e.questions.all()
-            total_pts = 0.0
             earned_pts = 0.0
             answers = att.answers or {}
             for q in exam_questions:
-                q_pts = float(q.points or 1.0)
-                total_pts += q_pts
-                ans = answers.get(str(q.id))
-                ans_str = (ans.get('text', '') if isinstance(ans, dict) else str(ans or '')).strip().upper()
-                if ans is not None and q.correct_option and ans_str == str(q.correct_option).strip().upper():
-                    earned_pts += q_pts
-            if total_pts <= 0:
-                total_pts = float(exam_questions.count() or 1.0)
-            score_pct = (earned_pts / total_pts * 100.0)
-            att.score = round(score_pct, 2)
+                q_pts = float(q.points or 0.0)
+                if q.question_type == 'mcq':
+                    ans = answers.get(str(q.id))
+                    ans_str = (ans.get('text', '') if isinstance(ans, dict) else str(ans or '')).strip().upper()
+                    if ans is not None and q.correct_option and ans_str == str(q.correct_option).strip().upper():
+                        earned_pts += q_pts
+            att.score = round(earned_pts, 2)
             # Ungraded until confirmed by lecturer/authorized staff
             att.is_graded = False
             att.passed = False
@@ -6179,9 +6427,11 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if status_param and str(status_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']:
             st = str(status_param).strip().lower()
             if st == 'passed':
-                qs = qs.filter(models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+                qs = qs.filter(is_graded=True, passed=True)
             elif st == 'failed':
-                qs = qs.filter(passed=False, score__lt=models.F('exam__pass_mark'))
+                qs = qs.filter(is_graded=True, passed=False)
+            elif st == 'ungraded':
+                qs = qs.filter(is_graded=False, completed_at__isnull=False)
             elif st == 'completed':
                 qs = qs.filter(completed_at__isnull=False)
             elif st == 'in_progress':
@@ -6207,11 +6457,11 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         answers = request.data.get('answers')
         tab_switches = request.data.get('tab_switches')
+        telemetry_events = request.data.get('telemetry_events') or []
 
         update_fields = []
         if isinstance(answers, dict):
-            merged = dict(attempt.answers or {})
-            merged.update(answers)
+            merged = _merge_attempt_answers(attempt.answers, answers)
             attempt.answers = merged
             update_fields.append('answers')
 
@@ -6222,7 +6472,59 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if update_fields:
             attempt.save(update_fields=update_fields)
 
-        return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
+        answered_count = len([k for k, v in (attempt.answers or {}).items() if not str(k).endswith('_graph') and v not in (None, '', {})])
+        if telemetry_events:
+            _log_assessment_telemetry_events(
+                user=request.user,
+                assessment_type='exam',
+                paper_title=attempt.exam.title if attempt.exam else 'Exam',
+                attempt_id=attempt.id,
+                events=telemetry_events,
+                answered_count=answered_count,
+            )
+
+        return Response({
+            'status': 'progress_saved',
+            'answered_count': answered_count,
+            'saved_at': timezone.now().isoformat(),
+            'saved_at_eat': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S EAT'),
+            'answers': attempt.answers or {},
+        })
+
+    @action(detail=False, methods=['get'], url_path='export_csv', permission_classes=[permissions.AllowAny])
+    def export_csv(self, request):
+        authenticate_token_param(request)
+        allowed_roles = ['admin', 'platform_coordinator', 'lecturer', 'dean', 'dvc', 'vc', 'registrar', 'faculty_admin', 'faculty_secretary']
+        if not request.user or not request.user.is_authenticated or (request.user.role not in allowed_roles and not request.user.is_superuser):
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        attempts = self.get_queryset().filter(completed_at__isnull=False)
+        headers, rows = _build_exam_results_export_rows(attempts)
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        stamp = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M')
+        response['Content-Disposition'] = f'attachment; filename="Exam_Results_Export_{stamp}.csv"'
+        writer = csv.writer(response)
+        writer.writerow(headers)
+        for r in rows:
+            writer.writerow(r)
+        return response
+
+    @action(detail=False, methods=['get'], url_path='export_excel', permission_classes=[permissions.AllowAny])
+    def export_excel(self, request):
+        authenticate_token_param(request)
+        allowed_roles = ['admin', 'platform_coordinator', 'lecturer', 'dean', 'dvc', 'vc', 'registrar', 'faculty_admin', 'faculty_secretary']
+        if not request.user or not request.user.is_authenticated or (request.user.role not in allowed_roles and not request.user.is_superuser):
+            return Response({'detail': 'Authentication credentials were not provided or unauthorized.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        attempts = self.get_queryset().filter(completed_at__isnull=False)
+        headers, rows = _build_exam_results_export_rows(attempts)
+        stamp = timezone.localtime(timezone.now()).strftime('%Y%m%d_%H%M')
+        return _build_excel_http_response(
+            headers=headers,
+            rows=rows,
+            filename=f"Exam_Results_Export_{stamp}.xlsx",
+            sheet_title="Exam Results"
+        )
 
     @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
     def allow_reattempt(self, request, pk=None):
@@ -6359,35 +6661,24 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif now > allotted_stop or (scheduled_stop and now > scheduled_stop):
             is_late = True
 
-        # Merge student answers with any previously saved in attempt.answers
-        merged_answers = dict(attempt.answers or {})
-        if isinstance(answers, dict):
-            merged_answers.update(answers)
+        # Merge student answers non-destructively with any previously saved in attempt.answers
+        merged_answers = _merge_attempt_answers(attempt.answers, answers)
 
         exam_questions = attempt.exam.questions.all()
-        total_pts = 0.0
         earned_pts = 0.0
-        has_structured = False
 
         for q in exam_questions:
-            q_pts = float(q.points or 1.0)
-            total_pts += q_pts
-            if q.question_type != 'mcq':
-                has_structured = True
-            else:
+            q_pts = float(q.points or 0.0)
+            if q.question_type == 'mcq':
                 student_choice = merged_answers.get(str(q.id))
                 if student_choice is not None:
                     choice_str = (student_choice.get('text', '') if isinstance(student_choice, dict) else str(student_choice)).strip().upper()
                     if q.correct_option and choice_str == str(q.correct_option).strip().upper():
                         earned_pts += q_pts
 
-        if total_pts <= 0:
-            total_pts = float(exam_questions.count() or 1.0)
-
-        score_percent = (earned_pts / total_pts * 100.0)
-
         attempt.answers = merged_answers
-        attempt.score = round(score_percent, 2)
+        # Cumulative autograded points draft; final score adds all awarded points upon grading
+        attempt.score = round(earned_pts, 2)
         # Exams appear UNGRADED on submission until lecturers and authorised users grade/confirm the submission
         attempt.is_graded = False
         attempt.passed = False
@@ -6491,12 +6782,16 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         from .serializers import _compute_attempt_points_breakdown
         breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='exam')
         earned_pts = breakdown['earned_points']
-        total_pts = breakdown['total_points']
-        final_pct = breakdown['computed_score_percentage']
+        eff_max = breakdown['effective_max_score']
+        pct_score = breakdown['computed_score_percentage']
+        final_score = breakdown['final_score']
+        excluded_count = len(breakdown.get('excluded_question_ids') or [])
 
-        attempt.score = final_pct
-        pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
-        attempt.passed = bool(final_pct >= pass_mark)
+        # When exam.max_score is configured (e.g. out of 50/60/100), final_score is percentage against max_score;
+        # when max_score is unset on legacy exams, cumulative earned_points is stored directly.
+        attempt.score = final_score
+        pass_mark = float(attempt.exam.pass_mark) if (attempt.exam and attempt.exam.pass_mark is not None) else 0.0
+        attempt.passed = bool(final_score >= pass_mark)
         attempt.is_graded = True
         attempt.save(update_fields=['score', 'structured_grades', 'is_graded', 'passed'])
 
@@ -6504,7 +6799,13 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             user,
             "EXAM_STRUCTURED_GRADING",
             level="AUDIT",
-            details=f"Graded exam submission for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Points: {earned_pts}/{total_pts} ({attempt.score}%), Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
+            details=(
+                f"Graded exam submission for student {attempt.student.username} ({attempt.student.get_full_name()}) "
+                f"on exam '{attempt.exam.title}'. Considered Points: {earned_pts}/{eff_max} ({pct_score}%) | "
+                f"Excluded Optional Qs: {excluded_count} | Weight: {breakdown['exam_weight_percentage']}% "
+                f"(Contribution: {breakdown['weighted_contribution']}%) | Final Score: {final_score} | "
+                f"Pass Mark: {pass_mark} | Outcome: {'PASSED' if attempt.passed else 'FAILED'}"
+            )
         )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
@@ -6528,11 +6829,10 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         else:
             from .serializers import _compute_attempt_points_breakdown
             breakdown = _compute_attempt_points_breakdown(attempt, assessment_type='exam')
-            if breakdown['total_points'] > 0:
-                attempt.score = breakdown['computed_score_percentage']
+            attempt.score = breakdown['final_score']
 
-        pass_mark = float(getattr(attempt.exam, 'pass_mark', 50.0) or 50.0)
-        attempt.passed = bool((attempt.score or 0) >= pass_mark)
+        pass_mark = float(attempt.exam.pass_mark) if (attempt.exam and attempt.exam.pass_mark is not None) else 0.0
+        attempt.passed = bool(float(attempt.score or 0.0) >= pass_mark)
         attempt.is_graded = True
         attempt.save(update_fields=['score', 'passed', 'is_graded'])
 
@@ -6540,7 +6840,7 @@ class ExamAttemptViewSet(viewsets.ReadOnlyModelViewSet):
             user,
             "EXAM_GRADE_CONFIRMED",
             level="AUDIT",
-            details=f"Grade confirmed for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score}%, Status: {'PASSED' if attempt.passed else 'FAILED'}"
+            details=f"Grade confirmed for student {attempt.student.username} ({attempt.student.get_full_name()}) on exam '{attempt.exam.title}'. Final score: {attempt.score} (Pass Mark: {pass_mark}), Status: {'PASSED' if attempt.passed else 'FAILED'}"
         )
         return Response(ExamAttemptSerializer(attempt, context={'request': request}).data)
 
@@ -7699,11 +7999,11 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
 
         answers = request.data.get('answers')
         tab_switches = request.data.get('tab_switches')
+        telemetry_events = request.data.get('telemetry_events') or []
 
         update_fields = []
         if isinstance(answers, dict):
-            merged = dict(attempt.answers or {})
-            merged.update(answers)
+            merged = _merge_attempt_answers(attempt.answers, answers)
             attempt.answers = merged
             update_fields.append('answers')
 
@@ -7714,7 +8014,24 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         if update_fields:
             attempt.save(update_fields=update_fields)
 
-        return Response({'status': 'progress_saved', 'answered_count': len(attempt.answers or {})})
+        answered_count = len([k for k, v in (attempt.answers or {}).items() if not str(k).endswith('_graph') and v not in (None, '', {})])
+        if telemetry_events:
+            _log_assessment_telemetry_events(
+                user=request.user,
+                assessment_type='test',
+                paper_title=attempt.test.title if attempt.test else 'Test',
+                attempt_id=attempt.id,
+                events=telemetry_events,
+                answered_count=answered_count,
+            )
+
+        return Response({
+            'status': 'progress_saved',
+            'answered_count': answered_count,
+            'saved_at': timezone.now().isoformat(),
+            'saved_at_eat': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S EAT'),
+            'answers': attempt.answers or {},
+        })
 
     @action(detail=True, methods=['post'], url_path='allow-reattempt', permission_classes=[permissions.IsAuthenticated])
     def allow_reattempt(self, request, pk=None):
@@ -7850,10 +8167,8 @@ class TestAttemptViewSet(viewsets.ReadOnlyModelViewSet):
         elif now > allotted_stop or (scheduled_stop and now > scheduled_stop):
             is_late = True
 
-        # Merge student answers with any previously saved in attempt.answers
-        merged_answers = dict(attempt.answers or {})
-        if isinstance(answers, dict):
-            merged_answers.update(answers)
+        # Merge student answers non-destructively with any previously saved in attempt.answers
+        merged_answers = _merge_attempt_answers(attempt.answers, answers)
 
         test_questions = attempt.test.questions.all()
         total_points = 0.0
@@ -8282,38 +8597,43 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
         pending_exam_units = [u.code for u in assigned_units if u.id not in exam_unit_ids]
         pending_test_units = [u.code for u in assigned_units if u.id not in test_unit_ids]
 
-        # Compute Student Performance on Exams
+        # Compute Student Performance on Exams (strictly over graded attempts against each exam's pass_mark)
         exam_attempts = ExamAttempt.objects.filter(exam__in=exams_qs, completed_at__isnull=False)
-        ex_agg = exam_attempts.aggregate(
+        graded_exam_attempts = exam_attempts.filter(is_graded=True)
+        ex_agg = graded_exam_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+            passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
         )
-        ex_att_count = ex_agg['total'] or 0
+        ex_att_count = exam_attempts.count()
+        ex_graded_count = ex_agg['total'] or 0
         ex_passed_count = ex_agg['passed'] or 0
-        ex_failed_count = max(0, ex_att_count - ex_passed_count)
+        ex_failed_count = max(0, ex_graded_count - ex_passed_count)
         ex_avg_score = round(float(ex_agg['avg'] or 0.0), 1)
-        ex_pass_rate = round((ex_passed_count / ex_att_count) * 100, 1) if ex_att_count > 0 else 0.0
+        ex_pass_rate = round((ex_passed_count / ex_graded_count) * 100, 1) if ex_graded_count > 0 else 0.0
 
-        # Compute Student Performance on Tests
+        # Compute Student Performance on Tests (strictly over graded attempts against each test's pass_mark)
         test_attempts = TestAttempt.objects.filter(test__in=tests_qs, completed_at__isnull=False)
-        ts_agg = test_attempts.aggregate(
+        graded_test_attempts = test_attempts.filter(is_graded=True)
+        ts_agg = graded_test_attempts.aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+            passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
         )
-        ts_att_count = ts_agg['total'] or 0
+        ts_att_count = test_attempts.count()
+        ts_graded_count = ts_agg['total'] or 0
         ts_passed_count = ts_agg['passed'] or 0
-        ts_failed_count = max(0, ts_att_count - ts_passed_count)
+        ts_failed_count = max(0, ts_graded_count - ts_passed_count)
         ts_avg_score = round(float(ts_agg['avg'] or 0.0), 1)
-        ts_pass_rate = round((ts_passed_count / ts_att_count) * 100, 1) if ts_att_count > 0 else 0.0
+        ts_pass_rate = round((ts_passed_count / ts_graded_count) * 100, 1) if ts_graded_count > 0 else 0.0
 
         # Compute Combined / Overall Student Performance
         total_student_submissions = ex_att_count + ts_att_count
+        total_graded_submissions = ex_graded_count + ts_graded_count
         total_passed_count = ex_passed_count + ts_passed_count
-        overall_pass_rate = round((total_passed_count / total_student_submissions) * 100, 1) if total_student_submissions > 0 else 0.0
-        if total_student_submissions > 0:
-            overall_avg_score = round(((ex_avg_score * ex_att_count) + (ts_avg_score * ts_att_count)) / total_student_submissions, 1)
+        overall_pass_rate = round((total_passed_count / total_graded_submissions) * 100, 1) if total_graded_submissions > 0 else 0.0
+        if total_graded_submissions > 0:
+            overall_avg_score = round(((ex_avg_score * ex_graded_count) + (ts_avg_score * ts_graded_count)) / total_graded_submissions, 1)
         else:
             overall_avg_score = 0.0
 
@@ -8324,31 +8644,34 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
             c_tests = tests_qs.filter(models.Q(course=c) | models.Q(course_unit__course=c) | models.Q(additional_courses=c)).distinct()
 
             c_ex_attempts = ExamAttempt.objects.filter(exam__in=c_exams, completed_at__isnull=False)
-            c_ex_agg = c_ex_attempts.aggregate(
+            c_ex_agg = c_ex_attempts.filter(is_graded=True).aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+                passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
             )
-            c_ex_total = c_ex_agg['total'] or 0
+            c_ex_total = c_ex_attempts.count()
+            c_ex_graded = c_ex_agg['total'] or 0
             c_ex_passed = c_ex_agg['passed'] or 0
             c_ex_avg = round(float(c_ex_agg['avg'] or 0.0), 1)
-            c_ex_pass_rate = round((c_ex_passed / c_ex_total) * 100, 1) if c_ex_total > 0 else 0.0
+            c_ex_pass_rate = round((c_ex_passed / c_ex_graded) * 100, 1) if c_ex_graded > 0 else 0.0
 
             c_ts_attempts = TestAttempt.objects.filter(test__in=c_tests, completed_at__isnull=False)
-            c_ts_agg = c_ts_attempts.aggregate(
+            c_ts_agg = c_ts_attempts.filter(is_graded=True).aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+                passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
             )
-            c_ts_total = c_ts_agg['total'] or 0
+            c_ts_total = c_ts_attempts.count()
+            c_ts_graded = c_ts_agg['total'] or 0
             c_ts_passed = c_ts_agg['passed'] or 0
             c_ts_avg = round(float(c_ts_agg['avg'] or 0.0), 1)
-            c_ts_pass_rate = round((c_ts_passed / c_ts_total) * 100, 1) if c_ts_total > 0 else 0.0
+            c_ts_pass_rate = round((c_ts_passed / c_ts_graded) * 100, 1) if c_ts_graded > 0 else 0.0
 
             c_sub_total = c_ex_total + c_ts_total
+            c_graded_total = c_ex_graded + c_ts_graded
             c_passed_total = c_ex_passed + c_ts_passed
-            c_overall_pass_rate = round((c_passed_total / c_sub_total) * 100, 1) if c_sub_total > 0 else 0.0
-            c_overall_avg = round(((c_ex_avg * c_ex_total) + (c_ts_avg * c_ts_total)) / c_sub_total, 1) if c_sub_total > 0 else 0.0
+            c_overall_pass_rate = round((c_passed_total / c_graded_total) * 100, 1) if c_graded_total > 0 else 0.0
+            c_overall_avg = round(((c_ex_avg * c_ex_graded) + (c_ts_avg * c_ts_graded)) / c_graded_total, 1) if c_graded_total > 0 else 0.0
 
             c_units = [u.code for u in assigned_units if u.course_id == c.id]
 
@@ -8365,12 +8688,12 @@ def get_lecturer_assessment_compliance(user, faculty_param=None, academic_year_p
                 'exam_avg_score': c_ex_avg,
                 'exam_pass_rate': c_ex_pass_rate,
                 'exam_passed_count': c_ex_passed,
-                'exam_failed_count': max(0, c_ex_total - c_ex_passed),
+                'exam_failed_count': max(0, c_ex_graded - c_ex_passed),
                 'test_submissions': c_ts_total,
                 'test_avg_score': c_ts_avg,
                 'test_pass_rate': c_ts_pass_rate,
                 'test_passed_count': c_ts_passed,
-                'test_failed_count': max(0, c_ts_total - c_ts_passed),
+                'test_failed_count': max(0, c_ts_graded - c_ts_passed),
                 'total_submissions': c_sub_total,
                 'overall_avg_score': c_overall_avg,
                 'overall_pass_rate': c_overall_pass_rate,
@@ -8699,31 +9022,37 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
 
         if att.completed_at:
             sc = float(att.score or 0.0)
+            t_pm = float(att.test.pass_mark if (att.test and att.test.pass_mark is not None) else (att.test.pass_percentage if (att.test and att.test.pass_percentage is not None) else 0.0))
+            is_t_passed = bool(att.is_graded and sc >= t_pm)
             course_test_completed_students[cid].add(sid)
-            course_test_scores[cid].append(sc)
-            if att.passed or sc >= 50.0:
-                course_test_passed[cid] += 1
+            if att.is_graded:
+                course_test_scores[cid].append(sc)
+                if is_t_passed:
+                    course_test_passed[cid] += 1
 
             if uid:
                 unit_test_completed_students[uid].add(sid)
-                unit_test_scores[uid].append(sc)
-                if att.passed or sc >= 50.0:
-                    unit_test_passed[uid] += 1
+                if att.is_graded:
+                    unit_test_scores[uid].append(sc)
+                    if is_t_passed:
+                        unit_test_passed[uid] += 1
 
             if fid:
                 faculty_test_completed_students[fid].add(sid)
-                faculty_test_scores[fid].append(sc)
-                if att.passed or sc >= 50.0:
-                    faculty_test_passed[fid] += 1
+                if att.is_graded:
+                    faculty_test_scores[fid].append(sc)
+                    if is_t_passed:
+                        faculty_test_passed[fid] += 1
 
-            if sc >= 80.0:
-                grade_counts['distinction'] += 1
-            elif sc >= 65.0:
-                grade_counts['credit'] += 1
-            elif sc >= 50.0:
-                grade_counts['pass'] += 1
-            else:
-                grade_counts['fail'] += 1
+            if att.is_graded:
+                if sc >= 80.0 and is_t_passed:
+                    grade_counts['distinction'] += 1
+                elif sc >= 65.0 and is_t_passed:
+                    grade_counts['credit'] += 1
+                elif is_t_passed:
+                    grade_counts['pass'] += 1
+                else:
+                    grade_counts['fail'] += 1
 
     # Exam attempts indexing
     exam_attempts_qs = ExamAttempt.objects.filter(exam__course__in=courses_qs, completed_at__isnull=False).select_related(
@@ -8737,12 +9066,16 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             exam_attempts_qs = exam_attempts_qs.filter(exam__semester=int(s_clean))
 
     for att in exam_attempts_qs:
+        if not att.is_graded:
+            continue
         sc = float(att.score or 0.0)
-        if sc >= 80.0:
+        e_pm = float(att.exam.pass_mark) if (att.exam and att.exam.pass_mark is not None) else 0.0
+        is_e_passed = bool(sc >= e_pm)
+        if sc >= 80.0 and is_e_passed:
             grade_counts['distinction'] += 1
-        elif sc >= 65.0:
+        elif sc >= 65.0 and is_e_passed:
             grade_counts['credit'] += 1
-        elif sc >= 50.0:
+        elif is_e_passed:
             grade_counts['pass'] += 1
         else:
             grade_counts['fail'] += 1
@@ -8922,6 +9255,8 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
             st_email = st.email if st else ''
             sc = float(att.score or 0.0)
+            ex_pm = float(ex.pass_mark) if ex.pass_mark is not None else 0.0
+            ex_passed = bool(sc >= ex_pm) if att.is_graded else None
 
             fac_map[fid][cid][uid].append({
                 'id': att.id,
@@ -8934,7 +9269,9 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
                 'student_reg_number': st_reg,
                 'student_email': st_email,
                 'score': sc,
-                'passed': sc >= 50.0,
+                'pass_mark': ex_pm,
+                'is_graded': bool(att.is_graded),
+                'passed': ex_passed,
                 'completed_at': att.completed_at.isoformat() if att.completed_at else None,
                 'submission_type': getattr(att, 'submission_type', 'manual'),
                 'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
@@ -8976,6 +9313,8 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             st_reg = (getattr(st, 'reg_number', None) or getattr(st, 'registration_number', None) or (st.username if st else 'N/A'))
             st_email = st.email if st else ''
             sc = float(att.score or 0.0)
+            ts_pm = float(ts.pass_mark if ts.pass_mark is not None else (ts.pass_percentage if ts.pass_percentage is not None else 0.0))
+            ts_passed = bool(sc >= ts_pm) if att.is_graded else None
 
             fac_map[fid][cid][uid].append({
                 'id': att.id,
@@ -8988,7 +9327,9 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
                 'student_reg_number': st_reg,
                 'student_email': st_email,
                 'score': sc,
-                'passed': bool(att.passed or sc >= 50.0),
+                'pass_mark': ts_pm,
+                'is_graded': bool(att.is_graded),
+                'passed': ts_passed,
                 'completed_at': att.completed_at.isoformat() if att.completed_at else None,
                 'submission_type': getattr(att, 'submission_type', 'manual'),
                 'auto_submitted_reason': getattr(att, 'auto_submitted_reason', None),
@@ -9041,23 +9382,27 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
             'courses': c_list
         })
 
-    # Performance and Clearance Graphs Data
+    # Performance and Clearance Graphs Data (only graded attempts, evaluated strictly against each paper's pass_mark)
     exam_grade_counts = {'distinction': 0, 'credit': 0, 'pass': 0, 'fail': 0}
     for att in exam_attempts_qs:
-        if att.completed_at and att.score is not None:
+        if att.completed_at and att.is_graded and att.score is not None:
             sc = float(att.score or 0.0)
-            if sc >= 80.0: exam_grade_counts['distinction'] += 1
-            elif sc >= 65.0: exam_grade_counts['credit'] += 1
-            elif sc >= 50.0: exam_grade_counts['pass'] += 1
+            pm = float(att.exam.pass_mark) if (att.exam and att.exam.pass_mark is not None) else 0.0
+            is_p = bool(sc >= pm)
+            if sc >= 80.0 and is_p: exam_grade_counts['distinction'] += 1
+            elif sc >= 65.0 and is_p: exam_grade_counts['credit'] += 1
+            elif is_p: exam_grade_counts['pass'] += 1
             else: exam_grade_counts['fail'] += 1
 
     test_grade_counts = {'distinction': 0, 'credit': 0, 'pass': 0, 'fail': 0}
     for att in test_attempts_qs:
-        if att.completed_at and att.score is not None:
+        if att.completed_at and att.is_graded and att.score is not None:
             sc = float(att.score or 0.0)
-            if sc >= 80.0: test_grade_counts['distinction'] += 1
-            elif sc >= 65.0: test_grade_counts['credit'] += 1
-            elif sc >= 50.0: test_grade_counts['pass'] += 1
+            pm = float(att.test.pass_mark if (att.test and att.test.pass_mark is not None) else (att.test.pass_percentage if (att.test and att.test.pass_percentage is not None) else 0.0))
+            is_p = bool(sc >= pm)
+            if sc >= 80.0 and is_p: test_grade_counts['distinction'] += 1
+            elif sc >= 65.0 and is_p: test_grade_counts['credit'] += 1
+            elif is_p: test_grade_counts['pass'] += 1
             else: test_grade_counts['fail'] += 1
 
     if assessment_type_param == 'exams':
@@ -9067,9 +9412,9 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     else:
         active_grade_counts = { k: exam_grade_counts[k] + test_grade_counts[k] for k in exam_grade_counts }
 
-    total_graded = sum(active_grade_counts.values()) or 1
-    total_exam_graded = sum(exam_grade_counts.values()) or 1
-    total_test_graded = sum(test_grade_counts.values()) or 1
+    total_graded = sum(active_grade_counts.values())
+    total_exam_graded = sum(exam_grade_counts.values())
+    total_test_graded = sum(test_grade_counts.values())
 
     total_students_count = student_qs.count()
     all_attempted_students = set()
@@ -9083,12 +9428,14 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     all_completed_attempts = []
     if include_tests:
         for att in test_attempts_qs:
-            if att.completed_at and att.score is not None:
-                all_completed_attempts.append(('test', att.completed_at, float(att.score)))
+            if att.completed_at and att.is_graded and att.score is not None:
+                pm = float(att.test.pass_mark if (att.test and att.test.pass_mark is not None) else (att.test.pass_percentage if (att.test and att.test.pass_percentage is not None) else 0.0))
+                all_completed_attempts.append(('test', att.completed_at, float(att.score), float(att.score) >= pm))
     if include_exams:
         for att in exam_attempts_qs:
-            if att.completed_at and att.score is not None:
-                all_completed_attempts.append(('exam', att.completed_at, float(att.score)))
+            if att.completed_at and att.is_graded and att.score is not None:
+                pm = float(att.exam.pass_mark) if (att.exam and att.exam.pass_mark is not None) else 0.0
+                all_completed_attempts.append(('exam', att.completed_at, float(att.score), float(att.score) >= pm))
 
     all_completed_attempts.sort(key=lambda x: x[1])
 
@@ -9096,14 +9443,14 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
     if all_completed_attempts:
         n_chunks = min(5, len(all_completed_attempts))
         chunk_size = max(1, len(all_completed_attempts) // n_chunks)
-        
+
         for i in range(0, len(all_completed_attempts), chunk_size):
             chunk = all_completed_attempts[i:i + chunk_size]
             if not chunk:
                 continue
             idx = len(performance_trends) + 1
             scores = [x[2] for x in chunk]
-            passed = [s for s in scores if s >= 50.0]
+            passed = [x for x in chunk if x[3]]
             start_date = chunk[0][1].strftime('%d %b')
             end_date = chunk[-1][1].strftime('%d %b')
             date_label = start_date if start_date == end_date else f"{start_date} - {end_date}"
@@ -9114,13 +9461,6 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
                 'pass_rate': round((len(passed) / len(scores)) * 100, 1),
                 'attempts_count': len(chunk),
             })
-    else:
-        performance_trends = [
-            {'period': 'Phase 1', 'date_range': 'Week 1-3', 'avg_score': 68.5, 'pass_rate': 74.0, 'attempts_count': 0},
-            {'period': 'Phase 2', 'date_range': 'Week 4-6', 'avg_score': 71.2, 'pass_rate': 78.5, 'attempts_count': 0},
-            {'period': 'Phase 3', 'date_range': 'Week 7-9', 'avg_score': 74.0, 'pass_rate': 82.0, 'attempts_count': 0},
-            {'period': 'Phase 4', 'date_range': 'Week 10-12', 'avg_score': 76.8, 'pass_rate': 85.5, 'attempts_count': 0},
-        ]
 
     clearance_decision = {
         'total_students': total_students_count,
@@ -9146,35 +9486,35 @@ def compute_academic_reports_analytics(user, faculty_param=None, course_param=No
         },
         'grade_distribution': {
             'distinction': active_grade_counts['distinction'],
-            'distinction_pct': round((active_grade_counts['distinction'] / total_graded) * 100, 1),
+            'distinction_pct': round((active_grade_counts['distinction'] / total_graded) * 100, 1) if total_graded > 0 else 0.0,
             'credit': active_grade_counts['credit'],
-            'credit_pct': round((active_grade_counts['credit'] / total_graded) * 100, 1),
+            'credit_pct': round((active_grade_counts['credit'] / total_graded) * 100, 1) if total_graded > 0 else 0.0,
             'pass': active_grade_counts['pass'],
-            'pass_pct': round((active_grade_counts['pass'] / total_graded) * 100, 1),
+            'pass_pct': round((active_grade_counts['pass'] / total_graded) * 100, 1) if total_graded > 0 else 0.0,
             'fail': active_grade_counts['fail'],
-            'fail_pct': round((active_grade_counts['fail'] / total_graded) * 100, 1),
+            'fail_pct': round((active_grade_counts['fail'] / total_graded) * 100, 1) if total_graded > 0 else 0.0,
             'total_graded': total_graded,
         },
         'exam_grade_distribution': {
             'distinction': exam_grade_counts['distinction'],
-            'distinction_pct': round((exam_grade_counts['distinction'] / total_exam_graded) * 100, 1),
+            'distinction_pct': round((exam_grade_counts['distinction'] / total_exam_graded) * 100, 1) if total_exam_graded > 0 else 0.0,
             'credit': exam_grade_counts['credit'],
-            'credit_pct': round((exam_grade_counts['credit'] / total_exam_graded) * 100, 1),
+            'credit_pct': round((exam_grade_counts['credit'] / total_exam_graded) * 100, 1) if total_exam_graded > 0 else 0.0,
             'pass': exam_grade_counts['pass'],
-            'pass_pct': round((exam_grade_counts['pass'] / total_exam_graded) * 100, 1),
+            'pass_pct': round((exam_grade_counts['pass'] / total_exam_graded) * 100, 1) if total_exam_graded > 0 else 0.0,
             'fail': exam_grade_counts['fail'],
-            'fail_pct': round((exam_grade_counts['fail'] / total_exam_graded) * 100, 1),
+            'fail_pct': round((exam_grade_counts['fail'] / total_exam_graded) * 100, 1) if total_exam_graded > 0 else 0.0,
             'total_graded': total_exam_graded,
         },
         'test_grade_distribution': {
             'distinction': test_grade_counts['distinction'],
-            'distinction_pct': round((test_grade_counts['distinction'] / total_test_graded) * 100, 1),
+            'distinction_pct': round((test_grade_counts['distinction'] / total_test_graded) * 100, 1) if total_test_graded > 0 else 0.0,
             'credit': test_grade_counts['credit'],
-            'credit_pct': round((test_grade_counts['credit'] / total_test_graded) * 100, 1),
+            'credit_pct': round((test_grade_counts['credit'] / total_test_graded) * 100, 1) if total_test_graded > 0 else 0.0,
             'pass': test_grade_counts['pass'],
-            'pass_pct': round((test_grade_counts['pass'] / total_test_graded) * 100, 1),
+            'pass_pct': round((test_grade_counts['pass'] / total_test_graded) * 100, 1) if total_test_graded > 0 else 0.0,
             'fail': test_grade_counts['fail'],
-            'fail_pct': round((test_grade_counts['fail'] / total_test_graded) * 100, 1),
+            'fail_pct': round((test_grade_counts['fail'] / total_test_graded) * 100, 1) if total_test_graded > 0 else 0.0,
             'total_graded': total_test_graded,
         },
         'active_assessment_type': assessment_type_param or 'all',
@@ -9362,23 +9702,25 @@ class ReportsViewSet(viewsets.ViewSet):
                 exam_attempts = exam_attempts.filter(exam__semester=int(s_clean))
                 test_attempts = test_attempts.filter(test__semester=int(s_clean))
 
-        exam_agg = exam_attempts.aggregate(
+        exam_agg = exam_attempts.filter(is_graded=True).aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+            passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
         )
-        exam_total = exam_agg['total'] or 0
+        exam_total = exam_attempts.count()
+        exam_graded_total = exam_agg['total'] or 0
         avg_exam_score = round(float(exam_agg['avg'] or 0.0), 1)
-        exam_pass_rate = round(((exam_agg['passed'] or 0) / exam_total) * 100, 1) if exam_total > 0 else 0.0
+        exam_pass_rate = round(((exam_agg['passed'] or 0) / exam_graded_total) * 100, 1) if exam_graded_total > 0 else 0.0
 
-        test_agg = test_attempts.aggregate(
+        test_agg = test_attempts.filter(is_graded=True).aggregate(
             total=models.Count('id'),
             avg=models.Avg('score'),
-            passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+            passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
         )
-        test_total = test_agg['total'] or 0
+        test_total = test_attempts.count()
+        test_graded_total = test_agg['total'] or 0
         avg_test_score = round(float(test_agg['avg'] or 0.0), 1)
-        test_pass_rate = round(((test_agg['passed'] or 0) / test_total) * 100, 1) if test_total > 0 else 0.0
+        test_pass_rate = round(((test_agg['passed'] or 0) / test_graded_total) * 100, 1) if test_graded_total > 0 else 0.0
 
         if assessment_type_param in ['exams', 'exam']:
             active_submissions = exam_total
@@ -9390,8 +9732,9 @@ class ReportsViewSet(viewsets.ViewSet):
             active_pass_rate = test_pass_rate
         else:
             active_submissions = exam_total + test_total
-            active_avg_score = round((avg_exam_score + avg_test_score) / 2, 1) if (exam_total and test_total) else (avg_exam_score or avg_test_score)
-            active_pass_rate = round(((exam_agg['passed'] or 0) + (test_agg['passed'] or 0)) / ((exam_total + test_total) or 1) * 100, 1) if (exam_total + test_total) > 0 else 0.0
+            active_graded_total = exam_graded_total + test_graded_total
+            active_avg_score = round(((avg_exam_score * exam_graded_total) + (avg_test_score * test_graded_total)) / active_graded_total, 1) if active_graded_total > 0 else 0.0
+            active_pass_rate = round(((exam_agg['passed'] or 0) + (test_agg['passed'] or 0)) / active_graded_total * 100, 1) if active_graded_total > 0 else 0.0
 
         # Optimized single-pass clearance computation with preloaded lookup sets
         acad_effective = academic_year_param if (academic_year_param and str(academic_year_param).strip().upper() not in ['ALL', 'NONE', 'NULL', 'UNDEFINED', '']) else '2026/2027'
@@ -9486,19 +9829,23 @@ class ReportsViewSet(viewsets.ViewSet):
             'active_pass_rate': active_pass_rate,
             'exam_metrics': {
                 'total_submissions': exam_total,
+                'graded_submissions': exam_graded_total,
+                'ungraded_submissions': max(0, exam_total - exam_graded_total),
                 'avg_score': avg_exam_score,
                 'pass_rate': exam_pass_rate,
                 'passed_count': exam_agg['passed'] or 0,
-                'failed_count': max(0, exam_total - (exam_agg['passed'] or 0)),
+                'failed_count': max(0, exam_graded_total - (exam_agg['passed'] or 0)),
                 'total_papers': total_exams,
                 'approved_papers': approved_exams,
             },
             'test_metrics': {
                 'total_submissions': test_total,
+                'graded_submissions': test_graded_total,
+                'ungraded_submissions': max(0, test_total - test_graded_total),
                 'avg_score': avg_test_score,
                 'pass_rate': test_pass_rate,
                 'passed_count': test_agg['passed'] or 0,
-                'failed_count': max(0, test_total - (test_agg['passed'] or 0)),
+                'failed_count': max(0, test_graded_total - (test_agg['passed'] or 0)),
                 'total_papers': total_tests,
                 'published_papers': published_tests,
             },
@@ -9535,16 +9882,18 @@ class ReportsViewSet(viewsets.ViewSet):
                     completed_at__isnull=False
                 ).distinct()
 
-                ex_fac_agg = fac_exam_attempts.aggregate(
+                ex_fac_agg = fac_exam_attempts.filter(is_graded=True).aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+                    passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
                 )
-                ts_fac_agg = fac_test_attempts.aggregate(
+                ts_fac_agg = fac_test_attempts.filter(is_graded=True).aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+                    passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
                 )
-                ex_fac_total = ex_fac_agg['total'] or 0
-                ts_fac_total = ts_fac_agg['total'] or 0
+                ex_fac_total = fac_exam_attempts.count()
+                ex_fac_graded = ex_fac_agg['total'] or 0
+                ts_fac_total = fac_test_attempts.count()
+                ts_fac_graded = ts_fac_agg['total'] or 0
 
                 faculty_submissions.append({
                     'faculty_id': fac.id,
@@ -9554,8 +9903,8 @@ class ReportsViewSet(viewsets.ViewSet):
                     'total_exam_submissions': ex_fac_total,
                     'total_test_submissions': ts_fac_total,
                     'total_submissions': ex_fac_total + ts_fac_total,
-                    'exam_pass_rate': round(((ex_fac_agg['passed'] or 0) / ex_fac_total) * 100, 1) if ex_fac_total > 0 else 0.0,
-                    'test_pass_rate': round(((ts_fac_agg['passed'] or 0) / ts_fac_total) * 100, 1) if ts_fac_total > 0 else 0.0,
+                    'exam_pass_rate': round(((ex_fac_agg['passed'] or 0) / ex_fac_graded) * 100, 1) if ex_fac_graded > 0 else 0.0,
+                    'test_pass_rate': round(((ts_fac_agg['passed'] or 0) / ts_fac_graded) * 100, 1) if ts_fac_graded > 0 else 0.0,
                 })
 
             res_data['faculty_submissions'] = faculty_submissions
@@ -9564,24 +9913,24 @@ class ReportsViewSet(viewsets.ViewSet):
             student_exam_attempts = ExamAttempt.objects.filter(student=user, completed_at__isnull=False).select_related('exam')
             student_test_attempts = TestAttempt.objects.filter(student=user, completed_at__isnull=False).select_related('test')
 
-            ex_st_agg = student_exam_attempts.aggregate(
+            ex_st_agg = student_exam_attempts.filter(is_graded=True, exam__is_results_released=True).aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+                passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
             )
-            ts_st_agg = student_test_attempts.aggregate(
+            ts_st_agg = student_test_attempts.filter(is_graded=True, test__is_results_released=True).aggregate(
                 total=models.Count('id'),
                 avg=models.Avg('score'),
-                passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+                passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
             )
 
-            res_data['exams_done'] = ex_st_agg['total'] or 0
+            res_data['exams_done'] = student_exam_attempts.count()
             res_data['exams_passed'] = ex_st_agg['passed'] or 0
-            res_data['exams_failed'] = max(0, res_data['exams_done'] - res_data['exams_passed'])
+            res_data['exams_failed'] = max(0, (ex_st_agg['total'] or 0) - res_data['exams_passed'])
 
-            res_data['tests_done'] = ts_st_agg['total'] or 0
+            res_data['tests_done'] = student_test_attempts.count()
             res_data['tests_passed'] = ts_st_agg['passed'] or 0
-            res_data['tests_failed'] = max(0, res_data['tests_done'] - res_data['tests_passed'])
+            res_data['tests_failed'] = max(0, (ts_st_agg['total'] or 0) - res_data['tests_passed'])
 
             res_data['average_exam_score'] = round(float(ex_st_agg['avg'] or 0.0), 1)
             res_data['average_test_score'] = round(float(ts_st_agg['avg'] or 0.0), 1)
@@ -9633,19 +9982,35 @@ class ReportsViewSet(viewsets.ViewSet):
                 latest_exam_att = exam_by_unit.get(unit.id) or exam_by_course.get(unit.course_id)
                 latest_test_att = test_by_unit.get(unit.id) or test_by_course.get(unit.course_id)
 
-                exam_score = float(latest_exam_att.score or 0.0) if (latest_exam_att and latest_exam_att.score is not None) else 0.0
-                test_score = float(latest_test_att.score or 0.0) if (latest_test_att and latest_test_att.score is not None) else 0.0
+                exam_visible = bool(latest_exam_att and latest_exam_att.is_graded and latest_exam_att.exam and latest_exam_att.exam.is_results_released)
+                test_visible = bool(latest_test_att and latest_test_att.is_graded and latest_test_att.test and latest_test_att.test.is_results_released)
+                exam_score = float(latest_exam_att.score or 0.0) if exam_visible else None
+                test_score = float(latest_test_att.score or 0.0) if test_visible else None
+                exam_pm = float(latest_exam_att.exam.pass_mark) if (latest_exam_att and latest_exam_att.exam and latest_exam_att.exam.pass_mark is not None) else 0.0
+                test_pm = float(latest_test_att.test.pass_mark if (latest_test_att and latest_test_att.test and latest_test_att.test.pass_mark is not None) else (latest_test_att.test.pass_percentage if (latest_test_att and latest_test_att.test and latest_test_att.test.pass_percentage is not None) else 0.0))
+
+                if not (latest_exam_att or latest_test_att):
+                    unit_status = 'NO SUBMISSIONS'
+                elif (latest_exam_att and not exam_visible) or (latest_test_att and not test_visible):
+                    if (exam_visible and exam_score >= exam_pm) or (test_visible and test_score >= test_pm):
+                        unit_status = 'PASSED'
+                    else:
+                        unit_status = 'UNGRADED / WITHHELD'
+                elif (exam_visible and exam_score >= exam_pm) or (test_visible and test_score >= test_pm):
+                    unit_status = 'PASSED'
+                else:
+                    unit_status = 'FAILED'
 
                 course_reports.append({
                     'id': unit.id,
                     'code': unit.code,
                     'name': unit.name,
                     'course_code': unit.course.code if unit.course else '',
-                    'exam_score': exam_score,
-                    'test_score': test_score,
+                    'exam_score': exam_score if exam_score is not None else 0.0,
+                    'test_score': test_score if test_score is not None else 0.0,
                     'has_exam_submission': bool(latest_exam_att),
                     'has_test_submission': bool(latest_test_att),
-                    'status': 'PASSED' if (exam_score >= 50.0 or test_score >= 50.0) else ('NO SUBMISSIONS (0%)' if not (latest_exam_att or latest_test_att) else 'FAILED')
+                    'status': unit_status
                 })
             res_data['course_reports'] = course_reports
 
@@ -9706,20 +10071,22 @@ class ReportsViewSet(viewsets.ViewSet):
                 res_data['exams_created'] = lecturer_exams.count()
                 res_data['tests_created'] = lecturer_tests.count()
 
-                lex_agg = lecturer_exam_att.aggregate(
+                lex_agg = lecturer_exam_att.filter(is_graded=True).aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('exam__pass_mark')))
+                    passed=models.Count('id', filter=models.Q(score__gte=models.F('exam__pass_mark')))
                 )
-                lts_agg = lecturer_test_att.aggregate(
+                lts_agg = lecturer_test_att.filter(is_graded=True).aggregate(
                     total=models.Count('id'),
-                    passed=models.Count('id', filter=models.Q(passed=True) | models.Q(score__gte=models.F('test__pass_percentage')))
+                    passed=models.Count('id', filter=models.Q(score__gte=models.F('test__pass_mark')))
                 )
-                lex_total = lex_agg['total'] or 0
-                lts_total = lts_agg['total'] or 0
+                lex_total = lecturer_exam_att.count()
+                lex_graded = lex_agg['total'] or 0
+                lts_total = lecturer_test_att.count()
+                lts_graded = lts_agg['total'] or 0
                 res_data['total_exam_submissions'] = lex_total
                 res_data['total_test_submissions'] = lts_total
-                res_data['exam_pass_rate'] = round(((lex_agg['passed'] or 0) / lex_total) * 100, 1) if lex_total > 0 else 0.0
-                res_data['test_pass_rate'] = round(((lts_agg['passed'] or 0) / lts_total) * 100, 1) if lts_total > 0 else 0.0
+                res_data['exam_pass_rate'] = round(((lex_agg['passed'] or 0) / lex_graded) * 100, 1) if lex_graded > 0 else 0.0
+                res_data['test_pass_rate'] = round(((lts_agg['passed'] or 0) / lts_graded) * 100, 1) if lts_graded > 0 else 0.0
 
         return Response(res_data)
 
@@ -10297,11 +10664,12 @@ class SystemLogViewSet(viewsets.ReadOnlyModelViewSet):
         response['Content-Disposition'] = f'attachment; filename="System_Audit_Logs_{timezone.now().strftime("%Y%m%d_%H%M")}.csv"'
 
         writer = csv.writer(response)
-        writer.writerow(['Timestamp', 'Level', 'User', 'Role', 'Action Event', 'Audit Details', 'IP Address'])
+        writer.writerow(['Timestamp (EAT)', 'Level', 'User', 'Role', 'Action Event', 'Audit Details', 'IP Address'])
 
         for log in qs:
+            ts_eat = timezone.localtime(log.timestamp).strftime('%Y-%m-%d %H:%M:%S EAT') if log.timestamp else ''
             writer.writerow([
-                log.timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+                ts_eat,
                 log.level,
                 log.user.username if log.user else 'System',
                 log.user.role if log.user else 'N/A',
@@ -11146,14 +11514,17 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 update_fields.append('camera_state')
 
             if should_append_event:
+                from .middleware import get_current_client_ip
                 events.append({
                     'timestamp': now_eat,
+                    'timestamp_iso': now.isoformat(),
                     'ts_epoch': int(now.timestamp()),
                     'state': normalized_state,
                     'is_camera_active': bool(is_camera_active),
                     'is_mic_active': bool(is_mic_active),
                     'severity': 'WARNING' if is_violation else 'INFO',
                     'details': event_detail,
+                    'ip_address': get_current_client_ip(),
                 })
                 attempt.camera_events = events
                 update_fields.append('camera_events')
@@ -11246,6 +11617,56 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             'face_not_visible_incidents': sum(1 for e in events_now if (e.get('state') or '').lower() == 'face_not_visible'),
             'camera_violation_count': getattr(attempt, 'camera_violation_count', 0) if attempt else 0,
             'snapshot_id': snapshot.id,
+            'ip_address': snapshot.ip_address,
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'])
+    def log_telemetry(self, request):
+        """
+        Records student inactivity, network disconnection/reconnection, and progress checkpoint
+        telemetry events with accurate server-side EAT timestamps and real client IP addresses.
+        """
+        student = request.user
+        assessment_type = (request.data.get('assessment_type') or 'exam').strip().lower()
+        exam_id = request.data.get('exam_id')
+        test_id = request.data.get('test_id')
+        attempt_id = request.data.get('attempt_id')
+        answered_count = request.data.get('answered_count')
+        events = request.data.get('events')
+        if not isinstance(events, list):
+            events = [{
+                'event_type': request.data.get('event_type') or 'PROGRESS',
+                'details': request.data.get('details') or '',
+                'idle_seconds': request.data.get('idle_seconds'),
+                'offline_duration_seconds': request.data.get('offline_duration_seconds'),
+                'answered_count': answered_count,
+                'client_timestamp': request.data.get('client_timestamp'),
+            }]
+
+        paper_title = 'Assessment'
+        if assessment_type == 'exam' and exam_id:
+            ex = Exam.objects.filter(id=exam_id).first()
+            if ex:
+                paper_title = ex.title
+        elif test_id:
+            ts = Test.objects.filter(id=test_id).first()
+            if ts:
+                paper_title = ts.title
+
+        logged_count = _log_assessment_telemetry_events(
+            user=student,
+            assessment_type=assessment_type,
+            paper_title=paper_title,
+            attempt_id=attempt_id or 0,
+            events=events,
+            answered_count=answered_count,
+        )
+        from .middleware import get_current_client_ip
+        return Response({
+            'status': 'telemetry_logged',
+            'logged_count': logged_count,
+            'server_time_eat': timezone.localtime(timezone.now()).strftime('%Y-%m-%d %H:%M:%S EAT'),
+            'ip_address': get_current_client_ip(),
         }, status=status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['post'])
@@ -11760,7 +12181,7 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             'Record Type', 'Timestamp (EAT)', 'Student Name', 'Username', 'Reg Number',
             'Faculty Code', 'Faculty Name', 'Assessment Type', 'Assessment Title',
             'Course Code', 'Course Unit', 'Camera State', 'Camera Active', 'Mic Active',
-            'Tab Switches', 'Flag / Audit Details', 'Snapshot ID'
+            'Tab Switches', 'IP Address', 'Flag / Audit Details', 'Snapshot ID'
         ])
 
         student_ids = set()
@@ -11799,11 +12220,12 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 'Yes' if snap.is_camera_active else 'No',
                 'Yes' if getattr(snap, 'is_mic_active', True) else 'No',
                 snap.tab_switches_count,
+                snap.ip_address or '',
                 snap.flag_reason or 'Normal Capture',
                 snap.id,
             ])
 
-        # Also append matching SystemLog proctoring/security events for the same scope & date window
+        # Also append matching SystemLog proctoring/security/inactivity/network events for the same scope & date window
         proctor_actions = [
             'PROCTORING_CAMERA_OFF_VIOLATION',
             'PROCTORING_CAMERA_BLOCKED_VIOLATION',
@@ -11814,6 +12236,14 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
             'TAB_SWITCH_SECURITY_ALERT',
             'PROCTOR_WARNING_ISSUED',
             'PROCTOR_ATTEMPT_TERMINATED',
+            'EXAM_NETWORK_LOST',
+            'EXAM_NETWORK_RESTORED',
+            'EXAM_INACTIVITY_DETECTED',
+            'EXAM_ACTIVITY_RESUMED',
+            'TEST_NETWORK_LOST',
+            'TEST_NETWORK_RESTORED',
+            'TEST_INACTIVITY_DETECTED',
+            'TEST_ACTIVITY_RESUMED',
         ]
         logs_qs = SystemLog.objects.select_related('user', 'user__faculty').filter(action__in=proctor_actions).order_by('-timestamp')
         user = request.user
@@ -11880,6 +12310,7 @@ class ProctoringMonitorViewSet(viewsets.ModelViewSet):
                 '',
                 '',
                 '',
+                log_entry.ip_address or '',
                 log_entry.details or '',
                 '',
             ])

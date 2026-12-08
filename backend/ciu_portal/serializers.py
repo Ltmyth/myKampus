@@ -602,6 +602,8 @@ class ExamSerializer(serializers.ModelSerializer):
     special_students_details = serializers.SerializerMethodField()
     status = serializers.SerializerMethodField()
     pass_percentage = serializers.FloatField(source='pass_mark', read_only=True)
+    paper_total_points = serializers.SerializerMethodField()
+    effective_max_score = serializers.SerializerMethodField()
 
     def to_internal_value(self, data):
         mutable_data = data.copy() if hasattr(data, 'copy') else dict(data)
@@ -609,6 +611,20 @@ class ExamSerializer(serializers.ModelSerializer):
             mutable_data['pass_percentage'] = mutable_data['pass_mark']
         elif 'pass_percentage' in mutable_data and 'pass_mark' not in mutable_data:
             mutable_data['pass_mark'] = mutable_data['pass_percentage']
+        if 'max_score' in mutable_data and mutable_data.get('max_score') in ('', 'null', 'None'):
+            mutable_data['max_score'] = None
+        if 'exam_weight_percentage' in mutable_data and mutable_data.get('exam_weight_percentage') not in (None, ''):
+            try:
+                ew = float(mutable_data['exam_weight_percentage'])
+                mutable_data['coursework_weight_percentage'] = round(max(0.0, min(100.0, 100.0 - ew)), 2)
+            except (ValueError, TypeError):
+                pass
+        elif 'coursework_weight_percentage' in mutable_data and mutable_data.get('coursework_weight_percentage') not in (None, ''):
+            try:
+                cw = float(mutable_data['coursework_weight_percentage'])
+                mutable_data['exam_weight_percentage'] = round(max(0.0, min(100.0, 100.0 - cw)), 2)
+            except (ValueError, TypeError):
+                pass
         target_course_ids = mutable_data.get('target_course_ids')
         primary_course = mutable_data.get('course')
         if target_course_ids and isinstance(target_course_ids, list):
@@ -658,7 +674,24 @@ class ExamSerializer(serializers.ModelSerializer):
                 attrs['pass_mark'] = 50.0
             elif val < 0.0 or val > 100.0:
                 raise serializers.ValidationError({"pass_mark": "Pass mark must be a percentage score between 0 and 100."})
+        if 'max_score' in attrs and attrs['max_score'] is not None:
+            if float(attrs['max_score']) <= 0.0:
+                raise serializers.ValidationError({"max_score": "Maximum exam score must be greater than 0."})
+        if 'exam_weight_percentage' in attrs and attrs['exam_weight_percentage'] is not None:
+            ew = float(attrs['exam_weight_percentage'])
+            if ew < 0.0 or ew > 100.0:
+                raise serializers.ValidationError({"exam_weight_percentage": "Exam weight contribution must be between 0 and 100%."})
+            attrs['coursework_weight_percentage'] = round(100.0 - ew, 2)
         return attrs
+
+    def get_paper_total_points(self, obj):
+        total = sum(float(q.points or 0.0) for q in obj.questions.all())
+        return round(total, 2)
+
+    def get_effective_max_score(self, obj):
+        if obj.max_score is not None and float(obj.max_score) > 0:
+            return round(float(obj.max_score), 2)
+        return self.get_paper_total_points(obj)
 
     def get_approved_by_name(self, obj):
         if obj.approved_by:
@@ -870,10 +903,19 @@ def _compute_attempt_points_breakdown(obj, assessment_type='exam'):
         return {
             'earned_points': 0.0,
             'total_points': 0.0,
+            'configured_max_score': None,
+            'effective_max_score': 0.0,
             'mcq_earned_points': 0.0,
             'mcq_total_points': 0.0,
             'structured_earned_points': 0.0,
             'structured_total_points': 0.0,
+            'question_count': 0,
+            'counted_question_ids': [],
+            'excluded_question_ids': [],
+            'exam_weight_percentage': 100.0,
+            'coursework_weight_percentage': 0.0,
+            'weighted_contribution': 0.0,
+            'final_score': round(float(getattr(obj, 'score', 0.0) or 0.0), 2),
             'computed_score_percentage': float(getattr(obj, 'score', 0.0) or 0.0),
         }
 
@@ -887,14 +929,20 @@ def _compute_attempt_points_breakdown(obj, assessment_type='exam'):
     mcq_earned = 0.0
     structured_total = 0.0
     structured_earned = 0.0
+    counted_question_ids = []
+    excluded_question_ids = []
 
     for q in questions:
-        q_pts = float(getattr(q, 'points', 1.0) or 1.0)
+        q_pts = float(getattr(q, 'points', 0.0) or 0.0)
         total_pts += q_pts
         q_key = str(q.id)
         q_grade_info = structured_grades.get(q_key)
         if q_grade_info is None and q.id in structured_grades:
             q_grade_info = structured_grades.get(q.id)
+
+        include_in_total = True
+        if isinstance(q_grade_info, dict) and 'include_in_total' in q_grade_info:
+            include_in_total = bool(q_grade_info.get('include_in_total'))
 
         raw_ans = answers.get(q_key)
         if raw_ans is None and q.id in answers:
@@ -920,8 +968,12 @@ def _compute_attempt_points_breakdown(obj, assessment_type='exam'):
             else:
                 expected = getattr(q, 'correct_option', None) if assessment_type == 'exam' else getattr(q, 'correct_answer', None)
                 pts_val = q_pts if (raw_ans is not None and expected and ans_text.upper() == str(expected).strip().upper()) else 0.0
-            mcq_earned += pts_val
-            earned_pts += pts_val
+            if include_in_total:
+                mcq_earned += pts_val
+                earned_pts += pts_val
+                counted_question_ids.append(q.id)
+            else:
+                excluded_question_ids.append(q.id)
         else:
             structured_total += q_pts
             if has_manual_override:
@@ -935,17 +987,59 @@ def _compute_attempt_points_breakdown(obj, assessment_type='exam'):
                 pts_val = q_pts if (raw_ans is not None and expected and ans_text.lower() == str(expected).strip().lower()) else 0.0
             else:
                 pts_val = 0.0
-            structured_earned += pts_val
-            earned_pts += pts_val
+            if include_in_total:
+                structured_earned += pts_val
+                earned_pts += pts_val
+                counted_question_ids.append(q.id)
+            else:
+                excluded_question_ids.append(q.id)
 
-    computed_pct = round((earned_pts / total_pts * 100.0), 2) if total_pts > 0 else 0.0
+    earned_rounded = round(earned_pts, 2)
+    total_rounded = round(total_pts, 2)
+
+    configured_max = None
+    if assessment_type == 'exam':
+        raw_max = getattr(parent, 'max_score', None)
+        if raw_max is not None and float(raw_max) > 0:
+            configured_max = round(float(raw_max), 2)
+
+    effective_max = configured_max if configured_max is not None else total_rounded
+    computed_pct = round((earned_pts / effective_max * 100.0), 2) if effective_max > 0 else 0.0
+
+    exam_weight = 100.0
+    coursework_weight = 0.0
+    if assessment_type == 'exam':
+        raw_ew = getattr(parent, 'exam_weight_percentage', None)
+        if raw_ew is not None:
+            exam_weight = round(min(max(0.0, float(raw_ew)), 100.0), 2)
+            coursework_weight = round(100.0 - exam_weight, 2)
+
+    weighted_contribution = round((computed_pct / 100.0) * exam_weight, 2)
+
+    # When lecturer configures exam max_score (e.g. out of 50, 60, or 100), percentage_score is
+    # the exam's normalized percentage against max_score; when max_score is left blank on existing
+    # exams, cumulative earned_points stays directly as the final score.
+    if assessment_type == 'exam':
+        final_score = computed_pct if configured_max is not None else earned_rounded
+    else:
+        final_score = computed_pct
+
     return {
-        'earned_points': round(earned_pts, 2),
-        'total_points': round(total_pts, 2),
+        'earned_points': earned_rounded,
+        'total_points': total_rounded,
+        'configured_max_score': configured_max,
+        'effective_max_score': effective_max,
         'mcq_earned_points': round(mcq_earned, 2),
         'mcq_total_points': round(mcq_total, 2),
         'structured_earned_points': round(structured_earned, 2),
         'structured_total_points': round(structured_total, 2),
+        'question_count': len(questions),
+        'counted_question_ids': counted_question_ids,
+        'excluded_question_ids': excluded_question_ids,
+        'exam_weight_percentage': exam_weight,
+        'coursework_weight_percentage': coursework_weight,
+        'weighted_contribution': weighted_contribution,
+        'final_score': final_score,
         'computed_score_percentage': computed_pct,
     }
 
@@ -994,6 +1088,13 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     points_breakdown = serializers.SerializerMethodField()
     earned_points = serializers.SerializerMethodField()
     total_points = serializers.SerializerMethodField()
+    exam_max_score = serializers.SerializerMethodField()
+    effective_max_score = serializers.SerializerMethodField()
+    percentage_score = serializers.SerializerMethodField()
+    exam_weight_percentage = serializers.SerializerMethodField()
+    coursework_weight_percentage = serializers.SerializerMethodField()
+    weighted_contribution = serializers.SerializerMethodField()
+    excluded_question_ids = serializers.SerializerMethodField()
 
     class Meta:
         model = ExamAttempt
@@ -1011,9 +1112,9 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
         return timezone.localtime(obj.completed_at).strftime('%Y-%m-%d %H:%M:%S EAT')
 
     def get_pass_mark(self, obj):
-        if not obj.exam:
-            return 50.0
-        return float(getattr(obj.exam, 'pass_mark', 50.0) or 50.0)
+        if not obj.exam or obj.exam.pass_mark is None:
+            return 0.0
+        return float(obj.exam.pass_mark)
 
     def get_proctoring_summary(self, obj):
         return _build_attempt_proctoring_summary(obj, assessment_type='exam')
@@ -1033,17 +1134,41 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
     def get_total_points(self, obj):
         return self._get_exam_points(obj)['total_points']
 
+    def get_exam_max_score(self, obj):
+        return self._get_exam_points(obj)['configured_max_score']
+
+    def get_effective_max_score(self, obj):
+        return self._get_exam_points(obj)['effective_max_score']
+
+    def get_percentage_score(self, obj):
+        return self._get_exam_points(obj)['computed_score_percentage']
+
+    def get_exam_weight_percentage(self, obj):
+        return self._get_exam_points(obj)['exam_weight_percentage']
+
+    def get_coursework_weight_percentage(self, obj):
+        return self._get_exam_points(obj)['coursework_weight_percentage']
+
+    def get_weighted_contribution(self, obj):
+        return self._get_exam_points(obj)['weighted_contribution']
+
+    def get_excluded_question_ids(self, obj):
+        return self._get_exam_points(obj)['excluded_question_ids']
+
     def get_pass_percentage(self, obj):
-        if not obj.exam:
-            return 50.0
-        return float(getattr(obj.exam, 'pass_mark', 50.0) or 50.0)
+        if not obj.exam or obj.exam.pass_mark is None:
+            return 0.0
+        return float(obj.exam.pass_mark)
 
     def get_security_logs(self, obj):
         from .models import SystemLog
         from django.utils import timezone
         logs_qs = SystemLog.objects.filter(
-            user=obj.student,
-            level__in=['WARNING', 'AUDIT', 'ERROR']
+            user=obj.student
+        ).filter(
+            models.Q(level__in=['WARNING', 'AUDIT', 'ERROR']) |
+            models.Q(action__startswith='EXAM_') |
+            models.Q(action__startswith='PROCTORING_')
         )
         if obj.started_at:
             logs_qs = logs_qs.filter(timestamp__gte=obj.started_at - timezone.timedelta(seconds=30))
@@ -1054,6 +1179,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
             res.append({
                 'id': l.id,
                 'timestamp': l.timestamp,
+                'timestamp_eat': timezone.localtime(l.timestamp).strftime('%Y-%m-%d %H:%M:%S EAT') if l.timestamp else None,
                 'action': l.action,
                 'level': l.level,
                 'details': l.details,
@@ -1138,7 +1264,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
                 else:
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
-        pass_mark = float(getattr(instance.exam, 'pass_mark', 50.0) or 50.0) if instance.exam else 50.0
+        pass_mark = float(instance.exam.pass_mark) if (instance.exam and instance.exam.pass_mark is not None) else 0.0
         # Exams appear ungraded on submission until reviewed and graded by lecturers / authorized staff!
         if not instance.is_graded:
             data['is_graded'] = False
@@ -1151,7 +1277,7 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
         else:
             data['is_graded'] = True
             data['grading_status'] = 'Graded'
-            data['passed'] = bool(instance.passed if instance.passed is not None else ((instance.score or 0) >= pass_mark))
+            data['passed'] = bool(float(instance.score or 0.0) >= pass_mark)
 
         # Mask score for student users if results are NOT released by the Academic Registrar / Lecturer yet (for completed attempts)!
         if request and request.user and request.user.role == 'student':
@@ -1162,6 +1288,8 @@ class ExamAttemptSerializer(serializers.ModelSerializer):
                 data['structured_grades'] = {}
                 data['earned_points'] = None
                 data['total_points'] = None
+                data['percentage_score'] = None
+                data['weighted_contribution'] = None
                 data['points_breakdown'] = None
                 data['results_released'] = False
             else:
@@ -1355,6 +1483,13 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     points_breakdown = serializers.SerializerMethodField()
     earned_points = serializers.SerializerMethodField()
     total_points = serializers.SerializerMethodField()
+    exam_max_score = serializers.SerializerMethodField()
+    effective_max_score = serializers.SerializerMethodField()
+    percentage_score = serializers.SerializerMethodField()
+    exam_weight_percentage = serializers.SerializerMethodField()
+    coursework_weight_percentage = serializers.SerializerMethodField()
+    weighted_contribution = serializers.SerializerMethodField()
+    excluded_question_ids = serializers.SerializerMethodField()
 
     class Meta:
         model = TestAttempt
@@ -1373,8 +1508,9 @@ class TestAttemptSerializer(serializers.ModelSerializer):
 
     def get_pass_mark(self, obj):
         if not obj.test:
-            return 50.0
-        return float(getattr(obj.test, 'pass_mark', getattr(obj.test, 'pass_percentage', 50.0)) or 50.0)
+            return 0.0
+        val = obj.test.pass_mark if obj.test.pass_mark is not None else obj.test.pass_percentage
+        return float(val) if val is not None else 0.0
 
     def get_proctoring_summary(self, obj):
         return _build_attempt_proctoring_summary(obj, assessment_type='test')
@@ -1394,17 +1530,42 @@ class TestAttemptSerializer(serializers.ModelSerializer):
     def get_total_points(self, obj):
         return self._get_test_points(obj)['total_points']
 
+    def get_exam_max_score(self, obj):
+        return self._get_test_points(obj)['configured_max_score']
+
+    def get_effective_max_score(self, obj):
+        return self._get_test_points(obj)['effective_max_score']
+
+    def get_percentage_score(self, obj):
+        return self._get_test_points(obj)['computed_score_percentage']
+
+    def get_exam_weight_percentage(self, obj):
+        return self._get_test_points(obj)['exam_weight_percentage']
+
+    def get_coursework_weight_percentage(self, obj):
+        return self._get_test_points(obj)['coursework_weight_percentage']
+
+    def get_weighted_contribution(self, obj):
+        return self._get_test_points(obj)['weighted_contribution']
+
+    def get_excluded_question_ids(self, obj):
+        return self._get_test_points(obj)['excluded_question_ids']
+
     def get_pass_percentage(self, obj):
         if not obj.test:
-            return 50.0
-        return float(getattr(obj.test, 'pass_percentage', getattr(obj.test, 'pass_mark', 50.0)) or 50.0)
+            return 0.0
+        val = obj.test.pass_percentage if obj.test.pass_percentage is not None else obj.test.pass_mark
+        return float(val) if val is not None else 0.0
 
     def get_security_logs(self, obj):
         from .models import SystemLog
         from django.utils import timezone
         logs_qs = SystemLog.objects.filter(
-            user=obj.student,
-            level__in=['WARNING', 'AUDIT', 'ERROR']
+            user=obj.student
+        ).filter(
+            models.Q(level__in=['WARNING', 'AUDIT', 'ERROR']) |
+            models.Q(action__startswith='TEST_') |
+            models.Q(action__startswith='PROCTORING_')
         )
         if obj.started_at:
             logs_qs = logs_qs.filter(timestamp__gte=obj.started_at - timezone.timedelta(seconds=30))
@@ -1415,6 +1576,7 @@ class TestAttemptSerializer(serializers.ModelSerializer):
             res.append({
                 'id': l.id,
                 'timestamp': l.timestamp,
+                'timestamp_eat': timezone.localtime(l.timestamp).strftime('%Y-%m-%d %H:%M:%S EAT') if l.timestamp else None,
                 'action': l.action,
                 'level': l.level,
                 'details': l.details,
@@ -1499,7 +1661,11 @@ class TestAttemptSerializer(serializers.ModelSerializer):
                 else:
                     data['submission_type'] = 'manual' if instance.submission_type == 'manual' else 'system'
             data['submission_type_display'] = instance.get_submission_type_display_safe()
-        pass_mark = float(getattr(instance.test, 'pass_mark', getattr(instance.test, 'pass_percentage', 50.0)) or 50.0) if instance.test else 50.0
+        if instance.test:
+            raw_pm = instance.test.pass_mark if instance.test.pass_mark is not None else instance.test.pass_percentage
+            pass_mark = float(raw_pm) if raw_pm is not None else 0.0
+        else:
+            pass_mark = 0.0
         if not instance.is_graded:
             data['is_graded'] = False
             data['grading_status'] = 'Ungraded'
@@ -1511,7 +1677,7 @@ class TestAttemptSerializer(serializers.ModelSerializer):
         else:
             data['is_graded'] = True
             data['grading_status'] = 'Graded'
-            data['passed'] = bool(instance.passed if instance.passed is not None else ((instance.score or 0) >= pass_mark))
+            data['passed'] = bool(float(instance.score or 0.0) >= pass_mark)
 
         if request and request.user and request.user.role == 'student':
             if instance.completed_at and not instance.test.is_results_released:
@@ -1721,10 +1887,16 @@ class ExamTimetableSerializer(serializers.ModelSerializer):
 class SystemLogSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True, allow_null=True)
     user_role = serializers.CharField(source='user.role', read_only=True, allow_null=True)
+    timestamp_eat = serializers.SerializerMethodField()
 
     class Meta:
         model = SystemLog
         fields = '__all__'
+
+    def get_timestamp_eat(self, obj):
+        if not obj.timestamp:
+            return None
+        return timezone.localtime(obj.timestamp).strftime('%Y-%m-%d %H:%M:%S EAT')
 
 class ProctoringSettingSerializer(serializers.ModelSerializer):
     updated_by_name = serializers.CharField(source='updated_by.username', read_only=True, allow_null=True)

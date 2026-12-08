@@ -101,8 +101,9 @@ export default function TestResultsPage({ params }) {
   const attempt = resolvedAttempt;
   const questions = resultData.questions || [];
   const isUngraded = attempt?.is_graded === false;
-  const passThreshold = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50);
-  const isPassed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passThreshold));
+  const rawPassThreshold = attempt?.pass_mark ?? attempt?.pass_percentage;
+  const passThreshold = rawPassThreshold !== undefined && rawPassThreshold !== null ? Number(rawPassThreshold) : 0;
+  const isPassed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : (Number(attempt?.score || 0) >= passThreshold));
   const studentDisplayName = attempt?.student_name || (user?.id === attempt?.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt?.student_username || 'Student');
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || (user?.id === attempt?.student ? user.reg_number : '') || 'N/A';
   const studentEmail = attempt?.student_email || (user?.id === attempt?.student ? user.email : '') || 'N/A';
@@ -428,15 +429,17 @@ export default function TestResultsPage({ params }) {
                   <th className="px-3 py-2">Timestamp (EAT)</th>
                   <th className="px-3 py-2">Level</th>
                   <th className="px-3 py-2">Event</th>
+                  <th className="px-3 py-2">IP Address</th>
                   <th className="px-3 py-2">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {attempt.security_logs.map((log, i) => (
                   <tr key={log.id || i}>
-                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">{formatUgandanTime(log.timestamp)}</td>
+                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">{log.timestamp_eat || formatUgandanTime(log.timestamp)}</td>
                     <td className="px-3 py-2 font-black text-[10px]">{log.level}</td>
                     <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">{log.action}</td>
+                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">{log.ip_address || '—'}</td>
                     <td className="px-3 py-2 text-slate-600">{log.details}</td>
                   </tr>
                 ))}

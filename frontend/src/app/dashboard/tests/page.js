@@ -681,8 +681,12 @@ export default function TestPortalPage() {
     if (selectedTestAcadSubFilter !== 'All') {
       if (att.academic_year && att.academic_year !== selectedTestAcadSubFilter) return false;
     }
-    if (selectedStatusFilter === 'passed' && !att.passed) return false;
-    if (selectedStatusFilter === 'failed' && att.passed) return false;
+    const isGraded = att.is_graded !== false;
+    const passMark = att.pass_mark !== undefined && att.pass_mark !== null ? Number(att.pass_mark) : (att.pass_percentage !== undefined && att.pass_percentage !== null ? Number(att.pass_percentage) : 0);
+    const isPassed = isGraded && (att.passed !== undefined && att.passed !== null ? Boolean(att.passed) : (Number(att.score || 0) >= passMark));
+    if (selectedStatusFilter === 'ungraded' && isGraded) return false;
+    if (selectedStatusFilter === 'passed' && !isPassed) return false;
+    if (selectedStatusFilter === 'failed' && (!isGraded || isPassed)) return false;
     if (submissionSearch) {
       const q = submissionSearch.toLowerCase();
       const sName = (att.student_name || '').toLowerCase();
@@ -695,9 +699,10 @@ export default function TestPortalPage() {
   });
 
   const subTotalCount = filteredSubmissions.length;
-  const subPassedCount = filteredSubmissions.filter(a => a.passed).length;
-  const subPassRate = subTotalCount > 0 ? ((subPassedCount / subTotalCount) * 100).toFixed(1) : '0.0';
-  const subAvgScore = subTotalCount > 0 ? (filteredSubmissions.reduce((acc, a) => acc + (a.score || 0), 0) / subTotalCount).toFixed(1) : '0.0';
+  const subGradedList = filteredSubmissions.filter(a => a.is_graded !== false);
+  const subPassedCount = subGradedList.filter(a => (a.passed !== undefined && a.passed !== null ? Boolean(a.passed) : (Number(a.score || 0) >= (a.pass_mark !== undefined && a.pass_mark !== null ? Number(a.pass_mark) : Number(a.pass_percentage ?? 0))))).length;
+  const subPassRate = subGradedList.length > 0 ? ((subPassedCount / subGradedList.length) * 100).toFixed(1) : '0.0';
+  const subAvgScore = subGradedList.length > 0 ? (subGradedList.reduce((acc, a) => acc + Number(a.score || 0), 0) / subGradedList.length).toFixed(1) : '0.0';
 
   const handleSelectCourseUnit = (unitId) => {
     setSelectedCourseUnit(unitId);
@@ -4167,6 +4172,7 @@ ANSWER: C`;
                   className="w-full bg-slate-50 border border-slate-200 text-slate-800 font-bold rounded-lg px-2 py-1.5 focus:ring-1 focus:ring-brand-light"
                 >
                   <option value="All">All Attempts</option>
+                  <option value="ungraded">Ungraded Only</option>
                   <option value="passed">Passed Only</option>
                   <option value="failed">Failed Only</option>
                 </select>

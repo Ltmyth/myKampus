@@ -107,9 +107,11 @@ export default function ScorecardModal({
 
   if (!isOpen) return null;
 
+  const isExamScorecard = type === 'exam';
   const isUngraded = attempt?.is_graded === false;
-  const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
-  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score ?? 0) >= passMark));
+  const rawPassMark = attempt?.pass_mark ?? attempt?.pass_percentage;
+  const passMark = rawPassMark !== undefined && rawPassMark !== null ? Number(rawPassMark) : 0;
+  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : (Number(attempt?.score ?? 0) >= passMark));
   const studentDisplayName = attempt?.student_name || candidateName || attempt?.student_username || 'Student Candidate';
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || 'N/A';
   const studentEmail = attempt?.student_email || 'N/A';
@@ -274,7 +276,7 @@ export default function ScorecardModal({
                       <span className="text-3xl sm:text-4xl font-black tracking-tight text-indigo-200">Pending Evaluation</span>
                       {Number(attempt.total_points || 0) > 0 && isStaffViewer && (
                         <p className="text-xs text-amber-200 font-bold mt-1">
-                          Autograded Draft: {attempt.earned_points} / {attempt.total_points} pts ({attempt.score ?? 0}%) — Not Finalized
+                          Autograded Draft: {attempt.earned_points} pts (of {attempt.total_points} paper pts) — Not Finalized
                         </p>
                       )}
                       <p className="text-xs text-white/70 font-semibold mt-1">
@@ -283,14 +285,24 @@ export default function ScorecardModal({
                     </div>
                   ) : (
                     <div>
-                      <span className="text-5xl sm:text-6xl font-black tracking-tight">{attempt.score ?? 0}%</span>
-                      {Number(attempt.total_points || 0) > 0 && (
+                      <span className="text-5xl sm:text-6xl font-black tracking-tight">
+                        {isExamScorecard && attempt.exam_max_score == null
+                          ? `${attempt.score ?? 0} pts`
+                          : `${attempt.score ?? 0}%`}
+                      </span>
+                      {Number(attempt.effective_max_score || attempt.total_points || 0) > 0 && (
                         <p className="text-sm text-emerald-200 font-black mt-1">
-                          Total Score: {attempt.earned_points} / {attempt.total_points} Points
+                          Points Considered: {attempt.earned_points} / {attempt.effective_max_score || attempt.total_points} pts
+                          {attempt.percentage_score !== undefined && attempt.percentage_score !== null ? ` (${attempt.percentage_score}%)` : ''}
+                        </p>
+                      )}
+                      {isExamScorecard && Number(attempt.exam_weight_percentage ?? 100) < 100 && (
+                        <p className="text-xs text-amber-200 font-bold mt-1">
+                          Final Course Contribution: {attempt.weighted_contribution}% out of {attempt.exam_weight_percentage}% Exam Weight (Coursework: {attempt.coursework_weight_percentage}%)
                         </p>
                       )}
                       <p className="text-xs text-white/70 font-semibold mt-1">
-                        Pass Mark Benchmark: {passMark}% · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
+                        Pass Mark Benchmark: {passMark}{isExamScorecard && attempt.exam_max_score == null ? ' pts' : '%'} · Outcome: {passed ? 'Clearance Satisfied' : 'Supplemental Required'}
                       </p>
                     </div>
                   )}
@@ -618,7 +630,7 @@ export default function ScorecardModal({
                               return (
                                 <tr key={log.id} className="hover:bg-slate-50 transition-colors">
                                   <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                                    {formatTime(log.timestamp)}
+                                    {log.timestamp_eat || formatTime(log.timestamp)}
                                   </td>
                                   <td className="px-3 py-2 font-mono font-bold text-[11px] text-slate-900 whitespace-nowrap">
                                     {log.action}
@@ -632,7 +644,7 @@ export default function ScorecardModal({
                                     {log.details}
                                   </td>
                                   <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
-                                    {log.ip_address || '127.0.0.1'}
+                                    {log.ip_address || '—'}
                                   </td>
                                 </tr>
                               );

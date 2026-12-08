@@ -206,7 +206,10 @@ class Exam(models.Model):
     lecturer = models.ForeignKey(User, on_delete=models.CASCADE, limit_choices_to={'role': 'lecturer'}, related_name='created_exams')
     title = models.CharField(max_length=150)
     duration_minutes = models.IntegerField(default=60)
-    pass_mark = models.FloatField(default=50.0, help_text="Minimum percentage score required to pass (0.0 to 100.0)")
+    pass_mark = models.FloatField(default=50.0, help_text="Minimum score required to pass (0.0 to 100.0)")
+    max_score = models.FloatField(null=True, blank=True, help_text="Configured maximum score/points the exam is marked out of (e.g. 50, 60, 70, 100). If blank, total question points are used.")
+    exam_weight_percentage = models.FloatField(default=100.0, help_text="Exam contribution percentage toward final course grade (e.g. 60 for 60% exam / 40% coursework)")
+    coursework_weight_percentage = models.FloatField(default=0.0, help_text="Coursework contribution percentage toward final course grade (e.g. 40 for 40% coursework / 60% exam)")
     scheduled_start = models.DateTimeField(null=True, blank=True)
     YEAR_SCOPING_CHOICES = (
         (0, 'All Years'),
@@ -260,6 +263,23 @@ class Exam(models.Model):
                     self.pass_mark = 50.0
             except (ValueError, TypeError):
                 self.pass_mark = 50.0
+
+        if self.max_score is not None and self.max_score != '':
+            try:
+                ms = float(self.max_score)
+                self.max_score = round(ms, 2) if ms > 0 else None
+            except (ValueError, TypeError):
+                self.max_score = None
+        else:
+            self.max_score = None
+
+        try:
+            ew = float(self.exam_weight_percentage if self.exam_weight_percentage is not None else 100.0)
+            ew = min(max(0.0, ew), 100.0)
+        except (ValueError, TypeError):
+            ew = 100.0
+        self.exam_weight_percentage = round(ew, 2)
+        self.coursework_weight_percentage = round(100.0 - self.exam_weight_percentage, 2)
         super().save(*args, **kwargs)
 
     def __str__(self):
@@ -651,12 +671,14 @@ class SystemNoticeSetting(models.Model):
 
 def log_system_event(user, action, level='INFO', details='', ip_address=None):
     try:
+        from .middleware import get_current_client_ip, _normalize_valid_ip
+        resolved_ip = _normalize_valid_ip(ip_address) if ip_address else get_current_client_ip()
         SystemLog.objects.create(
-            user=user if user and user.is_authenticated else None,
-            action=action,
+            user=user if user and getattr(user, 'is_authenticated', False) else None,
+            action=str(action)[:150],
             level=level,
             details=str(details),
-            ip_address=ip_address
+            ip_address=resolved_ip
         )
     except Exception:
         pass
@@ -731,10 +753,17 @@ class ProctorSnapshot(models.Model):
     is_mic_active = models.BooleanField(default=True)
     camera_state = models.CharField(max_length=40, default='camera_on', blank=True, help_text="Camera state: camera_on, camera_off, camera_blocked, face_not_visible, mic_off")
     flag_reason = models.CharField(max_length=255, null=True, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True, help_text="Real client IP address captured during snapshot/proctoring event")
     captured_at = models.DateTimeField(auto_now_add=True, db_index=True)
     prune_at = models.DateTimeField(null=True, blank=True, db_index=True, help_text="Scheduled automatic prune date/time for this snapshot (defaults to captured_at + retention window)")
 
     def save(self, *args, **kwargs):
+        if not self.ip_address:
+            try:
+                from .middleware import get_current_client_ip
+                self.ip_address = get_current_client_ip()
+            except Exception:
+                pass
         if self.pk is None and self.prune_at is None:
             try:
                 setting = ProctoringSetting.objects.filter(id=1).first()

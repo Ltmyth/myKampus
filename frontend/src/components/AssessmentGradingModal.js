@@ -100,6 +100,7 @@ export default function AssessmentGradingModal({
                     : '0',
                 comment: existing.comment || '',
                 max_points: maxPts,
+                include_in_total: existing.include_in_total !== false,
                 overridden: true,
               };
             } else {
@@ -107,6 +108,7 @@ export default function AssessmentGradingModal({
                 points_awarded: String(existing),
                 comment: '',
                 max_points: maxPts,
+                include_in_total: true,
                 overridden: true,
               };
             }
@@ -114,30 +116,32 @@ export default function AssessmentGradingModal({
             const expected = isExam ? q.correct_option : q.correct_answer;
             const autoPts =
               rawAns !== undefined &&
-              rawAns !== null &&
-              expected &&
-              ansText.toUpperCase() === String(expected).trim().toUpperCase()
+                rawAns !== null &&
+                expected &&
+                ansText.toUpperCase() === String(expected).trim().toUpperCase()
                 ? maxPts
                 : 0;
             initGrades[qKey] = {
               points_awarded: String(autoPts),
               comment: '',
               max_points: maxPts,
+              include_in_total: true,
               overridden: false,
             };
           } else if (!isExam && qType === 'short') {
             const expected = q.correct_answer;
             const autoPts =
               rawAns !== undefined &&
-              rawAns !== null &&
-              expected &&
-              ansText.toLowerCase() === String(expected).trim().toLowerCase()
+                rawAns !== null &&
+                expected &&
+                ansText.toLowerCase() === String(expected).trim().toLowerCase()
                 ? maxPts
                 : 0;
             initGrades[qKey] = {
               points_awarded: String(autoPts),
               comment: '',
               max_points: maxPts,
+              include_in_total: true,
               overridden: false,
             };
           } else {
@@ -145,6 +149,7 @@ export default function AssessmentGradingModal({
               points_awarded: '0',
               comment: '',
               max_points: maxPts,
+              include_in_total: true,
               overridden: false,
             };
           }
@@ -158,7 +163,7 @@ export default function AssessmentGradingModal({
         if (!cancelled) {
           setError(
             err?.message ||
-              'Failed to load submission questions and proctoring logs.'
+            'Failed to load submission questions and proctoring logs.'
           );
         }
       } finally {
@@ -172,7 +177,7 @@ export default function AssessmentGradingModal({
     };
   }, [attempt?.id, isExam]);
 
-  // Live points & percentage calculation — updates instantaneously on every point entry!
+  // Live points, optional-question exclusion, max-score percentage & weight contribution calculation
   const liveScore = useMemo(() => {
     let totalMax = 0;
     let totalEarned = 0;
@@ -180,16 +185,18 @@ export default function AssessmentGradingModal({
     let objectiveEarned = 0;
     let writtenMax = 0;
     let writtenEarned = 0;
+    let excludedCount = 0;
 
     questions.forEach((q) => {
       const qKey = String(q.id);
-      const maxPts = Number(q.points || 1.0);
+      const maxPts = Number(q.points || 0);
       totalMax += maxPts;
 
       const qType = String(q.question_type || 'mcq').toLowerCase();
       const isObjective = isExam ? qType === 'mcq' : ['mcq', 'tf'].includes(qType);
 
       const entry = gradesMap[qKey];
+      const includeInTotal = entry?.include_in_total !== false;
       const parsed = parseFloat(entry?.points_awarded);
       const safePts = Number.isFinite(parsed)
         ? Math.min(Math.max(0, parsed), maxPts)
@@ -197,30 +204,75 @@ export default function AssessmentGradingModal({
 
       if (isObjective) {
         objectiveMax += maxPts;
-        objectiveEarned += safePts;
+        if (includeInTotal) objectiveEarned += safePts;
       } else {
         writtenMax += maxPts;
-        writtenEarned += safePts;
+        if (includeInTotal) writtenEarned += safePts;
       }
-      totalEarned += safePts;
+
+      if (includeInTotal) {
+        totalEarned += safePts;
+      } else {
+        excludedCount += 1;
+      }
     });
 
-    const pct = totalMax > 0 ? Math.round((totalEarned / totalMax) * 10000) / 100 : 0;
-    const passMark = Number(
-      fullAttempt?.pass_mark ?? fullAttempt?.pass_percentage ?? 50
-    );
+    const roundedPaperMax = Math.round(totalMax * 100) / 100;
+    const configuredMax =
+      isExam && fullAttempt?.exam_max_score !== null && fullAttempt?.exam_max_score !== undefined && Number(fullAttempt.exam_max_score) > 0
+        ? Math.round(Number(fullAttempt.exam_max_score) * 100) / 100
+        : null;
+    const effectiveMax = configuredMax !== null ? configuredMax : roundedPaperMax;
+    const roundedEarned = Math.round(totalEarned * 100) / 100;
+    const pct = effectiveMax > 0 ? Math.round((totalEarned / effectiveMax) * 10000) / 100 : 0;
+    const rawPassMark = fullAttempt?.pass_mark ?? fullAttempt?.pass_percentage;
+    const passMark = rawPassMark !== undefined && rawPassMark !== null ? Number(rawPassMark) : 0;
+
+    const examWeight = isExam && fullAttempt?.exam_weight_percentage !== undefined && fullAttempt?.exam_weight_percentage !== null
+      ? Number(fullAttempt.exam_weight_percentage)
+      : 100;
+    const courseworkWeight = Math.round((100 - examWeight) * 100) / 100;
+    const weightedContribution = Math.round(((pct / 100) * examWeight) * 100) / 100;
+
+    // When configuredMax is set on exam, finalScore is normalized percentage against configuredMax;
+    // when configuredMax is blank on legacy exam, cumulative earned points is the final score.
+    const finalScore = isExam ? (configuredMax !== null ? pct : roundedEarned) : pct;
+    const exceedsMax = effectiveMax > 0 && roundedEarned > effectiveMax;
+
     return {
-      totalMax: Math.round(totalMax * 100) / 100,
-      totalEarned: Math.round(totalEarned * 100) / 100,
+      totalMax: roundedPaperMax,
+      configuredMax,
+      effectiveMax,
+      totalEarned: roundedEarned,
       objectiveMax: Math.round(objectiveMax * 100) / 100,
       objectiveEarned: Math.round(objectiveEarned * 100) / 100,
       writtenMax: Math.round(writtenMax * 100) / 100,
       writtenEarned: Math.round(writtenEarned * 100) / 100,
+      excludedCount,
+      examWeight,
+      courseworkWeight,
+      weightedContribution,
+      finalScore,
       percentage: pct,
       passMark,
-      willPass: pct >= passMark,
+      exceedsMax,
+      willPass: finalScore >= passMark,
     };
   }, [questions, gradesMap, fullAttempt, isExam]);
+
+  const handleToggleIncludeQuestion = (qId, maxPts) => {
+    const qKey = String(qId);
+    setGradesMap((prev) => {
+      const current = prev[qKey] || { points_awarded: '0', comment: '', max_points: maxPts, include_in_total: true };
+      return {
+        ...prev,
+        [qKey]: {
+          ...current,
+          include_in_total: current.include_in_total === false ? true : false,
+        },
+      };
+    });
+  };
 
   const handlePointsChange = (qId, rawValue, maxPts) => {
     const qKey = String(qId);
@@ -293,6 +345,7 @@ export default function AssessmentGradingModal({
           points_awarded: Math.round(safePts * 100) / 100,
           max_points: maxPts,
           comment: (entry.comment || '').trim(),
+          include_in_total: entry.include_in_total !== false,
         };
       });
 
@@ -310,7 +363,7 @@ export default function AssessmentGradingModal({
     } catch (err) {
       setError(
         err?.message ||
-          'Failed to save grades. Please check your entries and try again.'
+        'Failed to save grades. Please check your entries and try again.'
       );
     } finally {
       setSaving(false);
@@ -325,9 +378,9 @@ export default function AssessmentGradingModal({
   ).toLowerCase();
   const hasViolation = Boolean(
     pSum.has_proctoring_violation ||
-      ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
-      Number(pSum.total_camera_violations ?? fullAttempt?.camera_violation_count ?? 0) > 0 ||
-      Number(fullAttempt?.tab_switches_count || 0) > 0
+    ['camera_off', 'camera_blocked', 'face_not_visible'].includes(camState) ||
+    Number(pSum.total_camera_violations ?? fullAttempt?.camera_violation_count ?? 0) > 0 ||
+    Number(fullAttempt?.tab_switches_count || 0) > 0
   );
   const securityLogs = Array.isArray(fullAttempt?.security_logs)
     ? fullAttempt.security_logs
@@ -364,11 +417,10 @@ export default function AssessmentGradingModal({
                 </span>
               ) : (
                 <span
-                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                    fullAttempt?.passed
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${fullAttempt?.passed
                       ? 'bg-emerald-400 text-slate-950'
                       : 'bg-red-400 text-slate-950'
-                  }`}
+                    }`}
                 >
                   {fullAttempt?.passed ? '✓ Graded • Passed' : '✕ Graded • Failed'}
                 </span>
@@ -400,11 +452,11 @@ export default function AssessmentGradingModal({
             {!loading && (
               <div className="hidden sm:flex flex-col items-end bg-white/10 border border-white/20 rounded-xl px-3 py-1.5 backdrop-blur-xs">
                 <span className="text-[9.5px] font-black uppercase tracking-wider text-white/75">
-                  Live Computed Score
+                  {isExam ? 'Considered Score' : 'Live Computed Score'}
                 </span>
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-base font-black text-white">
-                    {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.totalMax)} pts
+                    {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.effectiveMax)} pts
                   </span>
                   <span className="text-xs font-black text-amber-300">
                     ({liveScore.percentage}%)
@@ -429,22 +481,20 @@ export default function AssessmentGradingModal({
             <button
               type="button"
               onClick={() => setActiveTab('logs')}
-              className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${
-                activeTab === 'logs'
+              className={`px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${activeTab === 'logs'
                   ? 'bg-slate-900 text-white shadow-sm'
                   : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
-              }`}
+                }`}
             >
               <span>🛡️</span>
               <span>Logs</span>
               <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${
-                  hasViolation
+                className={`px-1.5 py-0.5 rounded-md text-[10px] font-black ${hasViolation
                     ? 'bg-red-500 text-white'
                     : activeTab === 'logs'
                       ? 'bg-white/20 text-white'
                       : 'bg-slate-100 text-slate-600'
-                }`}
+                  }`}
               >
                 {securityLogs.length + cameraEvents.length}
               </span>
@@ -453,11 +503,10 @@ export default function AssessmentGradingModal({
             <button
               type="button"
               onClick={() => setActiveTab('answers')}
-              className={`relative px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${
-                activeTab === 'answers'
+              className={`relative px-4 py-2 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-2 ${activeTab === 'answers'
                   ? 'bg-emerald-700 text-white shadow-md ring-2 ring-emerald-300'
                   : 'bg-amber-500 hover:bg-amber-600 text-white shadow-md ring-2 ring-amber-300 animate-pulse'
-              }`}
+                }`}
               title="Switch to Answers tab to inspect responses and assign points"
             >
               {activeTab !== 'answers' && (
@@ -476,17 +525,19 @@ export default function AssessmentGradingModal({
 
           <div className="text-[11px] font-bold text-slate-600 flex items-center gap-2">
             <span>
-              Pass Mark: <strong className="text-slate-900">{liveScore.passMark}%</strong>
+              Set Pass Mark:{' '}
+              <strong className="text-slate-900">
+                {formatPoints(liveScore.passMark)}{isExam ? ' pts' : '%'}
+              </strong>
             </span>
             {!loading && (
               <>
                 <span>•</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
-                    liveScore.willPass
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${liveScore.willPass
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                       : 'bg-red-50 text-red-800 border-red-300'
-                  }`}
+                    }`}
                 >
                   Projected on Save: {liveScore.willPass ? 'PASSED' : 'FAILED'}
                 </span>
@@ -523,11 +574,10 @@ export default function AssessmentGradingModal({
             <div className="space-y-5">
               {/* Proctoring & Camera Integrity Summary */}
               <div
-                className={`rounded-2xl p-5 border space-y-3 ${
-                  hasViolation
+                className={`rounded-2xl p-5 border space-y-3 ${hasViolation
                     ? 'bg-red-50 border-red-300 text-red-950'
                     : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
-                }`}
+                  }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-black uppercase tracking-wider flex items-center gap-1.5">
@@ -535,9 +585,8 @@ export default function AssessmentGradingModal({
                     <span>Proctoring &amp; Camera Integrity Summary (Consider While Grading)</span>
                   </h4>
                   <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                      hasViolation ? 'bg-red-600 text-white' : 'bg-emerald-600 text-white'
-                    }`}
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${hasViolation ? 'bg-red-600 text-white' : 'bg-emerald-600 text-white'
+                      }`}
                   >
                     {pSum.camera_state_label || camState.replace(/_/g, ' ')}
                   </span>
@@ -553,9 +602,8 @@ export default function AssessmentGradingModal({
                   <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200 text-center">
                     <p className="text-[9.5px] font-extrabold text-slate-500 uppercase">Camera Off</p>
                     <p
-                      className={`text-lg font-black ${
-                        Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-slate-700'
-                      }`}
+                      className={`text-lg font-black ${Number(pSum.camera_off_incidents ?? 0) > 0 ? 'text-red-700' : 'text-slate-700'
+                        }`}
                     >
                       {Number(pSum.camera_off_incidents ?? 0)}
                     </p>
@@ -563,11 +611,10 @@ export default function AssessmentGradingModal({
                   <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200 text-center">
                     <p className="text-[9.5px] font-extrabold text-slate-500 uppercase">Blocked / Tape</p>
                     <p
-                      className={`text-lg font-black ${
-                        Number(pSum.camera_blocked_incidents ?? 0) > 0
+                      className={`text-lg font-black ${Number(pSum.camera_blocked_incidents ?? 0) > 0
                           ? 'text-red-700'
                           : 'text-slate-700'
-                      }`}
+                        }`}
                     >
                       {Number(pSum.camera_blocked_incidents ?? 0)}
                     </p>
@@ -575,11 +622,10 @@ export default function AssessmentGradingModal({
                   <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200 text-center">
                     <p className="text-[9.5px] font-extrabold text-slate-500 uppercase">No Face</p>
                     <p
-                      className={`text-lg font-black ${
-                        Number(pSum.face_not_visible_incidents ?? 0) > 0
+                      className={`text-lg font-black ${Number(pSum.face_not_visible_incidents ?? 0) > 0
                           ? 'text-amber-700'
                           : 'text-slate-700'
-                      }`}
+                        }`}
                     >
                       {Number(pSum.face_not_visible_incidents ?? 0)}
                     </p>
@@ -587,31 +633,29 @@ export default function AssessmentGradingModal({
                   <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200 text-center">
                     <p className="text-[9.5px] font-extrabold text-slate-500 uppercase">Cam Violations</p>
                     <p
-                      className={`text-lg font-black ${
-                        Number(
-                          pSum.total_camera_violations ??
-                            fullAttempt?.camera_violation_count ??
-                            0
-                        ) > 0
+                      className={`text-lg font-black ${Number(
+                        pSum.total_camera_violations ??
+                        fullAttempt?.camera_violation_count ??
+                        0
+                      ) > 0
                           ? 'text-red-700'
                           : 'text-emerald-700'
-                      }`}
+                        }`}
                     >
                       {Number(
                         pSum.total_camera_violations ??
-                          fullAttempt?.camera_violation_count ??
-                          0
+                        fullAttempt?.camera_violation_count ??
+                        0
                       )}
                     </p>
                   </div>
                   <div className="bg-white/90 rounded-xl p-2.5 border border-slate-200 text-center">
                     <p className="text-[9.5px] font-extrabold text-slate-500 uppercase">Tab Switches</p>
                     <p
-                      className={`text-lg font-black ${
-                        Number(fullAttempt?.tab_switches_count || 0) > 0
+                      className={`text-lg font-black ${Number(fullAttempt?.tab_switches_count || 0) > 0
                           ? 'text-amber-700'
                           : 'text-emerald-700'
-                      }`}
+                        }`}
                     >
                       {Number(fullAttempt?.tab_switches_count || 0)}
                     </p>
@@ -685,13 +729,12 @@ export default function AssessmentGradingModal({
                       <div key={idx} className="py-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span
-                            className={`px-2 py-0.5 rounded font-black text-[10px] uppercase ${
-                              ev.state === 'camera_on'
+                            className={`px-2 py-0.5 rounded font-black text-[10px] uppercase ${ev.state === 'camera_on'
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : ev.state === 'face_not_visible'
                                   ? 'bg-amber-100 text-amber-800'
                                   : 'bg-red-100 text-red-800'
-                            }`}
+                              }`}
                           >
                             {String(ev.state || 'event').replace(/_/g, ' ')}
                           </span>
@@ -731,6 +774,7 @@ export default function AssessmentGradingModal({
                           <th className="px-4 py-2">Timestamp (EAT)</th>
                           <th className="px-3 py-2">Level</th>
                           <th className="px-3 py-2">Action</th>
+                          <th className="px-3 py-2">IP Address</th>
                           <th className="px-4 py-2">Details</th>
                         </tr>
                       </thead>
@@ -738,23 +782,25 @@ export default function AssessmentGradingModal({
                         {securityLogs.map((log, i) => (
                           <tr key={log.id || i} className="hover:bg-slate-50/70">
                             <td className="px-4 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
-                              {formatEAT(log.timestamp)}
+                              {log.timestamp_eat || formatEAT(log.timestamp)}
                             </td>
                             <td className="px-3 py-2 whitespace-nowrap">
                               <span
-                                className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${
-                                  log.level === 'ERROR'
+                                className={`px-2 py-0.5 rounded text-[9.5px] font-black uppercase ${log.level === 'ERROR'
                                     ? 'bg-red-100 text-red-800'
                                     : log.level === 'WARNING'
                                       ? 'bg-amber-100 text-amber-800'
                                       : 'bg-blue-100 text-blue-800'
-                                }`}
+                                  }`}
                               >
                                 {log.level || 'AUDIT'}
                               </span>
                             </td>
                             <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">
                               {log.action}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">
+                              {log.ip_address || '—'}
                             </td>
                             <td className="px-4 py-2 text-slate-600">{log.details}</td>
                           </tr>
@@ -769,52 +815,75 @@ export default function AssessmentGradingModal({
             /* ==================== TAB 2: ANSWERS & LIVE POINT GRADING ==================== */
             <div className="space-y-5">
               {/* Live Sticky Score Calculation Banner */}
-              <div className="sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-2 border-emerald-200 rounded-2xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-4 text-xs">
-                  {liveScore.objectiveMax > 0 && (
-                    <div>
-                      <span className="text-[10px] font-extrabold text-slate-500 uppercase block">
-                        Objective (MCQ/TF)
+              <div className={`sticky top-0 z-10 bg-white/95 backdrop-blur-sm border-2 rounded-2xl p-4 shadow-sm space-y-2.5 ${liveScore.exceedsMax ? 'border-amber-400' : 'border-emerald-200'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    {liveScore.objectiveMax > 0 && (
+                      <div>
+                        <span className="text-[10px] font-extrabold text-slate-500 uppercase block">
+                          Objective (MCQ/TF)
+                        </span>
+                        <span className="font-black text-slate-800">
+                          {formatPoints(liveScore.objectiveEarned)} / {formatPoints(liveScore.objectiveMax)} pts
+                        </span>
+                      </div>
+                    )}
+                    {liveScore.writtenMax > 0 && (
+                      <div>
+                        <span className="text-[10px] font-extrabold text-slate-500 uppercase block">
+                          Written (Counted)
+                        </span>
+                        <span className="font-black text-brand-dark">
+                          {formatPoints(liveScore.writtenEarned)} pts
+                          {liveScore.excludedCount > 0 && (
+                            <span className="ml-1 text-[10px] text-amber-700">({liveScore.excludedCount} excl.)</span>
+                          )}
+                        </span>
+                      </div>
+                    )}
+                    <div className="pl-3 border-l-2 border-slate-200">
+                      <span className="text-[10px] font-extrabold text-emerald-700 uppercase block">
+                        Points Considered / Max
                       </span>
-                      <span className="font-black text-slate-800">
-                        {formatPoints(liveScore.objectiveEarned)} / {formatPoints(liveScore.objectiveMax)} pts
+                      <span className="text-base font-black text-emerald-900">
+                        {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.effectiveMax)} pts{' '}
+                        <span className="text-emerald-700">({liveScore.percentage}%)</span>
                       </span>
                     </div>
-                  )}
-                  {liveScore.writtenMax > 0 && (
-                    <div>
-                      <span className="text-[10px] font-extrabold text-slate-500 uppercase block">
-                        Written / Structured
-                      </span>
-                      <span className="font-black text-brand-dark">
-                        {formatPoints(liveScore.writtenEarned)} / {formatPoints(liveScore.writtenMax)} pts
-                      </span>
-                    </div>
-                  )}
-                  <div className="pl-3 border-l-2 border-slate-200">
-                    <span className="text-[10px] font-extrabold text-emerald-700 uppercase block">
-                      Actual Total Score
-                    </span>
-                    <span className="text-base font-black text-emerald-900">
-                      {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.totalMax)} pts{' '}
-                      <span className="text-emerald-700">({liveScore.percentage}%)</span>
+                    {isExam && liveScore.examWeight < 100 && (
+                      <div className="pl-3 border-l-2 border-slate-200">
+                        <span className="text-[10px] font-extrabold text-indigo-700 uppercase block">
+                          Exam Contribution ({liveScore.examWeight}% wt)
+                        </span>
+                        <span className="text-sm font-black text-indigo-900">
+                          {formatPoints(liveScore.weightedContribution)}% / {formatPoints(liveScore.examWeight)}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-black uppercase border ${liveScore.willPass
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : 'bg-red-100 text-red-900 border-red-300'
+                        }`}
+                    >
+                      {liveScore.willPass
+                        ? `✓ Will Pass (≥ ${formatPoints(liveScore.passMark)}${isExam && liveScore.configuredMax === null ? ' pts' : '%'})`
+                        : `✕ Will Fail (< ${formatPoints(liveScore.passMark)}${isExam && liveScore.configuredMax === null ? ' pts' : '%'})`}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-black uppercase border ${
-                      liveScore.willPass
-                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                        : 'bg-red-100 text-red-900 border-red-300'
-                    }`}
-                  >
-                    {liveScore.willPass
-                      ? `✓ Will Pass (≥ ${liveScore.passMark}%)`
-                      : `✕ Will Fail (< ${liveScore.passMark}%)`}
-                  </span>
-                </div>
+                {liveScore.exceedsMax && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] font-bold text-amber-950 flex items-center gap-2">
+                    <span>⚠️</span>
+                    <span>
+                      Counted points ({formatPoints(liveScore.totalEarned)} pts) exceed the exam maximum score ({formatPoints(liveScore.effectiveMax)} pts). Uncheck extra optional questions below so the student&apos;s score does not exceed 100%.
+                    </span>
+                  </div>
+                )}
               </div>
 
               {questions.length === 0 ? (
@@ -859,13 +928,15 @@ export default function AssessmentGradingModal({
                       rawAns !== '' &&
                       expectedKey &&
                       String(rawAnsText).trim().toUpperCase() ===
-                        String(expectedKey).trim().toUpperCase();
+                      String(expectedKey).trim().toUpperCase();
 
                     const gradeEntry = gradesMap[qKey] || {
                       points_awarded: '0',
                       comment: '',
                       max_points: maxPts,
+                      include_in_total: true,
                     };
+                    const isIncludedInTotal = gradeEntry.include_in_total !== false;
 
                     const typeBadges = {
                       mcq: '🔘 MCQ',
@@ -880,8 +951,12 @@ export default function AssessmentGradingModal({
                     return (
                       <div
                         key={q.id}
-                        className={`bg-white rounded-2xl p-5 shadow-xs border space-y-3.5 ${
-                          isObjective ? 'border-slate-200' : 'border-emerald-200/80'
+                        className={`rounded-2xl p-5 shadow-xs border space-y-3.5 transition-all ${
+                          !isIncludedInTotal
+                            ? 'bg-slate-100/80 border-slate-300 opacity-75'
+                            : isObjective
+                              ? 'bg-white border-slate-200'
+                              : 'bg-white border-emerald-200/80'
                         }`}
                       >
                         {/* Question Header */}
@@ -896,13 +971,26 @@ export default function AssessmentGradingModal({
                               <span className="text-[10px] font-black text-brand-dark uppercase bg-brand-light/10 px-2 py-0.5 rounded-md">
                                 Q{q.question_number || idx + 1} • {typeBadges[qType] || '✍️ Question'}
                               </span>
+                              {!isObjective && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleIncludeQuestion(q.id, maxPts)}
+                                  className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-md border transition cursor-pointer ${
+                                    isIncludedInTotal
+                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                                      : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border-amber-400'
+                                  }`}
+                                  title="Choose whether this optional question counts toward the student's total score"
+                                >
+                                  {isIncludedInTotal ? '✓ Counted in Total Score' : '⊘ Excluded (Optional Extra)'}
+                                </button>
+                              )}
                               {isObjective && (
                                 <span
-                                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${
-                                    isAutoCorrect
+                                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md border ${isAutoCorrect
                                       ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                       : 'bg-red-50 text-red-700 border-red-200'
-                                  }`}
+                                    }`}
                                 >
                                   {isAutoCorrect
                                     ? `Autograded Correct (+${formatPoints(maxPts)} pts)`
@@ -994,11 +1082,10 @@ export default function AssessmentGradingModal({
                               </span>
                               <p className="font-black text-slate-900">
                                 {rawAnsText
-                                  ? `${rawAnsText}${
-                                      qType === 'mcq' && q[`option_${rawAnsText.toLowerCase()}`]
-                                        ? ` — ${q[`option_${rawAnsText.toLowerCase()}`]}`
-                                        : ''
-                                    }`
+                                  ? `${rawAnsText}${qType === 'mcq' && q[`option_${rawAnsText.toLowerCase()}`]
+                                    ? ` — ${q[`option_${rawAnsText.toLowerCase()}`]}`
+                                    : ''
+                                  }`
                                   : 'Not Answered'}
                               </p>
                             </div>
@@ -1008,12 +1095,11 @@ export default function AssessmentGradingModal({
                               </span>
                               <p className="font-black text-emerald-950">
                                 {expectedKey
-                                  ? `${expectedKey}${
-                                      qType === 'mcq' &&
-                                      q[`option_${String(expectedKey).toLowerCase()}`]
-                                        ? ` — ${q[`option_${String(expectedKey).toLowerCase()}`]}`
-                                        : ''
-                                    }`
+                                  ? `${expectedKey}${qType === 'mcq' &&
+                                    q[`option_${String(expectedKey).toLowerCase()}`]
+                                    ? ` — ${q[`option_${String(expectedKey).toLowerCase()}`]}`
+                                    : ''
+                                  }`
                                   : 'N/A'}
                               </p>
                             </div>
@@ -1063,8 +1149,8 @@ export default function AssessmentGradingModal({
                             )}
 
                             {studentTable &&
-                            Array.isArray(studentTable.headers) &&
-                            studentTable.headers.length > 0 ? (
+                              Array.isArray(studentTable.headers) &&
+                              studentTable.headers.length > 0 ? (
                               <div className="p-3.5 bg-amber-50/70 border border-amber-300 rounded-xl space-y-2">
                                 <div className="flex items-center justify-between">
                                   <span className="text-[10.5px] font-black text-amber-950 uppercase tracking-wide flex items-center gap-1.5">
@@ -1219,12 +1305,20 @@ export default function AssessmentGradingModal({
               <span>
                 Final Score to Save:{' '}
                 <strong className="text-slate-950">
-                  {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.totalMax)} pts ({liveScore.percentage}%)
-                </strong>{' '}
+                  {formatPoints(liveScore.totalEarned)} / {formatPoints(liveScore.effectiveMax)} pts ({liveScore.percentage}%)
+                </strong>
+                {isExam && liveScore.examWeight < 100 && (
+                  <span className="text-indigo-700 ml-1">
+                    · Contrib: {formatPoints(liveScore.weightedContribution)}%/{formatPoints(liveScore.examWeight)}%
+                  </span>
+                )}{' '}
                 —{' '}
                 <strong className={liveScore.willPass ? 'text-emerald-700' : 'text-red-700'}>
                   {liveScore.willPass ? 'PASSED' : 'FAILED'}
-                </strong>
+                </strong>{' '}
+                <span className="text-slate-500">
+                  (Pass Mark: {formatPoints(liveScore.passMark)}{isExam && liveScore.configuredMax === null ? ' pts' : '%'})
+                </span>
               </span>
             )}
           </div>

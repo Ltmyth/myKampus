@@ -337,6 +337,12 @@ export function SnapshotDetailModal({
                   </span>
                 </div>
                 <div className="flex justify-between gap-2">
+                  <span className="text-slate-600 font-semibold">Client IP Address:</span>
+                  <span className="font-mono font-bold text-slate-800">
+                    {detail.ip_address || '—'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
                   <span className="text-slate-600 font-semibold">Scheduled Prune Date:</span>
                   <span className={`font-mono font-black ${detail.is_due_for_prune ? 'text-red-700' : 'text-blue-900'}`} suppressHydrationWarning>
                     {detail.effective_prune_at_eat || (detail.effective_prune_at ? formatUgandanTime(detail.effective_prune_at) : 'Pinned (No Auto-Prune)')}

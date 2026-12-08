@@ -117,8 +117,9 @@ export default function ExamResultsPage() {
   }
 
   const isUngraded = attempt?.is_graded === false;
-  const passMark = typeof attempt?.pass_mark === 'number' ? attempt.pass_mark : (typeof attempt?.pass_percentage === 'number' ? attempt.pass_percentage : 50.0);
-  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : ((attempt?.score || 0) >= passMark));
+  const rawPassMark = attempt?.pass_mark ?? attempt?.pass_percentage;
+  const passMark = rawPassMark !== undefined && rawPassMark !== null ? Number(rawPassMark) : 0;
+  const passed = isUngraded ? false : (attempt?.passed !== undefined && attempt?.passed !== null ? Boolean(attempt.passed) : (Number(attempt?.score || 0) >= passMark));
   const studentDisplayName = attempt?.student_name || (user?.id === attempt?.student ? (user.first_name ? `${user.first_name} ${user.last_name || ''}`.trim() : user.username) : attempt?.student_username || 'Student');
   const studentRegNo = attempt?.student_reg_number || attempt?.registration_number || (user?.id === attempt?.student ? user.reg_number : '') || 'N/A';
   const studentEmail = attempt?.student_email || (user?.id === attempt?.student ? user.email : '') || 'N/A';
@@ -195,14 +196,14 @@ export default function ExamResultsPage() {
               <span className="font-extrabold block text-amber-700">⏳ UNGRADED</span>
             ) : (
               <span className={`font-extrabold block ${passed ? 'text-emerald-700' : 'text-red-700'}`}>
-                {passed ? `PASSED (≥ ${passMark}%)` : `FAILED (< ${passMark}%)`}
+                {passed ? `PASSED (≥ ${passMark} pts)` : `FAILED (< ${passMark} pts)`}
               </span>
             )}
           </div>
           <div>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Grade Outcome</span>
             <span className="font-extrabold text-slate-900 block">
-              {isUngraded ? 'Pending Final Grading' : `${attempt.score}%${Number(attempt.total_points || 0) > 0 ? ` (${attempt.earned_points}/${attempt.total_points} pts)` : ' Final'}`}
+              {isUngraded ? 'Pending Final Grading' : `${attempt.score} pts${Number(attempt.total_points || 0) > 0 ? ` (of ${attempt.total_points} max)` : ' Final'}`}
             </span>
           </div>
         </div>
@@ -232,7 +233,7 @@ export default function ExamResultsPage() {
               <span className="text-4xl sm:text-5xl font-black tracking-tight text-indigo-200">Pending Final Grading</span>
               {Number(attempt.total_points || 0) > 0 && user?.role !== 'student' && (
                 <p className="text-xs text-amber-200 font-bold mt-2">
-                  Autograded Draft: {attempt.earned_points} / {attempt.total_points} pts ({attempt.score ?? 0}%) — Not Finalized
+                  Autograded Draft: {attempt.earned_points} pts (of {attempt.total_points} paper pts) — Not Finalized
                 </p>
               )}
               <p className="text-xs text-white/70 font-semibold mt-1.5">
@@ -241,14 +242,22 @@ export default function ExamResultsPage() {
             </>
           ) : (
             <>
-              <span className="text-6xl sm:text-7xl font-black tracking-tight">{attempt.score}%</span>
-              {Number(attempt.total_points || 0) > 0 && (
+              <span className="text-6xl sm:text-7xl font-black tracking-tight">
+                {attempt.exam_max_score != null ? `${attempt.score}%` : `${attempt.score} pts`}
+              </span>
+              {Number(attempt.effective_max_score || attempt.total_points || 0) > 0 && (
                 <p className="text-sm text-emerald-200 font-black mt-1.5">
-                  Total Score: {attempt.earned_points} / {attempt.total_points} Points
+                  Points Considered: {attempt.earned_points} / {attempt.effective_max_score || attempt.total_points} pts
+                  {attempt.percentage_score !== undefined && attempt.percentage_score !== null ? ` (${attempt.percentage_score}%)` : ''}
+                </p>
+              )}
+              {Number(attempt.exam_weight_percentage ?? 100) < 100 && (
+                <p className="text-xs text-amber-200 font-bold mt-1">
+                  Exam Contribution to Final Score: {attempt.weighted_contribution}% out of {attempt.exam_weight_percentage}% Weight (Coursework: {attempt.coursework_weight_percentage}%)
                 </p>
               )}
               <p className="text-xs text-white/70 font-semibold mt-1.5">
-                Pass Mark Target: {passMark}% · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
+                Pass Mark Target: {passMark}{attempt.exam_max_score != null ? '%' : ' pts'} · Official Evaluation: {passed ? 'Academic Clearance Satisfied' : 'Supplementary Recommended'}
               </p>
             </>
           )}
@@ -459,15 +468,17 @@ export default function ExamResultsPage() {
                   <th className="px-3 py-2">Timestamp (EAT)</th>
                   <th className="px-3 py-2">Level</th>
                   <th className="px-3 py-2">Event</th>
+                  <th className="px-3 py-2">IP Address</th>
                   <th className="px-3 py-2">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {attempt.security_logs.map((log, i) => (
                   <tr key={log.id || i}>
-                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">{formatUgandanTime(log.timestamp)}</td>
+                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">{log.timestamp_eat || formatUgandanTime(log.timestamp)}</td>
                     <td className="px-3 py-2 font-black text-[10px]">{log.level}</td>
                     <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">{log.action}</td>
+                    <td className="px-3 py-2 font-mono text-[10.5px] text-slate-500 whitespace-nowrap">{log.ip_address || '—'}</td>
                     <td className="px-3 py-2 text-slate-600">{log.details}</td>
                   </tr>
                 ))}

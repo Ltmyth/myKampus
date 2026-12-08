@@ -4223,9 +4223,10 @@ export default function AdminPage() {
                 <table className="w-full text-left text-xs border-collapse bg-white">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase font-bold text-[10.5px]">
-                      <th className="px-4 py-3">Timestamp</th>
+                      <th className="px-4 py-3">Timestamp (EAT)</th>
                       <th className="px-4 py-3">Level</th>
-                      <th className="px-4 py-3">User & Role</th>
+                      <th className="px-4 py-3">User &amp; Role</th>
+                      <th className="px-4 py-3">IP Address</th>
                       <th className="px-4 py-3">Action Event</th>
                       <th className="px-4 py-3">Audit Details</th>
                     </tr>
@@ -4234,7 +4235,7 @@ export default function AdminPage() {
                     {systemLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="px-4 py-3 text-slate-500 font-mono text-[11px] whitespace-nowrap">
-                          {log.timestamp ? new Date(log.timestamp).toLocaleString() : 'N/A'}
+                          {log.timestamp_eat || (log.timestamp ? new Date(log.timestamp).toLocaleString('en-GB', { timeZone: 'Africa/Kampala', hour12: false }) + ' EAT' : '—')}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-extrabold uppercase border ${
@@ -4255,11 +4256,14 @@ export default function AdminPage() {
                             <span className="text-[10px] uppercase font-semibold text-slate-400 block">{log.user_role}</span>
                           )}
                         </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                          {log.ip_address || '—'}
+                        </td>
                         <td className="px-4 py-3 font-bold text-brand-medium">
                           {log.action}
                         </td>
                         <td className="px-4 py-3 text-slate-600 text-[11px] max-w-md break-words">
-                          {log.details || 'N/A'}
+                          {log.details || '—'}
                         </td>
                       </tr>
                     ))}

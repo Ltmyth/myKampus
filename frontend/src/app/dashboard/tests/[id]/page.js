@@ -145,40 +145,175 @@ export default function TestRunnerPage({ params }) {
     return () => clearInterval(interval);
   }, [clockSkewMs]);
 
-  // Offline / Online Connectivity Listener
+  // Durable Offline/Online Connectivity, Retry Flush, & Inactivity Telemetry Refs
+  const pendingTelemetryRef = useRef([]);
+  const offlineStartedAtRef = useRef(null);
+  const lastActivityAtRef = useRef(Date.now());
+  const isInactiveRef = useRef(false);
+  const inactivityStartedAtRef = useRef(null);
+  const dirtyUnsavedRef = useRef(false);
+
+  const countAnswered = (ansObj) => {
+    if (!ansObj || typeof ansObj !== 'object') return 0;
+    return Object.entries(ansObj).filter(([k, v]) => {
+      if (k.endsWith('_graph')) return false;
+      if (v === null || v === undefined || v === '') return false;
+      if (typeof v === 'object') {
+        return Boolean((v.text && String(v.text).trim()) || v.graph_image || (v.table_data && Array.isArray(v.table_data.headers) && v.table_data.headers.length > 0));
+      }
+      return String(v).trim() !== '';
+    }).length;
+  };
+
+  const flushProgressAndTelemetry = async (extraEvents = []) => {
+    const finalAttId = activeAttemptRef.current?.id || activeAttempt?.id;
+    if (!finalAttId || autoSubmittedRef.current) return;
+    const queued = [...pendingTelemetryRef.current, ...extraEvents];
+    const currentAnswers = answersRef.current || {};
+    if (Object.keys(currentAnswers).length === 0 && queued.length === 0) return;
+
+    try {
+      await api.post(`/test-attempts/${finalAttId}/save-progress/`, {
+        answers: currentAnswers,
+        tab_switches: tabSwitchesRef.current || tabSwitches,
+        telemetry_events: queued,
+      });
+      pendingTelemetryRef.current = [];
+      dirtyUnsavedRef.current = false;
+    } catch (_) {
+      if (extraEvents.length > 0) {
+        pendingTelemetryRef.current = [...pendingTelemetryRef.current, ...extraEvents].slice(-25);
+      }
+      dirtyUnsavedRef.current = true;
+    }
+  };
+
+  // Offline / Online Connectivity Listener with Accurate Outage Logging & Automatic Sync Recovery
   useEffect(() => {
     if (typeof navigator !== 'undefined') {
-      setIsOffline(!navigator.onLine);
+      const initiallyOffline = !navigator.onLine;
+      setIsOffline(initiallyOffline);
+      if (initiallyOffline) offlineStartedAtRef.current = Date.now();
     }
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
+    const handleOffline = () => {
+      setIsOffline(true);
+      offlineStartedAtRef.current = Date.now();
+      dirtyUnsavedRef.current = true;
+      try {
+        if (testId && user?.id && answersRef.current) {
+          localStorage.setItem(`ciu_test_draft_${testId}_${user.id}`, JSON.stringify({ answers: answersRef.current, flagged }));
+        }
+      } catch (_) { }
+      pendingTelemetryRef.current.push({
+        event_type: 'NETWORK_LOST',
+        client_timestamp: new Date().toISOString(),
+        answered_count: countAnswered(answersRef.current),
+        details: 'Student browser lost network connectivity during active test; progress cached locally.',
+      });
+    };
+    const handleOnline = () => {
+      setIsOffline(false);
+      const offlineSecs = offlineStartedAtRef.current
+        ? Math.max(1, Math.round((Date.now() - offlineStartedAtRef.current) / 1000))
+        : null;
+      offlineStartedAtRef.current = null;
+      const restoredEvent = {
+        event_type: 'NETWORK_RESTORED',
+        client_timestamp: new Date().toISOString(),
+        offline_duration_seconds: offlineSecs,
+        answered_count: countAnswered(answersRef.current),
+        details: `Student network connectivity restored${offlineSecs ? ` after ${offlineSecs}s offline` : ''}; flushing locally cached answers to server.`,
+      };
+      flushProgressAndTelemetry([restoredEvent]);
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [testId, user?.id, activeAttempt?.id]);
+
+  // Student Inactivity Monitor (Logs idle periods >= 120s and resumption accurately to backend)
+  useEffect(() => {
+    const INACTIVITY_THRESHOLD_MS = 120000;
+    const markActive = () => {
+      const nowMs = Date.now();
+      if (isInactiveRef.current) {
+        const idleSecs = inactivityStartedAtRef.current
+          ? Math.max(1, Math.round((nowMs - inactivityStartedAtRef.current) / 1000))
+          : 120;
+        isInactiveRef.current = false;
+        inactivityStartedAtRef.current = null;
+        flushProgressAndTelemetry([{
+          event_type: 'ACTIVITY_RESUMED',
+          client_timestamp: new Date(nowMs).toISOString(),
+          idle_seconds: idleSecs,
+          answered_count: countAnswered(answersRef.current),
+          details: `Candidate resumed test activity after ${idleSecs}s of inactivity.`,
+        }]);
+      }
+      lastActivityAtRef.current = nowMs;
+    };
+
+    const events = ['keydown', 'mousedown', 'pointerdown', 'scroll', 'input', 'change'];
+    events.forEach((ev) => window.addEventListener(ev, markActive, { passive: true }));
+
+    const idleCheckTimer = setInterval(() => {
+      if (autoSubmittedRef.current || !(activeAttemptRef.current?.id || activeAttempt?.id)) return;
+      const nowMs = Date.now();
+      const idleMs = nowMs - lastActivityAtRef.current;
+      if (!isInactiveRef.current && idleMs >= INACTIVITY_THRESHOLD_MS) {
+        isInactiveRef.current = true;
+        inactivityStartedAtRef.current = lastActivityAtRef.current;
+        const idleSecs = Math.round(idleMs / 1000);
+        flushProgressAndTelemetry([{
+          event_type: 'INACTIVITY_DETECTED',
+          client_timestamp: new Date(nowMs).toISOString(),
+          idle_seconds: idleSecs,
+          answered_count: countAnswered(answersRef.current),
+          details: `No student keyboard/mouse/scroll activity detected for ${idleSecs}s during active test.`,
+        }]);
+      } else if ((dirtyUnsavedRef.current || pendingTelemetryRef.current.length > 0) && navigator.onLine) {
+        flushProgressAndTelemetry();
+      }
+    }, 15000);
+
+    const handlePageHide = () => {
+      try {
+        if (testId && user?.id && answersRef.current && Object.keys(answersRef.current).length > 0) {
+          localStorage.setItem(`ciu_test_draft_${testId}_${user.id}`, JSON.stringify({ answers: answersRef.current, flagged }));
+        }
+      } catch (_) { }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, markActive));
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
+      clearInterval(idleCheckTimer);
+    };
+  }, [testId, user?.id, activeAttempt?.id]);
 
   // LocalStorage Auto-Sync Backup on each answer update
   useEffect(() => {
     if (!testId || !user || !answers || Object.keys(answers).length === 0) return;
+    dirtyUnsavedRef.current = true;
     try {
       const draftKey = `ciu_test_draft_${testId}_${user.id}`;
       localStorage.setItem(draftKey, JSON.stringify({ answers, flagged }));
     } catch (_) { }
   }, [answers, flagged, testId, user]);
 
-  // Real-time debounced progress sync to backend database (non-blocking)
+  // Real-time debounced progress sync to backend database (non-blocking, with offline retry buffer)
   useEffect(() => {
     const finalAttId = activeAttemptRef.current?.id || activeAttempt?.id;
     if (!finalAttId || !answers || Object.keys(answers).length === 0) return;
     const saveTimer = setTimeout(() => {
-      api.post(`/test-attempts/${finalAttId}/save-progress/`, {
-        answers,
-        tab_switches: tabSwitchesRef.current || tabSwitches
-      }).catch(() => { });
-    }, 2000);
+      flushProgressAndTelemetry();
+    }, 1800);
     return () => clearTimeout(saveTimer);
   }, [answers, activeAttempt?.id]);
 
